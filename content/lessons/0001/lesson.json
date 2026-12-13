@@ -1,0 +1,132 @@
+{
+  "title": "Set up the toolbox",
+  "summary": "Install uv, Rust, Docker and the AWS CLI, make a new AWS account safe, and prove each tool works with one command.",
+  "concepts": [
+    "uv and per-project environments",
+    "rustup and cargo",
+    "root user and MFA",
+    "budget alerts",
+    "temporary credentials",
+    "Bedrock model access"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "env",
+      "title": "Check the toolbox",
+      "hints": [],
+      "requires": [
+        {
+          "tool": "uv",
+          "doc": "uv installs Python, creates projects, adds packages and runs scripts.",
+          "fix": "Lesson 1, step 1: install uv with the command on uv's installation page, then open a new terminal and run `uv --version`.",
+          "optional": false
+        },
+        {
+          "tool": "python",
+          "doc": "Python runs embed.py this week, and the game uses it to grade the Python missions.",
+          "fix": "Lesson 1, step 1: run `uv python install 3.13`. The game looks for `python3` on your PATH. If uv's Python is not there, start the game with AEG_PYTHON set to the path that `uv python find 3.13` prints.",
+          "optional": false
+        },
+        {
+          "tool": "rustc",
+          "doc": "rustc is the Rust compiler. The game uses it to grade the Rust missions.",
+          "fix": "Lesson 1, step 2: run `rustup update stable`, then `rustc --version`. If rustup itself is missing, install it from the Install Rust page first.",
+          "optional": false
+        },
+        {
+          "tool": "cargo",
+          "doc": "cargo builds, runs and tests Rust projects and adds crates.",
+          "fix": "Lesson 1, step 2: cargo comes with rustup. Run `rustup update stable`, open a new terminal and run `cargo --version`.",
+          "optional": false
+        },
+        {
+          "tool": "git",
+          "doc": "git keeps the history of every project and publishes it to GitHub.",
+          "fix": "Install git (on a Mac, `xcode-select --install`), then run `git --version`. Lesson 1, step 9 needs it for the repo template.",
+          "optional": false
+        },
+        {
+          "tool": "docker",
+          "doc": "Docker runs Qdrant in week 2 and ships your services in week 5.",
+          "fix": "Lesson 1, step 3: install Docker Desktop, start it, then run `docker --version` and `docker run --rm hello-world`.",
+          "optional": true
+        },
+        {
+          "tool": "aws",
+          "doc": "The AWS CLI talks to your AWS account, and to Bedrock from week 2.",
+          "fix": "Lesson 1, step 7: install AWS CLI version 2 (2.32.0 or later for `aws login`), then run `aws --version`.",
+          "optional": true
+        }
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "On an ordinary working day you run the identity check and see this. What should you do?\n\n```\n$ aws sts get-caller-identity\n{\n    \"UserId\": \"123456789012\",\n    \"Account\": \"123456789012\",\n    \"Arn\": \"arn:aws:iam::123456789012:root\"\n}\n```",
+      "options": [
+        "Nothing: `root` is the name AWS gives to the first IAM user",
+        "Create an access key for this identity so the CLI stops asking",
+        "Sign out and sign the CLI in again as your IAM user",
+        "Raise the budget, because root sessions are billed at a higher rate"
+      ],
+      "answer": 2,
+      "explain": "An `Arn` ending in `:root` means the CLI is signed in as the **root user**, the email and password the account was created with. The lesson keeps root for emergencies and does daily work as one IAM user with MFA, so the fix is to sign in again as that user. `root` is not an IAM user, and an access key for root is the worst kind of long-lived secret. Who you are signed in as has no effect on prices."
+    },
+    {
+      "q": "Your $10 monthly budget exists and its email alert is set up. You forget a paid service and leave it running for three days. What limits the damage?",
+      "options": [
+        "Only you, switching the service off: the budget just sends email, and its data can lag by hours",
+        "The budget, which pauses the service as soon as spend reaches $10",
+        "The budget, which rejects new API calls once the forecast passes $10",
+        "MFA on the root user, which blocks charges that nobody has approved"
+      ],
+      "answer": 0,
+      "explain": "A budget **notifies**; it stops nothing. Its data is refreshed only a few times a day, so charges can run past the threshold before the email arrives. The lesson's phrase is \"a smoke detector, not a sprinkler\". MFA protects sign-in, not spending: it stops a stranger getting into the account, and does nothing about a service you started yourself."
+    },
+    {
+      "q": "Why does the lesson sign the CLI in with `aws login` instead of creating an access key and saving it in a file?",
+      "options": [
+        "Access keys only work for the root user, which you should not use",
+        "`aws login` hands out temporary credentials, so there is no long-lived secret on disk to leak",
+        "`aws login` is the only way to choose a region for Bedrock",
+        "Access keys cannot call Bedrock models, only the older services"
+      ],
+      "answer": 1,
+      "explain": "`aws login` uses your console sign-in and gives the CLI **temporary** credentials. A long-lived access key is a password in a text file: it works until someone deletes it, and the common way to lose one is to commit it to a git repository. The other options are not true: IAM users can have access keys, the region is ordinary configuration, and a key can call Bedrock. The reason is safety, not capability."
+    },
+    {
+      "q": "Your `project-template` has this `.gitignore` and this `.env.example`. A teammate creates a project from the template. Which statement is right?\n\n```\n# .gitignore\ntarget/\n.venv/\n__pycache__/\n.env\ndata/raw/\n```\n\n```\n# .env.example\nAWS_REGION=\nBEDROCK_MODEL_ID=\n```",
+      "options": [
+        "`.env.example` is ignored too, because the `.env` line matches any file that starts with `.env`",
+        "They get your `.env` with your real values, because templates copy every file",
+        "They must delete `.venv/` from `.gitignore` or `uv run` cannot find its packages",
+        "They get `.env.example`, which names the variables to set; the real `.env` never enters git"
+      ],
+      "answer": 3,
+      "explain": "`.env` holds real values and is ignored, so it never leaves your machine. `.env.example` is committed on purpose: it documents **which** variables the project needs, with no values in it. A `.gitignore` line without a wildcard matches that exact name, so `.env` does not match `.env.example`. Ignoring `.venv/` only keeps it out of git; `uv run` rebuilds it from `uv.lock`, the way `npm install` rebuilds `node_modules`."
+    },
+    {
+      "q": "An older tutorial tells you to open Bedrock's \"Model access\" page and tick a box for each model. You skip that, and your first `converse` call fails with `AccessDeniedException`. According to the lesson, which cause is plausible?",
+      "options": [
+        "You did not tick the boxes: no model can be called until you do",
+        "Bedrock only accepts calls from the root user for the first month",
+        "The account has no valid payment method yet, or your user lacks AWS Marketplace permissions for the first call",
+        "The $10 budget is too low for Bedrock to accept any request"
+      ],
+      "answer": 2,
+      "explain": "For most models the tick-box step is gone: access is on by default and the first call to a third-party model starts its subscription in the background. What can still block you is a missing payment method, missing AWS Marketplace permissions on the first call, or the one-time use-case form that older Anthropic models need. A budget never blocks a request, and nothing about Bedrock requires root."
+    },
+    {
+      "q": "A friend joins the course and their machine prints this. The course's crates use the 2024 edition. What should they run?\n\n```\n$ rustc --version\nrustc 1.82.0 (f6e511eec 2024-10-15)\n```",
+      "options": [
+        "`cargo update`, which upgrades the compiler along with the crates",
+        "`rustup update stable`, because the 2024 edition needs Rust 1.85 or later",
+        "`uv add rust`, because uv manages every toolchain in the course",
+        "Nothing: cargo downloads a newer compiler when it sees the edition"
+      ],
+      "answer": 1,
+      "explain": "`rustup` is the tool that installs and updates the Rust toolchain, as `nvm` does for Node, and the 2024 edition needs 1.85 or later. `cargo update` is the tempting wrong answer: it updates the **dependencies** recorded in `Cargo.lock`, like `npm update`, and leaves the compiler alone. `uv` manages Python only, and cargo reports an error for an edition it does not know instead of fetching a new compiler."
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "title": "Embed a hundred sentences",
+  "summary": "A typed Python script that turns sentences into vectors and writes them as JSON, the file the Rust half of the week reads.",
+  "concepts": ["uv projects", "type hints are not enforced", "list comprehensions", "enumerate and zip", "the json module", "a fake embedder for tests"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Turn sentences into records",
+      "hints": [
+        "A comprehension has three parts: `[value for item in source if test]`. For `parse_sentences` the source is `text.splitlines()`, and `line.strip()` is both the value and the test, because an empty string is falsy.",
+        "`fake_embed` puts a small list on the left of `for`: `[[a, b, 1.0] for text in texts]`. The length is `len(text)` and the spaces are `text.count(\" \")`; wrap both in `float(...)`.",
+        "`build_records` walks two lists in step with a counter: `for i, (text, vector) in enumerate(zip(texts, vectors))`. The value on the left is the dict `{\"id\": i, \"text\": text, \"vector\": vector}`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Check the file before you hand it over",
+      "hints": [
+        "`same_dimensions` is one line: `all(len(vector) == len(vectors[0]) for vector in vectors)`. With an empty list the part inside never runs, so `vectors[0]` is never touched.",
+        "In `summarise`, start with `records = json.loads(json_text)`. Check `if not records:` before you look at `records[0]`, then keep `expected = len(records[0][\"vector\"])`.",
+        "To name the first bad record, loop over `records` and raise at the first one whose `len(record[\"vector\"]) != expected`: `raise ValueError(f\"record {record['id']} has {len(record['vector'])} dimensions, expected {expected}\")`. After the loop, `return len(records), expected`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print?\n\n```python\nwords = [\"to\", \"the\", \"moon\"]\nprint([w.upper() for w in words if len(w) > 2])\n```",
+      "options": [
+        "`['TO', 'THE', 'MOON']`",
+        "`[False, True, True]`",
+        "`['the', 'moon']`",
+        "`['THE', 'MOON']`"
+      ],
+      "answer": 3,
+      "explain": "Read it from the middle: for each `w`, **if** `len(w) > 2`, produce `w.upper()`. The `if` at the end is a filter, so `\"to\"` is dropped, and the expression on the left is what goes into the new list, so the survivors are upper-cased. It is `words.filter((w) => w.length > 2).map((w) => w.toUpperCase())`. `[False, True, True]` is what you would get if the test were on the left: `[len(w) > 2 for w in words]`."
+    },
+    {
+      "q": "Nothing checks this call before the program runs. What happens when it does run?\n\n```python\ndef double(n: int) -> int:\n    return n * 2\n\nprint(double(\"ab\"))\n```",
+      "options": [
+        "It prints `abab`: the hint is ignored, and `*` repeats a string",
+        "It raises `TypeError` at the call, because `\"ab\"` is not an `int`",
+        "It prints `NaN`, as JavaScript would for `\"ab\" * 2`",
+        "It refuses to start, because the type check fails at import"
+      ],
+      "answer": 0,
+      "explain": "The interpreter ignores type hints completely. `\"ab\" * 2` is a legal Python operation (string repetition), so the function returns `'abab'` and nothing ever complains. This is worse than the lesson's `Path` example, where the wrong type at least crashed later with an `AttributeError`. Only a checker you choose to run (ty, mypy, pyright) reads the hints and reports the call."
+    },
+    {
+      "q": "The model fails on one sentence, so `vectors` has 99 items while `texts` has 100. What does `build_records` do?\n\n```python\nreturn [\n    {\"id\": i, \"text\": text, \"vector\": vector}\n    for i, (text, vector) in enumerate(zip(texts, vectors))\n]\n```",
+      "options": [
+        "Raises `IndexError` when it reaches the hundredth text",
+        "Returns 100 records, the last one with `\"vector\": None`",
+        "Returns 99 records and reports nothing",
+        "Returns 100 records, the last one reusing the previous vector"
+      ],
+      "answer": 2,
+      "explain": "`zip` stops at the **shorter** input and raises nothing, so you get 99 records. Worse, if the missing vector was not the last one, every later text is paired with the wrong vector. Nothing pads with `None`; that would be `itertools.zip_longest`. This is why the lesson has you add a check after embedding, and why `zip(texts, vectors, strict=True)`, which raises `ValueError` on uneven lengths, is worth knowing."
+    },
+    {
+      "q": "What does this print?\n\n```python\nimport json\nprint(json.dumps({\"ok\": True, \"note\": None}))\n```",
+      "options": [
+        "`{'ok': True, 'note': None}`",
+        "`{\"ok\": true, \"note\": null}`",
+        "`{\"ok\": \"True\", \"note\": \"None\"}`",
+        "`{\"ok\": true}`"
+      ],
+      "answer": 1,
+      "explain": "`json.dumps` is `JSON.stringify`: it writes JSON, not Python. `True` becomes `true`, `None` becomes `null`, and keys get double quotes. The first option is what `print(the_dict)` shows, which is Python's own notation and is **not** valid JSON; the Rust side could not parse it. `None` is written as `null`, not dropped: dropping is what `JSON.stringify` does with `undefined`, and Python has no `undefined`."
+    },
+    {
+      "q": "`model.embed(texts)` yields NumPy arrays. The lesson writes `[vector.tolist() for vector in model.embed(texts)]`. What goes wrong if you leave out `.tolist()`?",
+      "options": [
+        "Nothing: `json.dumps` treats any sequence of numbers as a list",
+        "The file is written, but every vector is stored as one long string",
+        "The vectors lose precision, because NumPy rounds to two decimals",
+        "`json.dumps` raises `TypeError`: it only knows plain Python types such as `list`, `dict`, `str` and `float`"
+      ],
+      "answer": 3,
+      "explain": "The `json` module converts a fixed set of built-in types: `dict`, `list`, `str`, numbers, `True`, `False` and `None`. A NumPy array is none of those, so `json.dumps` raises `TypeError` instead of guessing. `.tolist()` turns each array into a plain list of Python floats first. The signature already says so: the function promises `list[list[float]]`, and a list of arrays would break that promise without anything checking it."
+    },
+    {
+      "q": "`embed.py` ends with these two lines. A test file runs `import embed` to call `fake_embed`. What happens to `main()`?\n\n```python\nif __name__ == \"__main__\":\n    main()\n```",
+      "options": [
+        "It runs once at import, then again when the test calls it",
+        "It does not run: `__name__` is `\"__main__\"` only when the file is the script being run",
+        "It runs, but its output is hidden while the import is in progress",
+        "The import fails, because a module with a `main` cannot be imported"
+      ],
+      "answer": 1,
+      "explain": "Importing a file runs its top-level code. The `def` lines run (that is how the functions come to exist), but the guard is false, because for an imported module `__name__` is the module's name, `\"embed\"`. So the test can use `fake_embed` without reading `sentences.txt` or writing `embeddings.json`. Without the guard, a bare `main()` at the bottom would run on every import."
+    }
+  ]
+}

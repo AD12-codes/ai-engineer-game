@@ -1,0 +1,95 @@
+{
+  "title": "Load JSON or fail well",
+  "summary": "Read embeddings.json into typed records with Result, ? and Option, so that every way the file can be wrong becomes one clear message instead of a crash.",
+  "concepts": ["Result<T, E>", "the ? operator", "Option instead of null", "Box<dyn Error>", "serde checks JSON against a struct", "validate at the boundary"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Check the dimensions at the door",
+      "hints": [
+        "`records.first()` is an `Option<&Record>`. Use a `match` as the value of a `let`: the `Some(record)` arm gives the record, and the `None` arm does `return Err(String::from(\"no records in file\"))`.",
+        "Keep `let expected = first.vector.len();`, then loop with `for record in records` and compare `record.vector.len()` with `expected`. On a mismatch, `return Err(format!(...))` with `record.id`, the record's length and `expected`. After the loop the function's value is `Ok(expected)`.",
+        "`describe` is one `match records.get(index) { Some(record) => format!(\"record {}: {}\", index, record.text), None => format!(\"there is no record {}\", index) }`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Three ways to fail, one question mark",
+      "hints": [
+        "Start with the id: `let id: u32 = parts[0].trim().parse()?;`. The annotation tells `parse` what to make, and `?` passes a `ParseIntError` up unchanged. For a field that may be missing: `let text = parts.get(1).ok_or(\"missing text\")?;`.",
+        "For the vector, make `let mut vector = Vec::new();` and loop: `for piece in numbers.split(',') { let value: f32 = piece.trim().parse()?; vector.push(value); }`. Finish with `Ok(Record { id, text: text.to_string(), vector })`.",
+        "`load_text` is a loop and two `?`: for each `line` in `text.lines()`, `continue` if `line.trim().is_empty()`, otherwise `records.push(parse_record(line)?);`. After the loop, `dimensions(&records)?;` and then `Ok(records)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print?\n\n```rust\nfn half(n: i32) -> Result<i32, String> {\n    if n % 2 == 0 { Ok(n / 2) } else { Err(format!(\"{n} is odd\")) }\n}\n\nfn quarter(n: i32) -> Result<i32, String> {\n    let h = half(n)?;\n    let q = half(h)?;\n    Ok(q)\n}\n\nfn main() {\n    println!(\"{:?}\", quarter(6));\n}\n```",
+      "options": [
+        "`Ok(1)`",
+        "`Err(\"6 is odd\")`",
+        "`Err(\"3 is odd\")`",
+        "Nothing: it panics at the second `?`"
+      ],
+      "answer": 2,
+      "explain": "`half(6)` is `Ok(3)`, so the first `?` unwraps it and `h` is `3`. `half(3)` is `Err(\"3 is odd\")`, so the second `?` **returns that error from `quarter` at once**; `Ok(q)` is never reached. `?` never panics: it is an early return, not a crash. Integer division would give `Ok(1)` only if nobody checked for odd numbers."
+    },
+    {
+      "q": "This does not compile. Why?\n\n```rust\nuse std::fs;\n\nfn main() {\n    let text = fs::read_to_string(\"tiny.json\")?;\n    println!(\"{}\", text.len());\n}\n```",
+      "options": [
+        "`?` returns the error to the caller, and this `main` returns `()`, so there is nowhere for the error to go",
+        "`?` may only be used on an `Option`, and `read_to_string` returns a `Result`",
+        "`read_to_string` wants a `&Path`, and a string literal cannot be used as one",
+        "`text` is moved by the `?`, so `text.len()` uses a moved value"
+      ],
+      "answer": 0,
+      "explain": "On `Err`, `?` does `return Err(...)`. That only makes sense in a function whose return type can hold an error, so the compiler reports E0277 and suggests the fix: declare `fn main() -> Result<(), Box<dyn Error>>` and end with `Ok(())`. `?` works on both `Result` and `Option`. A string literal is fine as a path here, and `?` on `Ok` hands you the `String`; nothing is moved away."
+    },
+    {
+      "q": "You delete the `?` from the first line of this function body. The compiler reports the error on the **second** line. Why there?\n\n```rust\nlet text = fs::read_to_string(path);        // ? removed\nlet first = text.lines().next();\n```",
+      "options": [
+        "The compiler always reports an error one line late",
+        "Without `?` the file is never read, so `text` is an empty `String`",
+        "`lines()` can fail too, so the second line needs a `?` of its own",
+        "The first line is still legal: `text` is now a `Result<String, io::Error>`, and a `Result` has no `lines` method"
+      ],
+      "answer": 3,
+      "explain": "Storing a `Result` in a variable is perfectly legal, so the first line compiles. The mistake only shows where the code treats `text` as a `String`: `lines` is a method on strings, not on `Result`, so the compiler reports that no such method exists. This is the point of `Result`: you cannot reach the `String` inside without saying what happens on `Err`, whether by `?`, a `match` or something else."
+    },
+    {
+      "q": "You are writing `find_by_id(records: &[Record], id: u32)`. A caller asking for an id that is not there is normal and expected. Which return type says that best?",
+      "options": [
+        "`&Record`, panicking when the id is absent",
+        "`Option<&Record>`: a borrowed record, or `None`",
+        "`Result<Record, String>`, with a cloned record on success",
+        "`Record`, returning a record full of zeros when the id is absent"
+      ],
+      "answer": 1,
+      "explain": "`Option` is for \"there may be nothing here, and that is normal\"; `Result` is for \"this failed, and here is why\". Absence here is not a failure, and the caller can still turn `None` into an error with `ok_or` if it is one for them. Returning `&Record` borrows instead of copying a whole vector. A panic turns an ordinary case into a crash, and a made-up record of zeros is the `null` problem in a new costume: the caller cannot tell it from real data."
+    },
+    {
+      "q": "`dimensions` returns `Result<usize, String>`, and `main` returns `Result<(), Box<dyn Error>>`. Why does this line in `main` compile, although the two error types differ?\n\n```rust\nlet dims = dimensions(&records)?;\n```",
+      "options": [
+        "It should not: you have to `match` and build the `Box` yourself",
+        "`?` throws the `String` away and returns a generic error in its place",
+        "`?` converts the error into the function's error type when a conversion exists, and a `String` can become a `Box<dyn Error>`",
+        "`String` and `Box<dyn Error>` are the same type under two names"
+      ],
+      "answer": 2,
+      "explain": "On `Err`, `?` does not return the error as it is: it first converts it into the error type of the surrounding function. The standard library provides that conversion from a `String`, as it does for `io::Error` and for serde's error, which is why one `Box<dyn Error>` return type can carry all three. The message is kept, not thrown away: the lesson's run prints `Error: \"record 4 has 2 dimensions, expected 3\"`."
+    },
+    {
+      "q": "`records` holds five records. What do these two lines do when they run?\n\n```rust\nlet a = records.get(5);\nlet b = &records[5];\n```",
+      "options": [
+        "The first gives `None`; the second panics, because index 5 is out of bounds",
+        "Both give `None`, because the last valid index is 4",
+        "The first gives `None`; the second gives a reference to uninitialised memory",
+        "The first is a compile error, because the `Option` is never handled"
+      ],
+      "answer": 0,
+      "explain": "Five records have positions 0 to 4. `get` returns an `Option<&Record>`, so asking for position 5 gives `None` and the program carries on. Indexing with `[]` promises that the item exists; when it does not, Rust **panics** and stops, and never reads past the end of the vector as C would. Holding an unused `Option` is at most a warning; the compiler only insists when you try to use the record inside."
+    }
+  ]
+}

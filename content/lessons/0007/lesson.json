@@ -1,0 +1,102 @@
+{
+  "title": "A skeleton with FastAPI and Qdrant",
+  "summary": "The frame of ragdocs: a FastAPI app with a health route, pydantic models for Document and Chunk, and Qdrant running beside it. The idea underneath is that a route is a registered function and a model is a type that is checked at run time.",
+  "concepts": [
+    "decorators register routes",
+    "type hints are not checked at run time",
+    "pydantic models validate input",
+    "required versus optional versus nullable",
+    "422 for a bad body",
+    "testing an app in-process"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Build a route table with decorators",
+      "hints": [
+        "`get(path)` must return a function, because Python calls that result with the handler: `health = app.get(\"/health\")(health)`. So define a small function inside `get` and return it.",
+        "The inner function takes the handler, stores it with `self.routes[(\"GET\", path)] = func`, and ends with `return func`. Without that return, the name `health` becomes `None`.",
+        "In `handle`, start with `handler = self.routes.get((method, path))`. If it is `None`, decide between 405 and 404 with `any(known == path for _, known in self.routes)`. Otherwise call `handler(body)` for POST and `handler()` for GET."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Validate a body like pydantic",
+      "hints": [
+        "Loop over the five names in order and keep a list `errors`. For each name ask two questions: is the key present (`name in data`), and if so, is the value a string (`isinstance(value, str)`)?",
+        "Only `date` is special: a missing key is fine, and so is the value `None`. For the other four, missing means `(name, MISSING)` and any non-string, including `None`, means `(name, NOT_A_STRING)`. Raise `ValidationError(errors)` after the loop, only if the list is not empty.",
+        "`create_document` is a `try` / `except ValidationError as exc`. In the except branch return `422, {\"detail\": [{\"loc\": [\"body\", name], \"msg\": message} for name, message in exc.errors]}`. Otherwise return `200, asdict(doc)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does the name `health` refer to after this code runs, if `App.get` is written as below?\n\n```python\nclass App:\n    def __init__(self):\n        self.routes = {}\n\n    def get(self, path):\n        def register(func):\n            self.routes[path] = func\n        return register\n\napp = App()\n\n@app.get(\"/health\")\ndef health():\n    return {\"status\": \"ok\"}\n```",
+      "options": [
+        "The original `health` function, because decorators never change the name they sit on",
+        "The `register` function, because `get` returns it",
+        "`None`, because `register` returns nothing and its result is bound to the name",
+        "It raises `TypeError` at the `@` line, because `register` is missing a return value"
+      ],
+      "answer": 2,
+      "explain": "`@app.get(\"/health\")` means `health = app.get(\"/health\")(health)`. `app.get(...)` returns `register`; `register(health)` stores the function and then returns `None`, and that `None` is what the name gets. Nothing fails at definition time, which is why this bug is sneaky: the route table still works, and only a direct call to `health()` breaks. The fix is `return func` at the end of `register`."
+    },
+    {
+      "q": "This model is the lesson's `Document`. Which input does `Document.model_validate(...)` reject?\n\n```python\nclass Document(BaseModel):\n    doc_id: str\n    title: str\n    source: str\n    date: str | None = None\n    text: str\n```",
+      "options": [
+        "`{\"doc_id\": 2016, \"title\": \"KYC\", \"source\": \"https://x\", \"text\": \"...\"}`",
+        "`{\"doc_id\": \"kyc\", \"title\": \"KYC\", \"source\": \"https://x\", \"text\": \"...\"}` (no `date` key)",
+        "`{\"doc_id\": \"kyc\", \"title\": \"KYC\", \"source\": \"https://x\", \"date\": null, \"text\": \"...\"}`",
+        "`{\"doc_id\": \"kyc\", \"title\": \"KYC\", \"source\": \"https://x\", \"date\": \"2016-02-25\", \"text\": \"...\"}`"
+      ],
+      "answer": 0,
+      "explain": "A number where a string is declared fails with \"Input should be a valid string\": pydantic does not guess that `2016` was meant as `\"2016\"`. Leaving `date` out is fine because the field has a default, and `null` is fine because the type is `str | None`. Those are two separate permissions: the default makes the key optional, the union makes `None` an allowed value."
+    },
+    {
+      "q": "What does this plain Python print? There is no pydantic involved.\n\n```python\ndef double(n: int) -> int:\n    return n * 2\n\nprint(double(\"5\"))\n```",
+      "options": [
+        "`10`, because the hint converts the argument to `int`",
+        "`55`, because hints are not checked and `\"5\" * 2` repeats the string",
+        "A `TypeError`, because `\"5\"` is not an `int`",
+        "Nothing: the file fails to compile, as it would under `tsc`"
+      ],
+      "answer": 1,
+      "explain": "Python ignores type hints at run time, much as TypeScript types are erased before the code runs. The call goes through with a string, and `str * int` is repetition, so it prints `55`. This is why a boundary needs a validator: zod in TypeScript, pydantic in Python. A separate type checker would flag the call, but Python itself has no compile step that rejects it."
+    },
+    {
+      "q": "A client posts `{\"query\": 42}` to a FastAPI route whose parameter is a pydantic model with `query: str`. Where does the request stop?",
+      "options": [
+        "Inside your function, on the first line that uses `req.query` as a string",
+        "In uvicorn, which closes the connection before FastAPI sees the request",
+        "Nowhere: the function runs with `query` set to `None`",
+        "Before your function runs: FastAPI validates the body and replies 422 naming the field"
+      ],
+      "answer": 3,
+      "explain": "FastAPI reads the JSON and validates it against the declared model before it calls your function, so the handler only ever sees a valid object. The failure is an ordinary HTTP response with status 422 and a `detail` list that names `query`. In Express, `req.body` would arrive unchecked and the error would appear wherever your code first tripped over it."
+    },
+    {
+      "q": "The lesson's test file never starts a server:\n\n```python\nclient = TestClient(app)\n\ndef test_health():\n    response = client.get(\"/health\")\n    assert response.status_code == 200\n```\n\nWhy does this pass with nothing listening on port 8000?",
+      "options": [
+        "pytest starts uvicorn in the background before it collects the tests",
+        "`TestClient` calls the app in-process, so no socket or running server is needed",
+        "`TestClient` replaces every route with a stub that answers 200",
+        "The test would fail: `client.get` raises a connection error"
+      ],
+      "answer": 1,
+      "explain": "`TestClient` plays the part of supertest: it hands the request to the app object directly, inside the test process. Your real route function runs, so a wrong return value would still fail the test; nothing is stubbed. pytest knows nothing about uvicorn. The benefit is that the tests are fast and need no port."
+    },
+    {
+      "q": "`Chunk` repeats `title` and `source`, which already live on the `Document` it was cut from. Why is the duplication deliberate?",
+      "options": [
+        "pydantic cannot express a reference from one model to another",
+        "Qdrant refuses a payload that has fewer than five fields",
+        "Search returns chunks, and a citation needs title and source without a second lookup",
+        "The embedding model reads the title and source to build a better vector"
+      ],
+      "answer": 2,
+      "explain": "A search hit is a chunk. If the chunk carried only `doc_id`, every result would need another query to find out what to show the user and which URL to cite. Copying two short strings into each chunk makes a hit self-contained. pydantic models can nest and Qdrant payloads can be any JSON, so neither tool forces this; and only the chunk `text` is embedded."
+    }
+  ]
+}

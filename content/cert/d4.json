@@ -1,0 +1,223 @@
+{
+  "domain": 4,
+  "name": "Guidelines for Responsible AI",
+  "weight": 14,
+  "questions": [
+    {
+      "id": "d4-001",
+      "q": "A company runs a public chatbot on Amazon Bedrock. It must refuse to discuss investment advice, filter hateful content and mask phone numbers in responses, with the same rules across several models. Which tool should it use?",
+      "options": [
+        "Amazon SageMaker Clarify",
+        "Guardrails for Amazon Bedrock",
+        "Amazon Augmented AI",
+        "Amazon SageMaker Model Cards"
+      ],
+      "answer": 1,
+      "explain": "Guardrails for Amazon Bedrock apply configurable safeguards, such as denied topics, content filters and masking of sensitive information, to prompts and responses across models. SageMaker Clarify measures bias and explains predictions but does not block content at run time. Augmented AI adds human review and Model Cards document a model."
+    },
+    {
+      "id": "d4-002",
+      "q": "Before training a hiring model, a data science team wants to measure whether the dataset has far fewer examples of successful candidates from one gender, and later to see which features drive predictions. Which service does both?",
+      "options": [
+        "Amazon SageMaker Model Monitor",
+        "Guardrails for Amazon Bedrock",
+        "Amazon Macie",
+        "Amazon SageMaker Clarify"
+      ],
+      "answer": 3,
+      "explain": "SageMaker Clarify detects potential bias in data before training and in model predictions afterwards, and it provides feature attributions that help explain predictions. Model Monitor is about watching a deployed model over time. Guardrails filter generative AI content and Macie finds sensitive data in Amazon S3."
+    },
+    {
+      "id": "d4-003",
+      "q": "A credit model was fair and accurate at launch. Six months later the kinds of applicants have changed, and the team wants automatic alerts when live data or prediction quality drifts from the baseline. Which service fits?",
+      "options": [
+        "Amazon SageMaker Model Monitor",
+        "Amazon SageMaker Model Cards",
+        "Amazon SageMaker Ground Truth",
+        "Amazon Augmented AI"
+      ],
+      "answer": 0,
+      "explain": "SageMaker Model Monitor continuously checks deployed models for drift in data quality, model quality, bias and feature attribution against a baseline and can raise alerts. Model Cards are static documentation. Ground Truth labels training data and Augmented AI routes individual predictions to human reviewers."
+    },
+    {
+      "id": "d4-004",
+      "q": "A hospital extracts data from scanned forms with a machine learning model. Any prediction with low confidence must be checked by a member of staff before it is saved. Which service provides this human review workflow?",
+      "options": [
+        "Amazon SageMaker Clarify",
+        "Amazon Comprehend Medical",
+        "Amazon Augmented AI",
+        "Amazon SageMaker Model Monitor"
+      ],
+      "answer": 2,
+      "explain": "Amazon Augmented AI (A2I) builds human review workflows, for example sending predictions below a confidence threshold to reviewers. Clarify measures bias and explains models but involves no reviewers. Comprehend Medical extracts medical information from text, and Model Monitor detects drift rather than reviewing single predictions."
+    },
+    {
+      "id": "d4-005",
+      "q": "A lender finds that its loan model approves equally qualified applicants from one postcode area far less often than others. Which responsible AI dimension is MOST directly at stake?",
+      "options": [
+        "Robustness",
+        "Veracity",
+        "Fairness",
+        "Sustainability"
+      ],
+      "answer": 2,
+      "explain": "Fairness is about a system not producing unjustified differences in outcomes between groups of people. Robustness is about working reliably under unexpected or noisy input. Veracity is about truthful output, and sustainability is about environmental impact; neither describes unequal treatment of similar applicants."
+    },
+    {
+      "id": "d4-006",
+      "q": "A speech model works well in quiet rooms but fails badly when there is slight background noise or an unusual accent. Which responsible AI property is weak?",
+      "options": [
+        "Robustness",
+        "Transparency",
+        "Privacy",
+        "Governance"
+      ],
+      "answer": 0,
+      "explain": "Robustness means a system keeps performing reliably when inputs are noisy, unusual or slightly changed. Transparency concerns how openly the system and its limits are described. Privacy concerns protection of personal data and governance concerns oversight processes; none of these explain failure on noisy audio."
+    },
+    {
+      "id": "d4-007",
+      "q": "A government team must be able to inspect a model's architecture and weights, and let outside researchers audit it. Which choice supports this need for transparency BEST?",
+      "options": [
+        "A proprietary model reached only through a web API",
+        "A larger proprietary model with a longer context window",
+        "A proprietary model with a lower price for each token",
+        "An open-source model with published code and weights"
+      ],
+      "answer": 3,
+      "explain": "Open-source models publish their code and often their weights, so others can inspect, test and audit them, which supports transparency. A closed model behind an API can be used but not inspected. Size, context window and price do not make a model's inner workings any more visible."
+    },
+    {
+      "id": "d4-008",
+      "q": "An airline chatbot confidently tells a customer about a refund policy that does not exist, and the customer demands that the airline honour it. Which generative AI risk does this show?",
+      "options": [
+        "Intellectual property infringement by the model",
+        "Hallucination that creates legal exposure",
+        "Underfitting caused by too little training time",
+        "Data poisoning of the airline's training set"
+      ],
+      "answer": 1,
+      "explain": "A hallucination is a fluent but false output, a failure of veracity, and when customers rely on it the company can face legal claims and lose trust. Nothing here involves copied protected content, so it is not an IP issue. Grounding answers in real policy documents with RAG and adding human review for sensitive cases reduce the risk."
+    },
+    {
+      "id": "d4-009",
+      "q": "A studio uses an image model for adverts. One output closely copies a well-known cartoon character owned by another company. Which legal risk is the main concern?",
+      "options": [
+        "Intellectual property infringement",
+        "Violation of data residency rules",
+        "Breach of encryption standards",
+        "Failure of model interpretability"
+      ],
+      "answer": 0,
+      "explain": "Generative models can produce output that resembles protected works from their training data, which can lead to intellectual property claims. Data residency and encryption concern where and how data is stored, not what the model generates. Interpretability is about understanding model behaviour and is not a legal claim by a rights holder."
+    },
+    {
+      "id": "d4-010",
+      "q": "A company wants to reduce the environmental impact of a text classification workload that a small model handles accurately. Which choice is the MOST responsible?",
+      "options": [
+        "Use the largest model to be safe on every request",
+        "Retrain a large model from scratch every month",
+        "Use the smallest model that is accurate enough",
+        "Run two large models and compare each response"
+      ],
+      "answer": 2,
+      "explain": "Larger models use more energy for training and for every inference, so choosing a right-sized or pre-trained model that meets the requirement lowers the footprint and the cost. Using the largest model, frequent retraining from scratch, or running duplicate models all add energy use with no benefit for a task a small model already does well."
+    },
+    {
+      "id": "d4-011",
+      "q": "A face analysis model is trained mostly on photos of people aged 20 to 40 and makes many errors on older people. Which dataset improvement addresses the root cause?",
+      "options": [
+        "Train for more epochs on the same set of photos",
+        "Collect balanced data that covers all age groups",
+        "Encrypt the photos with a customer managed key",
+        "Raise the confidence threshold for all predictions"
+      ],
+      "answer": 1,
+      "explain": "The model errs on older people because they are under-represented, so the fix is a more inclusive and balanced dataset. More epochs on the same skewed data can make the bias worse. Encryption protects data without changing what the model learns, and a higher threshold hides errors rather than removing them."
+    },
+    {
+      "id": "d4-012",
+      "q": "A team must choose training data for a medical question-answering model. Which data source is the MOST responsible choice?",
+      "options": [
+        "Unfiltered posts scraped from public health forums",
+        "Synthetic answers produced by the untrained model",
+        "The largest dataset found, whatever its origin",
+        "Curated, reviewed medical texts with known origin"
+      ],
+      "answer": 3,
+      "explain": "Curated sources with known origin and review give accurate, traceable training data, which matters greatly in a high-stakes field. Unfiltered forum posts contain errors and possibly personal data. Size alone does not make data good, and a model's own unchecked outputs can reinforce its mistakes."
+    },
+    {
+      "id": "d4-013",
+      "q": "A model scores 99% accuracy on its training data but only 70% on new, unseen data. Which statement describes the problem?",
+      "options": [
+        "It is overfitting, which is a sign of high variance",
+        "It is underfitting, which is a sign of high bias",
+        "It is drifting, which is a sign of ageing data",
+        "It is hallucinating, which is a sign of low veracity"
+      ],
+      "answer": 0,
+      "explain": "A large gap between training and test performance means the model has memorised the training data, including its noise: overfitting, or high variance. Underfitting would show poor results on both sets. Drift appears over time in production, and hallucination describes false generative output."
+    },
+    {
+      "id": "d4-014",
+      "q": "A simple linear model predicts house prices poorly on both the training data and the test data, because the real relationship is far more complex. What is this called?",
+      "options": [
+        "Overfitting caused by high variance",
+        "Underfitting caused by high bias",
+        "Data leakage between the two sets",
+        "Class imbalance in the price labels"
+      ],
+      "answer": 1,
+      "explain": "Underfitting happens when a model is too simple to capture the patterns, giving high error everywhere; this is high bias. Overfitting would show strong training results and weak test results. Data leakage usually makes test results look too good, and class imbalance applies to classification, not price prediction."
+    },
+    {
+      "id": "d4-015",
+      "q": "Which of these models is generally the MOST transparent, in that a person can follow exactly how an individual prediction was reached?",
+      "options": [
+        "A deep neural network",
+        "A large language model",
+        "A large model ensemble",
+        "A shallow decision tree"
+      ],
+      "answer": 3,
+      "explain": "A shallow decision tree is a transparent model: each prediction follows a short, readable path of rules. Deep neural networks, large language models and big ensembles combine very many parameters, so they are treated as opaque models that need extra explanation tools."
+    },
+    {
+      "id": "d4-016",
+      "q": "A regulator requires an insurer to give customers a clear reason for every declined claim. A complex model is 2% more accurate than an interpretable one. Which choice is BEST?",
+      "options": [
+        "Use the complex model and keep its reasons confidential",
+        "Use the complex model and raise its temperature setting",
+        "Use the interpretable model despite lower accuracy",
+        "Use both models and report whichever answer is kinder"
+      ],
+      "answer": 2,
+      "explain": "There is often a trade-off between performance and interpretability, and when explanations are a legal requirement the simpler, explainable model is the right choice. Hiding the reasons fails the requirement outright. Temperature does not apply to explanation, and picking between two models by outcome is neither consistent nor fair."
+    },
+    {
+      "id": "d4-017",
+      "q": "A model risk team wants one standard place to record each model's intended use, risk rating, training details and evaluation results for auditors. Which AWS feature is built for this?",
+      "options": [
+        "Amazon SageMaker Clarify",
+        "Amazon SageMaker Model Cards",
+        "Amazon SageMaker Model Monitor",
+        "Amazon SageMaker Feature Store"
+      ],
+      "answer": 1,
+      "explain": "SageMaker Model Cards document key facts about a model in one place, which supports transparency and governance. Clarify produces bias and explainability reports and Model Monitor tracks live behaviour; their results can inform a model card but they are not the documentation record. Feature Store manages features for training and inference."
+    },
+    {
+      "id": "d4-018",
+      "q": "A team builds a tool that explains loan decisions to applicants. Which practice BEST reflects human-centred design for explainable AI?",
+      "options": [
+        "Test explanations with real users and adapt the wording",
+        "Show every applicant the full list of model weights and code",
+        "Give explanations only to the engineers who built the model",
+        "Add explanations after launch if complaints start to arrive"
+      ],
+      "answer": 0,
+      "explain": "Human-centred design builds explanations around the people who use them: clear, relevant to the decision, tested with real users, and designed in from the start. Raw weights are technically open but useless to an applicant. Limiting explanations to engineers or adding them late ignores the people affected."
+    }
+  ]
+}

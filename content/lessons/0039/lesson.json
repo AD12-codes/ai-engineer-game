@@ -1,0 +1,102 @@
+{
+  "title": "Route the agent to your model",
+  "summary": "Give opsagent a triage_ticket tool backed by your fine-tuned model in tinyserve, make every failure a value the agent can read, and compare the small and large backends on quality, latency and cost.",
+  "concepts": [
+    "a small model as a tool",
+    "errors as values",
+    "validating model output",
+    "a contract across repos",
+    "fallback and routing",
+    "cost per 1,000 tickets"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Write the triage_ticket tool",
+      "hints": [
+        "`validate_triage`: `data = json.loads(raw.strip())` already raises a `ValueError` for prose. Then one `if ...: raise ValueError(...)` per rule. Check `isinstance(data, dict)` first, and compare `set(data)` with the set of the four key names to catch missing and extra keys together.",
+        "`triage_ticket` has two `try` blocks. The first wraps the `post(...)` call and the line `raw = body[\"choices\"][0][\"message\"][\"content\"]`, and ends in `except (HTTPError, KeyError, IndexError) as exc:` returning `{\"error\": f\"tinyserve unavailable: {type(exc).__name__}\"}`.",
+        "The second `try` is `triage = validate_triage(raw)` with `except ValueError:` returning `{\"error\": \"tinyserve returned an invalid triage\", \"raw\": raw[:200]}`. On success: `usage = body.get(\"usage\", {})` and `return triage | {\"model\": TINYSERVE_MODEL, \"input_tokens\": usage.get(\"prompt_tokens\", 0), \"output_tokens\": usage.get(\"completion_tokens\", 0)}`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Fall back, then count the cost",
+      "hints": [
+        "A backend failed if its result has an `\"error\"` key: `if \"error\" not in first:`. Add keys without changing the original with `first | {\"backend\": \"tinyserve\"}`. Only call `large(text)` after that check has failed.",
+        "The cost of one ticket on the API is `(input_tokens * input_price + output_tokens * output_price) / 1_000_000`; multiply by 1000. A busy machine handles `3600 / seconds_per_ticket` tickets an hour, so its cost per 1,000 is `machine_price_per_hour / tickets_per_hour * 1000`.",
+        "Break-even: `needed = machine_price_per_hour / (api_per_1000 / 1000)` and `capacity = 3600 / seconds_per_ticket`. Return `needed if needed <= capacity else None`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A colleague writes the tool like this. The server is running and healthy, yet every call returns `{\"error\": \"unavailable\"}`. What is the most likely cause, given this code?\n\n```python\ntry:\n    response = client.post(\"/v1/chat/completions\", json=body)\n    response.raise_for_status()\n    raw = respnse.json()[\"choices\"][0][\"message\"][\"content\"]\nexcept:\n    return {\"error\": \"unavailable\"}\n```",
+      "options": [
+        "`raise_for_status()` raises on every response, including a 200",
+        "`client.post` cannot send a `json=` body without an explicit content type",
+        "A `try` block may not contain more than one statement that can fail",
+        "The bare `except:` swallows the `NameError` from the typo `respnse`, so a bug looks like an outage"
+      ],
+      "answer": 3,
+      "explain": "A bare `except:` catches everything, including the `NameError` raised by the misspelt name, and reports it as a server problem. Listing the expected types, `except (httpx.HTTPError, KeyError, IndexError, ValueError)`, lets a real bug surface the first time the code runs. `raise_for_status()` only raises for 4xx and 5xx responses, `json=` sets the content type itself, and a `try` block can hold any number of statements."
+    },
+    {
+      "q": "The agent's step log shows the tool failing on this line:\n\n```python\nbody = response.json()\nintent = body[\"choices\"][0][\"message\"][\"content\"][\"intent\"]\n```\n\n```\nTypeError: string indices must be integers, not 'str'\n```\n\nThe server's response is a normal chat completion. What is wrong?",
+      "options": [
+        "`content` is a string holding JSON; parse and validate it before reading `intent`",
+        "`choices` is a dict keyed by strings, so `[0]` is the wrong kind of index for it",
+        "`response.json()` returns a string, so `body` must be passed to `json.loads` first",
+        "The model returned `null` for `intent`, and in Python `None` cannot be indexed"
+      ],
+      "answer": 0,
+      "explain": "`response.json()` parses the HTTP body once, but the model's reply inside it is still text: `content` is a `str` that happens to hold `{\"intent\": ...}`. Indexing a string with `\"intent\"` gives exactly this `TypeError`. The tool must run `Triage.model_validate_json(raw)` (or `json.loads` plus checks) on it. In a chat completion `choices` is a list, and `response.json()` already returns a dict. A `null` intent would fail validation; it would not produce this error."
+    },
+    {
+      "q": "tinyserve replies to one ticket with prose instead of JSON. A teammate proposes wrapping the call in a loop that retries up to three times. The request uses `temperature: 0`. What is the best response?",
+      "options": [
+        "Good idea: small models are random, so one of three attempts will usually be valid",
+        "Good idea, but raise `max_tokens` on each retry so the JSON has room to finish",
+        "It will not help: at temperature 0 the same input gives the same output again",
+        "It will not help: the Rust server caches replies, so a retry never reaches the model"
+      ],
+      "answer": 2,
+      "explain": "With temperature 0 generation is deterministic for the same prompt, so three retries cost three times the latency and return the same prose. The tool returns `{\"error\": \"tinyserve returned an invalid triage\", \"raw\": ...}` and the agent can fall back or tell the user. A retry is reasonable for a different failure, a server that is briefly unreachable. Nothing in tinyserve caches replies, and a prose reply is not a length problem."
+    },
+    {
+      "q": "A machine costs $0.36 an hour and your model takes 2 seconds per ticket, so at full load it costs $0.20 per 1,000 tickets. In practice only 180 tickets arrive each hour. What does self-hosting really cost per 1,000 tickets at that volume?",
+      "options": [
+        "$0.02, because the machine is only one tenth busy",
+        "$2.00, because the same hourly price is spread over one tenth of the tickets",
+        "$0.20, because cost per ticket depends only on seconds per ticket",
+        "$0.36, because the hourly price is the price per 1,000 tickets"
+      ],
+      "answer": 1,
+      "explain": "You pay for the machine by the hour whether it works or idles: $0.36 ÷ 180 tickets × 1,000 = $2.00. The $0.20 figure assumes 1,800 tickets an hour (3,600 ÷ 2). This is why a self-hosted small model is cheaper per ticket only when volume keeps the machine busy, and why a cost comparison has to state the volume it assumes. A pay-per-token model has no such effect: its price per ticket is the same at any volume."
+    },
+    {
+      "q": "Someone tidies up `SYSTEM_PROMPT` in the opsagent repo: same meaning, shorter wording. tinyserve's copy is unchanged. Nothing crashes. What should you expect, and what would have caught it?",
+      "options": [
+        "No change; the Rust server swaps any system prompt for the trained one",
+        "A 400 from tinyserve, which compares the prompt with the model card's",
+        "Faster replies, since a shorter prompt means fewer output tokens; a load test",
+        "More invalid or wrong triages; a test that pins the copy to tinyserve's text"
+      ],
+      "answer": 3,
+      "explain": "Fine-tuning tied the model's behaviour to one exact system prompt. A paraphrase moves it back towards base-model behaviour, which shows up as a lower valid-JSON rate and worse intent accuracy, not as an error. The server passes on whatever messages it is given and checks nothing. Because the two repos cannot import from each other, the contract is copied, and a test that fails when the copies differ is what makes copying acceptable. A shorter prompt reduces input tokens, not output tokens."
+    },
+    {
+      "q": "Your fine-tuned model scores well on triage. Why does the lesson make it a **tool** the agent's large model can call, and not the agent's own model?",
+      "options": [
+        "A fine-tuned model cannot be served over an OpenAI-compatible API",
+        "Bedrock refuses to run an agent loop unless a Bedrock model controls it",
+        "It is good at one narrow task and poor at the rest, including planning",
+        "Tools run on the GPU while the agent loop runs on the CPU, so this is faster"
+      ],
+      "answer": 2,
+      "explain": "A 1.5B model trained to emit one JSON shape cannot plan steps, choose tools or talk to the user. So the large model keeps orchestration and hands the one narrow, high-volume job to the specialist through a single HTTP call, the simplest way to combine them. Your Rust server does serve it over an OpenAI-shaped API; that is what the tool calls. The loop is your own code and is not tied to who hosts the model."
+    }
+  ]
+}

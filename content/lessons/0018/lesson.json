@@ -1,0 +1,95 @@
+{
+  "title": "Port the chunker to Rust",
+  "summary": "The Python chunker rewritten in Rust on characters instead of bytes, proved identical with parity tests, and benchmarked honestly.",
+  "concepts": ["String owns, &str borrows", "characters are not bytes", "char_indices and char boundaries", "lifetimes on returned slices", "parity tests against the original", "honest benchmarks"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Cut on characters, not bytes",
+      "hints": [
+        "`s.chars().count()` is the length in characters. `text.char_indices()` yields `(byte_idx, ch)` pairs, where `byte_idx` is the byte offset at which that character starts: always a safe place to cut.",
+        "In `hard_split`, keep `let mut start = 0;` and loop with `for (n, (byte_idx, _)) in text.char_indices().enumerate()`. When `n > 0 && n % max_chars == 0`, push `&text[start..byte_idx]` and set `start = byte_idx`. After the loop push `&text[start..]`.",
+        "In `tail_chars`, return `\"\"` first when `n == 0`. Then `s.char_indices().rev().nth(n - 1)` is the n-th character from the back: `Some((byte_idx, _))` gives `&s[byte_idx..]`, and `None` means the string is shorter than `n`, so return `s`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Port chunk_text and match Python",
+      "hints": [
+        "`split_recursive` has three exits. `if char_len(text) <= max_chars { return vec![text]; }`. Then `let Some((sep, rest)) = separators.split_first() else { return hard_split(text, max_chars); };`. Then loop over `text.split_inclusive(sep)`: push a part that fits, and `pieces.extend(split_recursive(part, max_chars, rest))` for one that does not.",
+        "In `chunk_text`, keep `let mut current = String::new();` and `let mut current_len = 0;`. When `!current.is_empty() && current_len + piece_len > max_chars`, copy the tail out first with `let tail = tail_chars(&current, overlap).to_string();`, then `chunks.push(current);`, then set `current_len = char_len(&tail)` and `current = tail`. Always finish the iteration with `current.push_str(piece)`.",
+        "`is_py_space` is `c.is_whitespace() || ('\\u{1c}'..='\\u{1f}').contains(&c)`. Use it for the final check in place of `trim()`: `if !current.chars().all(is_py_space) { chunks.push(current); }`, then `Ok(chunks)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print?\n\n```rust\nlet s = \"naïve\";\nprintln!(\"{} {}\", s.len(), s.chars().count());\n```",
+      "options": [
+        "`5 5`",
+        "`6 5`",
+        "`5 6`",
+        "`10 5`"
+      ],
+      "answer": 1,
+      "explain": "`len()` counts UTF-8 bytes and `chars().count()` counts characters. `ï` takes two bytes and the other four letters one each, so the string is 6 bytes and 5 characters. Python's `len(\"naïve\")` is 5, which is why the port counts with `.chars()`. `10 5` would be two bytes per character, which is not how UTF-8 stores ASCII letters."
+    },
+    {
+      "q": "What happens when this runs?\n\n```rust\nlet text = String::from(\"café\");\nlet part = &text[0..4];\nprintln!(\"{part}\");\n```",
+      "options": [
+        "It prints `café`, the first four characters",
+        "It does not compile, because a `String` cannot be indexed with a range",
+        "It prints `caf` and silently drops the incomplete last character",
+        "It compiles and then panics: byte index 4 is inside `é`, not on a character boundary"
+      ],
+      "answer": 3,
+      "explain": "A range on a string is a **byte** range. `c`, `a` and `f` are bytes 0 to 2, and `é` is bytes 3 and 4, so index 4 falls in the middle of it. Rust will not hand out half a character: it panics at run time with a \"not a char boundary\" message. Range indexing itself is legal, so it compiles, and that is what makes this bug dangerous: it passes every ASCII test. The fix is to take cut points from `char_indices()`."
+    },
+    {
+      "q": "In `chunk_text`, someone swaps two lines so that the push comes first. Why does the compiler reject it?\n\n```rust\nchunks.push(current);\nlet tail = tail_chars(&current, overlap).to_string();\n```",
+      "options": [
+        "`push` moved `current` into the vector, so the next line borrows a value that is no longer there",
+        "`tail_chars` returns a `&str`, and `.to_string()` cannot be called on a borrowed slice",
+        "`chunks` is borrowed mutably by `push` for the rest of the loop",
+        "`current` was declared with `let mut`, and `mut` values cannot be pushed"
+      ],
+      "answer": 0,
+      "explain": "`Vec::push` takes its argument by value, and a `String` is not `Copy`, so the push **moves** `current` into `chunks`. The name is dead until something new is assigned to it, and `&current` on the next line is error E0382, borrow of moved value. That is why the solution copies the tail out first. The mutable borrow of `chunks` ends as soon as `push` returns, `.to_string()` on a `&str` is exactly how you make an owned copy, and `mut` has nothing to do with moving."
+    },
+    {
+      "q": "`hard_split(text: &str, max_chars: usize) -> Vec<&str>` needs no lifetime annotation, but this signature does. Why?\n\n```rust\nfn split_recursive<'a>(text: &'a str, max_chars: usize, separators: &[&str]) -> Vec<&'a str>\n```",
+      "options": [
+        "Recursive functions always need an explicit lifetime",
+        "A `Vec` of references can only be returned from a function that is generic",
+        "There are two reference parameters, so the compiler cannot tell which one the returned slices borrow from",
+        "`'a` makes the pieces owned, so that they can outlive `text`"
+      ],
+      "answer": 2,
+      "explain": "With one reference going in, the compiler assumes the output borrows from it; that covers `hard_split`. Here both `text` and `separators` are references, and the returned pieces could in principle point into either, so you must say which: `'a` ties them to `text`. A lifetime never makes anything owned or longer-lived. It only records a relationship the compiler then enforces, here that the pieces must not be used after `text` is gone. Recursion is not the reason."
+    },
+    {
+      "q": "The lesson's benchmark shows the Rust chunker about 5 times faster on a dump of words but level with Python (1.0x) on text with paragraph breaks. What explains the tie?",
+      "options": [
+        "The release build was not used for the paragraph row",
+        "Python's `str.split`, `len` and concatenation are already compiled C, and Rust pays to convert the text in and build a list out",
+        "Paragraph text contains multi-byte characters, which Rust handles slowly",
+        "uv cached the Python result, so only the Rust side was really timed"
+      ],
+      "answer": 1,
+      "explain": "On clean text one split on blank lines yields a few large pieces, and the Python version spends its time inside built-in string methods that are compiled C. Rust cannot beat that by much, and it has a fixed cost at the boundary: the text is converted to UTF-8 on the way in and a Python list is built on the way out. Rust wins where Python must loop in bytecode over many small pieces, as in the words row. Reporting all three rows, including the tie, is the honest result."
+    },
+    {
+      "q": "What does this print, and why does the port use `split_inclusive` and not `split`?\n\n```rust\nlet parts: Vec<&str> = \"a. b. c\".split_inclusive(\". \").collect();\nprintln!(\"{:?}\", parts);\n```",
+      "options": [
+        "`[\"a. \", \"b. \", \"c\"]`: each part keeps its separator, so joining the pieces gives the text back",
+        "`[\"a\", \"b\", \"c\"]`: the separators are removed, which keeps chunks short",
+        "`[\"a\", \". \", \"b\", \". \", \"c\"]`: the separators become pieces of their own",
+        "`[\"a. b. c\"]`: the text is only split when it is longer than `max_chars`"
+      ],
+      "answer": 0,
+      "explain": "`split_inclusive` leaves the separator on the end of each part. That matches the Python reference, which splits and then puts the separator back on every part but the last \"so no character is lost\". The chunks must contain the full stops and line breaks of the original, or an evidence quote that spans a sentence boundary would never match. Plain `split` gives `[\"a\", \"b\", \"c\"]` and would silently delete text. The length check is a separate step inside `split_recursive`."
+    }
+  ]
+}

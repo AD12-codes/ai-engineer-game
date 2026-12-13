@@ -1,0 +1,102 @@
+{
+  "title": "Connect the agent to MCP",
+  "summary": "Two clients use your Rust server: Claude Desktop through a config file, and your own agent, where MCP tools enter the ToolRegistry through a bridge so that run_agent does not change at all.",
+  "concepts": [
+    "the client owns the server process",
+    "MCP tools as registry entries",
+    "closures as bridges",
+    "isError becomes an exception becomes ok=False",
+    "asyncio.to_thread",
+    "run_coroutine_threadsafe and the timeout"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Turn MCP tools into registry tools",
+      "hints": [
+        "`_bridge` defines an inner `def call(**args) -> str:` and returns it without calling it. Inside, `result = client.call_tool(name, args)`: `args` is already the dict of keyword arguments.",
+        "The text is `\"\\n\".join(block.text for block in result.content if block.type == \"text\")`. Then `if result.is_error: raise RuntimeError(text)`, else return the text. The registry's own `except` turns the exception into `ok=False`.",
+        "In `register_mcp_tools`, loop over `client.list_tools().tools` and build `schema = {key: value for key, value in spec.input_schema.items() if key != \"$schema\"}`, then `registry.register(Tool(spec.name, spec.description or \"\", schema, _bridge(client, spec.name)))`. Calling `_bridge` per spec, not defining a function inside the loop, is what gives each tool its own name."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Bridge a blocking agent to an async client",
+      "hints": [
+        "In `run_with_mcp`: `loop = asyncio.get_running_loop()`, then `listing = await client.list_tools()`, then register a `Tool` per spec exactly as in challenge 1 but with `_bridge(client, loop, spec.name, timeout)` as the function.",
+        "Finish `run_with_mcp` with `return await asyncio.to_thread(agent, registry)`. Pass the function and its argument separately: `agent(registry)` in there would run the agent on the loop's own thread.",
+        "Inside the bridge's inner `call(**args)`: `future = asyncio.run_coroutine_threadsafe(client.call_tool(name, args), loop)`, then `result = future.result(timeout=timeout)`, then `return result_text(result)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A server lists `find_files` then `search_docs`. Someone registers them like this, without a separate `_bridge` function:\n\n```python\nfor spec in listing.tools:\n    def call(**args):\n        return client.call_tool(spec.name, args)\n    registry.register(Tool(spec.name, spec.description or \"\", schema, call))\n```\n\nLater the agent calls `find_files`. Which tool does the server receive a call for?",
+      "options": [
+        "`find_files`: each `def` copies the current value of `spec` when it is defined",
+        "`search_docs`: both functions share the one variable `spec`, which holds the last item once the loop has ended",
+        "Neither: Python raises `NameError`, because `spec` no longer exists after the loop",
+        "Both, one after the other: the two functions are merged under the name `call`"
+      ],
+      "answer": 1,
+      "explain": "A Python closure captures the variable, not the value it had at definition time, and a `for` loop reuses one variable for every iteration. When `call` finally runs, the loop is over and `spec` is the last spec, so every registered tool calls `search_docs`. The variable still exists after the loop, so there is no `NameError`. JavaScript's `let` creates a fresh binding per iteration; Python does not, which is why the lesson builds each function inside a call to `_bridge(client, loop, spec.name)`."
+    },
+    {
+      "q": "A script does this and prints the result **30 seconds** later, although the server is up and the pattern is valid:\n\n```python\nasync with mcp_tools(server, registry) as names:\n    print(registry.call(\"find_files\", {\"pattern\": \"*.toml\"}))\n```\n\n```\n('error: TimeoutError: ', False)\n```\n\nWhat went wrong?",
+      "options": [
+        "The Rust server needs longer than 30 seconds to walk the folder the first time",
+        "The registry was used before the handshake finished, so the request was dropped",
+        "`find_files` is risky and the default `confirm` refused it after waiting for a person",
+        "The bridge blocked the event loop's own thread while waiting for a coroutine that only that thread could run"
+      ],
+      "answer": 3,
+      "explain": "The bridge posts `client.call_tool(...)` to the loop and then blocks in `future.result(timeout=30)`. Here it was called on the loop's thread, so the one thread able to run the coroutine is the one that is stuck waiting for it: a deadlock, which the timeout turns into an error. `mcp_tools` finishes the handshake and the listing before it yields, and confirmation has nothing to do with it (a refusal is instant and has its own text). The cure is `await asyncio.to_thread(...)`, which moves the blocking code off the loop."
+    },
+    {
+      "q": "Your shell has `RAGDOCS_URL=http://ragdocs.internal:8000` exported. You start the agent, which launches the Rust server with `StdioServerParameters(command=path)` and no `env`. The server logs that it is using `http://localhost:8000`. Why?",
+      "options": [
+        "The child does not get your whole environment: the server's variables must be passed in `env`",
+        "Rust reads environment variables at compile time, so the value from `cargo build` is baked in",
+        "Environment variables cannot cross a stdio pipe, so they have to be sent in the `initialize` message",
+        "`std::env::var` only sees variables that were set inside the Rust program itself"
+      ],
+      "answer": 0,
+      "explain": "The lesson names this as one of two Python differences from Node: the child does not inherit your whole environment, so `RAGDOCS_URL` and `DOCS_ROOT` go in `env` explicitly. Without it the server's `unwrap_or_else` default, `http://localhost:8000`, is used. `std::env::var` reads the process environment at run time, and environment variables are a property of the process, not something the pipe or the protocol carries."
+    },
+    {
+      "q": "With the stdio transport, what happens to the Rust server process when execution leaves this block, whether normally or through an exception?\n\n```python\nasync with Client(server) as client:\n    listing = await client.list_tools()\n    raise ValueError(\"something else failed\")\n```",
+      "options": [
+        "It keeps running in the background until the machine restarts, because nobody called `close()`",
+        "It keeps running, and the next `Client(server)` reconnects to the same process",
+        "It is stopped: leaving the block closes its stdin, as a `finally` would in TypeScript",
+        "It is stopped only on a normal exit; after an exception the process is left behind"
+      ],
+      "answer": 2,
+      "explain": "The client owns the server's life: it launches the binary as a child, and the `async with` block is that whole lifetime. Leaving the block, by any route, runs the clean-up, which closes stdin and stops the child. That is the job `try/finally` (or `await using`) does in TypeScript. There is no long-lived server to reconnect to with stdio: each client starts its own process."
+    },
+    {
+      "q": "After today's work, `git diff opsagent/agent.py` is empty, yet the agent's steps are executed by a Rust binary. What makes that possible?",
+      "options": [
+        "`run_agent` detects MCP tools by their name prefix and sends those calls to the client itself",
+        "Each MCP tool is an ordinary `Tool` whose function is a bridge; the loop only calls `tools.call`",
+        "The Python MCP SDK patches `run_agent` at import time so that tool calls are redirected",
+        "The scripted model calls the Rust server directly and hands the loop finished results"
+      ],
+      "answer": 1,
+      "explain": "The loop's only contact with tools is the registry: `specs()` for the model, `get()` for the risky flag, `call()` to run. `mcp_tools` registers each server tool as a `Tool` with the server's description and schema and a bridge function, so from the loop's side nothing differs from `sql_query`. Nothing is patched or detected, and the model never talks to a server: it only asks for a tool by name."
+    },
+    {
+      "q": "The model asks for `search_docs` with `k = 99`. Which line describes correctly how that failure travels back to the model?",
+      "options": [
+        "`BadK` becomes text, travels with `isError: true`, is raised as `RuntimeError` by the bridge and caught by `ToolRegistry.call`, and reaches the model as an error tool result",
+        "`BadK` becomes a JSON-RPC error `-32602`, the SDK raises it inside the agent's thread, and `run_agent` gives up with `stopped_reason` set to `max_steps`",
+        "The Rust process panics on the bad value, the client restarts it in the background, and the bridge then retries the same call with `k = 20`",
+        "The bridge returns the text as a normal result, so the step is recorded with `ok=True` and the model is never told that anything failed at all"
+      ],
+      "answer": 0,
+      "explain": "This is the chain the lesson asks you to follow: a Rust enum variant, its `#[error]` text, an ordinary result flagged `isError: true`, a `RuntimeError` from the bridge, `(text, False)` from the registry, and a tool result with status `error`. A bad `k` is a tool execution error, not a protocol error, and nothing panics or retries. The fourth option is what would happen if the bridge forgot to raise, which is exactly why it raises."
+    }
+  ]
+}

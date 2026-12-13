@@ -1,0 +1,105 @@
+{
+  "title": "Top-k from the command line",
+  "summary": "Score every record against a query, sort, keep the best k, and put a command-line interface on it: exact nearest-neighbour search with iterators and closures.",
+  "concepts": ["lazy iterators", "closures", "sorting floats with total_cmp", "a lifetime named once", "Option to Result with ok_or", "brute-force top-k"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Score, sort, keep the best k",
+      "hints": [
+        "`dot` is one chain: `a.iter()` lends out each element, `.zip(b)` pairs it with the matching element of `b`, `.map(|(x, y)| x * y)` multiplies each pair, and `.sum()` adds them up.",
+        "In `top_k`, build `let mut scored: Vec<(f32, &Record)> = records.iter().map(|record| (cosine(query, &record.vector), record)).collect();`. The closure returns a tuple: the score and the reference it was given.",
+        "Sort highest first by comparing `b` with `a`: `scored.sort_by(|a, b| b.0.total_cmp(&a.0));`. Then `scored.truncate(k);` and end the function with `scored`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Neighbours without the query itself",
+      "hints": [
+        "Find the query record first: `records.iter().find(|record| record.id == like)` is an `Option<&Record>`. Add `.ok_or(format!(\"no record with id {}\", like))?` to turn `None` into the error and unwrap the record.",
+        "Ask for one extra, then work on the result as an iterator: `top_k(&query.vector, records, k + 1).into_iter()`. Drop the query with `.filter(|(_, record)| record.id != query.id)`.",
+        "Filter **before** you take: `.filter(...).take(k).collect()`. Put the collected `Vec` in a `let hits = ...;` and return `Ok(hits)`."
+      ]
+    },
+    {
+      "id": "c3",
+      "kind": "rust",
+      "title": "Parse the arguments by hand",
+      "hints": [
+        "Keep three variables: `let mut file: Option<PathBuf> = None;`, `let mut like: Option<u32> = None;` and `let mut k: usize = 5;`. Walk with `let mut i = 0; while i < args.len() { ... i += 2; }`, reading the flag as `args[i].as_str()`.",
+        "Inside the loop, reject an unknown flag first with `return Err(format!(\"unexpected argument '{}'\", flag))`. Then fetch the value safely: `let value = args.get(i + 1).ok_or(format!(\"{} needs a value\", flag))?;`.",
+        "`match flag` to store the value. For a number: `like = Some(value.parse::<u32>().map_err(|_| format!(\"invalid value '{}' for --like\", value))?)`. After the loop, build the struct with `file: file.ok_or(String::from(\"--file is required\"))?` and the same for `like`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What is in `scores` after these lines?\n\n```rust\nlet mut scores: Vec<f32> = vec![0.2, 0.9, 0.5, 0.7];\nscores.sort_by(|a, b| b.total_cmp(a));\nscores.truncate(2);\n```",
+      "options": [
+        "`[0.2, 0.5]`",
+        "`[0.2, 0.9]`",
+        "`[0.5, 0.7]`",
+        "`[0.9, 0.7]`"
+      ],
+      "answer": 3,
+      "explain": "The closure compares `b` with `a`, which reverses the usual order, so the sort is highest first: `[0.9, 0.7, 0.5, 0.2]`. `truncate(2)` keeps the first two. `[0.2, 0.5]` is what `a.total_cmp(b)` would give: lowest first, which in a search returns the worst matches. `[0.2, 0.9]` forgets the sort altogether."
+    },
+    {
+      "q": "A statement in your program reads:\n\n```rust\nrecords.iter().map(|record| println!(\"{}\", record.text));\n```\n\nIt compiles with a warning, and prints nothing. Why?",
+      "options": [
+        "`println!` cannot be called inside a closure",
+        "Iterator adapters are lazy: `map` only describes the work, and nothing consumes the iterator",
+        "`iter()` lends out references, and a reference cannot be printed",
+        "The closure runs on another thread, and the program ends first"
+      ],
+      "answer": 1,
+      "explain": "`map` returns a new iterator and does nothing else. The closure runs only when a consumer (`collect`, `sum`, `count`, a `for` loop) pulls items through, and here nothing does, so the compiler warns about an unused iterator. This is the JavaScript habit that does not carry over: `array.map(...)` runs immediately. When you want a side effect for each item, write a `for` loop."
+    },
+    {
+      "q": "Lesson 3's `dot` indexed with `a[i] * b[i]` for `i in 0..a.len()`. Today's is `a.iter().zip(b).map(|(x, y)| x * y).sum()`. What does each do with `a = [1.0, 2.0, 3.0]` and `b = [4.0, 5.0]`?",
+      "options": [
+        "Both panic, because the lengths differ",
+        "Both return `14.0`",
+        "The indexed one panics at `b[2]`; the `zip` one returns `14.0`, because `zip` stops at the shorter slice",
+        "The indexed one returns `14.0`; the `zip` one fails to compile"
+      ],
+      "answer": 2,
+      "explain": "Indexing past the end of a slice panics, and the loop runs `i` up to `a.len()`, so `b[2]` is out of bounds. `zip` ends when either side runs out, so it multiplies two pairs: `1*4 + 2*5 = 14`. That is safer, and it is also quieter: a mismatch now gives a wrong number instead of a crash, which is why `dimensions` checks the lengths once, at load time."
+    },
+    {
+      "q": "With `top_k` declared as in the lesson, this does not compile. What is the compiler protecting you from?\n\n```rust\nlet hits;\n{\n    let records = load(&path)?;\n    hits = top_k(&query, &records, 3);\n}\nprintln!(\"{}\", hits[0].1.text);\n```",
+      "options": [
+        "`hits` holds references into `records`, and `records` is freed at the closing brace, before `hits` is used",
+        "`hits` was declared without `mut`, so it cannot be assigned inside the block",
+        "`top_k` moved `records` into `hits`, so the block no longer owns it",
+        "A tuple field such as `.1` cannot be read outside the block that made the tuple"
+      ],
+      "answer": 0,
+      "explain": "The signature says the returned references live as long as the borrow of `records` (`'a`). `records` is dropped at the end of the inner block, so the `println!` would read freed memory; the compiler reports that `records` does not live long enough (E0597). Declaring `let hits;` and assigning once later is allowed without `mut`. Nothing was moved: `top_k` borrows, and that borrowing is exactly what the lifetime records."
+    },
+    {
+      "q": "The compiler suggests fixing a missing lifetime by labelling **both** inputs:\n\n```rust\nfn top_k<'a>(query: &'a [f32], records: &'a [Record], k: usize) -> Vec<(f32, &'a Record)>\n```\n\nIt compiles. Why does the lesson keep `'a` on `records` only?",
+      "options": [
+        "Two uses of `'a` make the function slower at run time",
+        "With `'a` on `query`, the query vector is copied into every result",
+        "It claims the results may point into `query`, so callers must keep the query alive as long as the results",
+        "A lifetime may appear only once in a parameter list"
+      ],
+      "answer": 2,
+      "explain": "A lifetime is a statement to callers, checked from the signature alone. Labelling `query` too says \"the result might borrow from either\", so every caller must keep the query borrowed for as long as it holds the hits, although nothing in the result points at it. The accurate signature labels only `records`. Lifetimes change nothing at run time and copy nothing, and the same lifetime may appear as often as you like."
+    },
+    {
+      "q": "You want `k` neighbours of a record, never the record itself. Which chain returns `k` results (when enough records exist), without the query?",
+      "options": [
+        "`top_k(q, &records, k).into_iter().filter(|(_, r)| r.id != id)`",
+        "`top_k(q, &records, k + 1).into_iter().filter(|(_, r)| r.id != id).take(k)`",
+        "`top_k(q, &records, k + 1).into_iter().take(k).filter(|(_, r)| r.id != id)`",
+        "`top_k(q, &records, k).into_iter().take(k + 1).filter(|(_, r)| r.id != id)`"
+      ],
+      "answer": 1,
+      "explain": "The query is one of its own best matches, so you ask for `k + 1`, remove it, and keep `k`. Order matters: `take(k)` **before** `filter` keeps the best `k`, which include the query, and then removes it, leaving `k - 1`. Asking `top_k` for only `k` has the same fault, and a later `take(k + 1)` cannot bring back records that `top_k` already cut."
+    }
+  ]
+}

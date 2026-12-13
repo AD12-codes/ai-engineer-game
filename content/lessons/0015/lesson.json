@@ -1,0 +1,85 @@
+{
+  "title": "Rerank with a cross-encoder",
+  "summary": "A second, slower model reads the question and each of the top candidates together, and re-orders them so the best five reach the prompt.",
+  "concepts": ["bi-encoder vs cross-encoder", "retrieve wide, rerank narrow", "the rerank contract (same order out as in)", "sorting with key=", "stable sort and ties"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Rerank the top candidates",
+      "hints": [
+        "Work in four steps: slice the pool with `results[:candidates]`, call `rerank(query, texts)` once with a list of the pool's `text`s, sort, then build the copies for the top `k`.",
+        "Pair each score with its result using `zip(scores, pool)` and sort the pairs with `key=lambda pair: -pair[0]`. Do not sort the bare tuples: on a tie Python would try to compare two `SearchResult`s and raise `TypeError`.",
+        "The last line is a comprehension over `ranked[:k]`: `[replace(result, score=score) for score, result in ranked[:k]]`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print? Note the tie, and that `reverse=True` is used with a `key`.\n\n```python\npool = [\"d#0\", \"d#1\", \"d#2\"]\nscores = [2.0, 5.0, 2.0]\nranked = sorted(zip(scores, pool), key=lambda pair: pair[0], reverse=True)\nprint([chunk_id for _, chunk_id in ranked])\n```",
+      "options": [
+        "`['d#1', 'd#2', 'd#0']`, because `reverse=True` also reverses the tied items",
+        "It raises `TypeError`, because a tie makes Python compare the second elements",
+        "`['d#1', 'd#0', 'd#2']`, because the sort is stable even when reversed",
+        "`['d#0', 'd#2', 'd#1']`, because `key` and `reverse` cancel each other out"
+      ],
+      "answer": 2,
+      "explain": "With `key=`, only `pair[0]` is ever compared, so a tie cannot reach the second element and nothing raises. Python's sort is stable, and `reverse=True` keeps that guarantee: equal items stay in their original order, so `d#0` comes before `d#2`. The `TypeError` from the lesson needs two things together: no `key`, and second elements that cannot be compared. Here the second elements are strings, so even the bare-tuple sort would not crash, but it would order the tie by id instead of by input position."
+    },
+    {
+      "q": "Passage embeddings are computed once, at indexing time. Why can the cross-encoder's scores not be computed ahead in the same way?",
+      "options": [
+        "Each score depends on the question and the passage together, and the question only exists at query time",
+        "Qdrant can store vectors but has no field type for a single float score",
+        "Cross-encoder scores change every time the model is loaded, so caching is unsafe",
+        "The model is too large to run during ingestion, so it is deferred to query time"
+      ],
+      "answer": 0,
+      "explain": "A bi-encoder turns the passage into a vector with no knowledge of any question, so that work can be done once and reused. A cross-encoder takes the **pair** as one input and returns one relevance score; without the question there is nothing to compute. That is why its cost is one model run per candidate at query time, and why it is run over 20 candidates and never over the corpus. Storage and model size are not the obstacle."
+    },
+    {
+      "q": "On your golden set, hybrid search has recall@5 of 0.70 and recall@20 of 0.72. You add a reranker over the top 20 candidates. What is the highest recall@5 that `hybrid_rerank` can reach?",
+      "options": [
+        "1.00, because a cross-encoder reads every passage in full",
+        "0.70, because a reranker changes MRR but never recall",
+        "0.86, halfway between the hybrid figure and a perfect score",
+        "0.72, because it can only promote evidence that is among the 20 candidates"
+      ],
+      "answer": 3,
+      "explain": "The reranker re-orders the pool; it cannot fetch anything. For 72 percent of questions the evidence is somewhere in the top 20, so a perfect reranker would lift all of those into the top 5: 0.72. The other 28 percent are lost before the reranker runs, and only a wider or better candidate stage helps them. Recall@5 **can** change, because evidence at ranks 6 to 20 can move up; what cannot change is recall at the pool size."
+    },
+    {
+      "q": "A teammate rewrites `rerank` to be 'more helpful': it now returns the scores sorted from highest to lowest. The pipeline code is unchanged:\n\n```python\nscores = self.rerank(query, [result.text for result in pool])\nranked = sorted(zip(scores, pool), key=lambda pair: -pair[0])\n```\n\nWhat happens?",
+      "options": [
+        "Nothing changes, because the pipeline sorts the scores again anyway",
+        "No error, but scores are paired with the wrong results, so the output order is just the fused order",
+        "`zip` raises `ValueError`, because the scores no longer line up with the pool",
+        "The results come back in reverse order, worst first"
+      ],
+      "answer": 1,
+      "explain": "`zip` pairs by **position**: the first score goes with the first result, whatever document it was computed for. If the scores arrive already sorted, the highest score is glued to pool item 0, the next to item 1, and the sort then leaves the pool in its original fused order. Nothing crashes, and the reranker silently does no work. This is why \"one score per document, in the order the documents came in\" is a contract, and why the Rust `/rerank` endpoint in lesson 20 must keep it."
+    },
+    {
+      "q": "After reranking, the best result for a question has `score` -1.3. A teammate wants to drop every result with a score below 0 as 'irrelevant'. What is the right response?",
+      "options": [
+        "Agree: a negative score means the model judged the passage to be off-topic",
+        "Disagree: the scores are raw model outputs with no fixed range, so only their order carries meaning",
+        "Agree, but only after adding 60 to each score, as reciprocal rank fusion does",
+        "Disagree: negative scores show the model failed to load, so the run should be repeated"
+      ],
+      "answer": 1,
+      "explain": "The lesson is explicit that this cross-encoder's scores can be negative and have no fixed range. A top score of -1.3 can still mark the best passage, and filtering at 0 could empty the result list for a perfectly answerable question. The 60 in RRF is added to a **rank**, not to a score, and has nothing to do with the reranker. If you want a cut-off you have to measure one on your own golden set, not assume zero."
+    },
+    {
+      "q": "You raise `candidates` from 20 to 50 for `hybrid_rerank`. Which pair of effects should you expect and measure?",
+      "options": [
+        "More evidence can reach the reranker, and each query costs more because 50 pairs are scored, not 20",
+        "MRR falls, because fifty candidates dilute the reranker's scores",
+        "Nothing measurable, because only the top `k` results are ever returned",
+        "Latency falls, because the cross-encoder is faster on larger batches than BM25 is"
+      ],
+      "answer": 0,
+      "explain": "The pool is the ceiling on what the reranker can promote, so a bigger pool can rescue evidence that sat at ranks 21 to 50. The price is one model run per extra candidate on every query. Whether the gain is worth the milliseconds is an empirical question, which is why the lesson has you record MRR and median latency at 10, 20 and 50. Each pair is scored on its own, so more candidates do not dilute anything, and returning only `k` results does not make the other scores free."
+    }
+  ]
+}

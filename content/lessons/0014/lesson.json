@@ -1,0 +1,95 @@
+{
+  "title": "BM25 and rank fusion",
+  "summary": "A keyword search scored with BM25, merged with vector search by reciprocal rank fusion, so exact codes and rare words stop slipping past the embeddings.",
+  "concepts": ["BM25", "inverse document frequency", "term-frequency saturation (k1)", "length normalisation (b)", "reciprocal rank fusion", "Counter, defaultdict and sort keys"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Score chunks with BM25",
+      "hints": [
+        "`tokenize` is one line: `re.findall(r\"[a-z0-9]+\", text.lower())`. In `idf`, `self.df[term]` is `n` and `len(self.chunks)` is `N`; `math.log` is the natural logarithm.",
+        "In `score`, loop over `query_terms`. Read `f = self.tfs[i][term]` and skip the term when `f` is 0. Otherwise `norm = 1 - self.b + self.b * self.lengths[i] / self.avg_len` and add `self.idf(term) * f * (self.k1 + 1) / (f + self.k1 * norm)`.",
+        "In `search`, build `scored = [(self.score(terms, i), i) for i in range(len(self.chunks))]`, keep the pairs with a score above 0, and sort with `key=lambda s: (-s[0], s[1])` before slicing `[:k]`. Return `(self.chunks[i], score)` for each."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Fuse rankings with RRF",
+      "hints": [
+        "Keep a running total per id in `scores = defaultdict(float)`: a missing id starts at `0.0`, so `+=` works the first time.",
+        "Ranks start at 1: `for rank, item_id in enumerate(ranking, start=1):` and add `1 / (k + rank)` to that id's total.",
+        "Return `sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))`: score descending, then id ascending for ties."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "Two retrievers return the same three ids in opposite orders. What order does the fusion print?\n\n```python\nfor item, score in rrf([[\"a\", \"b\", \"c\"], [\"c\", \"b\", \"a\"]]):\n    print(item, round(score, 6))\n```",
+      "options": [
+        "`b`, then `a`, then `c`: being second in both lists beats a first and a third",
+        "`a`, then `c`, then `b`: a first plus a third is worth slightly more than two seconds",
+        "`a`, then `b`, then `c`: all three tie exactly, so they sort by id",
+        "`c`, then `b`, then `a`: the last ranking passed in wins a tie"
+      ],
+      "answer": 1,
+      "explain": "`a` and `c` each score `1/61 + 1/63 = 0.032266`, and `b` scores `2/62 = 0.032258`. The curve `1 / (60 + rank)` drops a little faster near the top, so a first place plus a third is worth a hair more than two seconds. `a` and `c` tie exactly and fall back to id order. The gap is tiny, which is the point of `k = 60`: positions near the top are worth almost the same, and what really separates documents is how many lists they appear in."
+    },
+    {
+      "q": "The textbook idf is `log((N - n + 0.5) / (n + 0.5))`. The lesson uses the Lucene form, `log(1 + (N - n + 0.5) / (n + 0.5))`. What does the extra `1 +` change for a word that is in 5 of your 6 chunks?",
+      "options": [
+        "Nothing for common words; it only caps the idf of very rare words",
+        "It makes the idf exactly 0, so the word is skipped by `score`",
+        "It turns the natural logarithm into a base-10 logarithm",
+        "Its idf stays small but positive, where the textbook form would go negative"
+      ],
+      "answer": 3,
+      "explain": "With `N = 6` and `n = 5` the fraction is `1.5 / 5.5`, about 0.27. The log of a number below 1 is negative, so in the textbook form a chunk would be **penalised** for containing a common query word. Adding 1 keeps the argument above 1, so the idf is `log(1.27)`, about 0.24: small, never negative. It is not zero (the lesson measured 0.074 for a word in all six chunks), and the base of the logarithm is unchanged."
+    },
+    {
+      "q": "Two chunks have the same length. Chunk A contains \"locker\" once, chunk B ten times. With `k1 = 1.5`, B scores about 2.2 times A for the query \"locker\". What happens to that ratio if you raise `k1` to 10?",
+      "options": [
+        "It grows: a higher `k1` lets repeats keep adding to the score for longer",
+        "It shrinks towards 1: a higher `k1` makes repeats saturate sooner",
+        "It stays the same: `k1` only changes the penalty for long chunks",
+        "It becomes exactly 10: with a large `k1` the score is proportional to the count"
+      ],
+      "answer": 0,
+      "explain": "For a chunk of average length the term part is `f * (k1 + 1) / (f + k1)`. With `k1 = 1.5` that is 1 for `f = 1` and 2.17 for `f = 10`. With `k1 = 10` it is 1 and 5.5: the curve levels off later, so repeats matter for longer. It never becomes fully proportional, since the fraction is capped at `k1 + 1`. The length penalty is the job of `b`, not `k1`."
+    },
+    {
+      "q": "What does this print?\n\n```python\nscored = [(0.5, 0), (0.9, 1), (0.5, 2), (0.9, 3)]\ntop = sorted(scored, key=lambda s: (-s[0], s[1]))\nprint([i for _, i in top])\n```",
+      "options": [
+        "`[3, 1, 2, 0]`",
+        "`[0, 2, 1, 3]`",
+        "`[1, 3, 0, 2]`",
+        "`[0, 1, 2, 3]`"
+      ],
+      "answer": 2,
+      "explain": "The key maps each pair to `(-score, position)`, and tuples compare element by element. Negating the score puts 0.9 before 0.5; within equal scores the smaller position comes first. So the 0.9s come out as 1, 3 and the 0.5s as 0, 2. `[3, 1, 2, 0]` is what `sorted(scored, reverse=True)` would give: it reverses the tie-break too. A JavaScript comparator would be `(a, b) => b[0] - a[0] || a[1] - b[1]`; Python's `key` takes one item, not two."
+    },
+    {
+      "q": "In `vector` mode the top result for a question has `score` 0.83. In `hybrid` mode the same chunk is still first, with `score` 0.0325. What should you conclude?",
+      "options": [
+        "The chunk was at or near the top of both lists; an RRF score is a sum of `1 / (60 + rank)` and only useful for ordering",
+        "Hybrid search is much less confident about this chunk than vector search was",
+        "BM25 gave the chunk a negative score, which pulled the cosine score down",
+        "The fusion has a bug: a fused score should lie between the two input scores"
+      ],
+      "answer": 0,
+      "explain": "RRF throws the input scores away and uses positions only. The best possible score from two lists is `1/61 + 1/61`, about 0.0328, and 0.0325 is `1/61 + 1/62`: first in one list, second in the other. So a number near 0.03 is the strongest result RRF can give, not a weak one. It cannot be compared with a cosine similarity, and it is not an average of the inputs. The Lucene-form BM25 used here is never negative either."
+    },
+    {
+      "q": "What does this print?\n\n```python\nfrom collections import Counter\n\ntf = Counter([\"fee\", \"loan\", \"fee\"])\nprint(tf[\"fee\"], tf[\"rent\"], len(tf))\n```",
+      "options": [
+        "`2 None 2`",
+        "It raises `KeyError: 'rent'`",
+        "`2 0 3`",
+        "`2 0 2`"
+      ],
+      "answer": 3,
+      "explain": "A `Counter` is a dict that returns 0 for a key it does not have, so `tf[\"rent\"]` is `0`, with no `KeyError` (a plain dict) and no `None` (`dict.get`). Reading a missing key does **not** add it, so `len(tf)` is still 2. That differs from `defaultdict`, where a read of a missing key inserts it. This is why `score` can write `f = tf[term]` for any query word without checking first."
+    }
+  ]
+}

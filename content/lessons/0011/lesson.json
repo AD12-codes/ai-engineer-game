@@ -1,0 +1,102 @@
+{
+  "title": "Ask with Bedrock",
+  "summary": "POST /ask retrieves chunks, builds a prompt with numbered sources and sends it to a model through the Bedrock Converse API, which makes ragdocs a RAG system; the model call sits behind one function so it can be faked.",
+  "concepts": [
+    "retrieve, then generate",
+    "the Converse request and response shape",
+    "tokens in and out",
+    "numbered sources in the prompt",
+    "plain def routes for blocking calls",
+    "fakes and stubs for paid services"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Wrap the Converse call",
+      "hints": [
+        "Call `client.converse(...)` with four keyword arguments. `system` is a list with one dict, `[{\"text\": system}]`. `messages` is a list with one message: `{\"role\": \"user\", \"content\": [{\"text\": user}]}`.",
+        "The model id is `model_id or os.environ[\"BEDROCK_MODEL_ID\"]`, and the only inference setting is `inferenceConfig={\"maxTokens\": max_tokens}`. Mind the camelCase: `modelId`, `inferenceConfig`, `maxTokens`.",
+        "Read the reply with `blocks = response[\"output\"][\"message\"][\"content\"]` and `text = \"\".join(block[\"text\"] for block in blocks if \"text\" in block)`. The token counts are `response[\"usage\"][\"inputTokens\"]` and `[\"outputTokens\"]`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Build the prompt and ask",
+      "hints": [
+        "For the prompt, first build the middle part: `\"\\n\\n\".join(f\"[{n}] {chunk.title}\\n{chunk.text}\" for n, chunk in enumerate(chunks, start=1))`. Then wrap it: `f\"Sources:\\n\\n{sources}\\n\\nQuestion: {question}\"`.",
+        "`FakeLLM.__init__` sets `self.reply = reply` and `self.calls = []`. `__call__(self, system, user)` appends `(system, user)` to `self.calls` and returns `LLMResult(text=self.reply, input_tokens=len(user) // 4, output_tokens=len(self.reply) // 4)`.",
+        "`ask` is three steps: `chunks = self.search(question, k)`, then `result = self.generate(SYSTEM, build_user_prompt(question, chunks))`, then `return AskResponse(answer=result.text, citations=[], abstained=False, latency_ms=0, input_tokens=result.input_tokens, output_tokens=result.output_tokens)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A call to `/ask` produced this Converse response (shortened). What does it tell you?\n\n```python\n{\n  \"output\": {\"message\": {\"role\": \"assistant\",\n      \"content\": [{\"text\": \"The limit for a single mobile transfer is 100000 rupees [1]. Transfers to hospitals and\"}]}},\n  \"stopReason\": \"max_tokens\",\n  \"usage\": {\"inputTokens\": 2310, \"outputTokens\": 1024, \"totalTokens\": 3334},\n}\n```",
+      "options": [
+        "The request was rejected because the prompt was longer than 1024 tokens",
+        "The model finished normally; `max_tokens` is the usual stop reason",
+        "The answer was cut off at the output limit, so its end is missing",
+        "The call was free, because a truncated answer is not billed"
+      ],
+      "answer": 2,
+      "explain": "`stopReason` says why generation stopped, and `max_tokens` means the model hit the `maxTokens` limit of 1024 output tokens in mid-sentence. A normal finish reads `end_turn`. The limit applies to the output, not to the 2,310 input tokens, and the usage block shows both were counted, so the call is billed. A cut-off answer may also have lost a citation at its end, which matters in lesson 12."
+    },
+    {
+      "q": "`generate` is declared with a bare `*`:\n\n```python\ndef generate(system: str, user: str, *, model_id: str | None = None,\n             max_tokens: int = 1024, client=None) -> LLMResult: ...\n```\n\nWhat does `generate(\"Be brief.\", \"Say hi.\", \"example.model-v1:0\")` do?",
+      "options": [
+        "Raises `TypeError`: parameters after `*` can only be passed by name",
+        "Uses the third argument as `model_id`, the next parameter in order",
+        "Collects the third argument into a tuple named `*`, which is then ignored",
+        "Uses the third argument as `client`, because `*` skips the parameters that have defaults"
+      ],
+      "answer": 0,
+      "explain": "A bare `*` ends the positional parameters. Everything after it is keyword-only, so a third positional argument has nowhere to go and Python raises `TypeError` (\"takes 2 positional arguments but 3 ... were given\"). The call must say `model_id=\"example.model-v1:0\"`. This is different from `*args`, which does collect extra positional arguments; a bare `*` collects nothing."
+    },
+    {
+      "q": "To \"make it faster\", a colleague changes the route from `def ask(...)` to `async def ask(...)` and leaves the body alone. The body still calls boto3's `client.converse`, which blocks for a few seconds. What happens when ten users ask at once?",
+      "options": [
+        "Nothing changes: FastAPI treats `def` and `async def` routes the same way",
+        "The ten calls run in parallel on the event loop, so it is faster",
+        "FastAPI refuses to start, because an `async def` route must contain an `await`",
+        "The requests are served one after another, and every other route stalls while each call blocks"
+      ],
+      "answer": 3,
+      "explain": "An `async def` route runs directly on the event loop, and a blocking call inside it holds the whole loop until it returns: nothing else is served meanwhile, not even `/health`. A plain `def` route is run by FastAPI in a threadpool, so one slow Bedrock call occupies one thread and the others carry on. `async` only helps when the slow call is itself awaited, and boto3 has nothing to await. Python does not require an `await` inside `async def`, so nothing warns you."
+    },
+    {
+      "q": "What does `build_user_prompt` return here?\n\n```python\ndef build_user_prompt(question, chunks):\n    sources = \"\\n\\n\".join(\n        f\"[{n}] {chunk.title}\\n{chunk.text}\" for n, chunk in enumerate(chunks, start=1)\n    )\n    return f\"Sources:\\n\\n{sources}\\n\\nQuestion: {question}\"\n\n# chunks: title \"Limits\" / text \"Max 100000.\"  and  title \"KYC\" / text \"Verify identity.\"\nbuild_user_prompt(\"What is the limit?\", chunks)\n```",
+      "options": [
+        "`'Sources:\\n\\n[0] Limits\\nMax 100000.\\n\\n[1] KYC\\nVerify identity.\\n\\nQuestion: What is the limit?'`",
+        "`'Sources:\\n\\n[1] Limits\\nMax 100000.\\n\\n[2] KYC\\nVerify identity.\\n\\nQuestion: What is the limit?'`",
+        "`'Sources:\\n\\n[1] Limits\\nMax 100000.\\n\\n[2] KYC\\nVerify identity.\\n\\n\\n\\nQuestion: What is the limit?'`",
+        "`'Sources:\\n\\n[1] Limits: Max 100000.\\n[2] KYC: Verify identity.\\n\\nQuestion: What is the limit?'`"
+      ],
+      "answer": 1,
+      "explain": "`enumerate(chunks, start=1)` numbers from 1, so the sources are `[1]` and `[2]`. Each source is the title line, a newline, then the text. `join` puts `\\n\\n` only **between** sources, so there is exactly one blank line before `Question:`, the one the outer f-string adds; the option with a double gap assumes `join` also adds a separator after the last item. The numbers matter: tomorrow the model cites them and the code maps `[2]` back to the second chunk."
+    },
+    {
+      "q": "Your `/ask` calls average 2,600 input tokens and 120 output tokens. You want to cut the cost per question. Which single change removes the most tokens?",
+      "options": [
+        "Lower `maxTokens` from 1024 to 512",
+        "Shorten the one-sentence system prompt",
+        "Retrieve `k=3` chunks instead of `k=5`",
+        "Ask the model to answer in one sentence"
+      ],
+      "answer": 2,
+      "explain": "The input is dominated by the retrieved chunks: a 2,000-character chunk is roughly 500 tokens, and five of them go into every prompt. Dropping two chunks removes about a thousand input tokens. `maxTokens` is only a ceiling on output, and the answers already stop at about 120 tokens, so halving it changes nothing. The system prompt and the answer length are a few dozen tokens each. Fewer chunks can cost recall, which is why week 3 measures retrieval before tuning `k`."
+    },
+    {
+      "q": "`LLMResult` is declared as below. What happens on the last line?\n\n```python\n@dataclass(frozen=True)\nclass LLMResult:\n    text: str\n    input_tokens: int\n    output_tokens: int\n\nresult = LLMResult(text=\"Hi.\", input_tokens=12, output_tokens=3)\nresult.text = result.text.strip()\n```",
+      "options": [
+        "It raises `dataclasses.FrozenInstanceError`: a frozen dataclass rejects assignment to its fields",
+        "It works: `frozen=True` only stops new fields from being added",
+        "It works, but a type checker would complain, as with `readonly` in TypeScript",
+        "It raises `ValidationError`, because a dataclass validates every assignment"
+      ],
+      "answer": 0,
+      "explain": "`frozen=True` makes instances read-only at **run time**: assigning to a field raises `FrozenInstanceError`. That is stronger than TypeScript's `readonly`, which is erased before the code runs. To get a changed value you build a new object. A dataclass does no validation at all, which is the lesson's reason for the split: pydantic for data crossing a boundary, a dataclass for values your own code builds."
+    }
+  ]
+}

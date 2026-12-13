@@ -1,0 +1,95 @@
+{
+  "title": "Ship with docker compose",
+  "summary": "Two Dockerfiles and one compose file start qdrant, fastpath and the API with one command; the ideas underneath are layer order, start-up order and how containers find each other.",
+  "concepts": ["multi-stage builds", "layer caching", "depends_on and health checks", "service names as hostnames", "published ports", "graceful shutdown on SIGTERM"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Order services by depends_on",
+      "hints": [
+        "In `dependencies`, read `service.get(\"depends_on\", {})` and branch on `isinstance(depends_on, list)`. Both branches can be a dict comprehension.",
+        "For `start_order`, keep a dict of the services that have not started, each with the **set** of names it depends on. Loop while that dict is not empty: the services that can start are those whose set is a subset of what has already started (`deps <= set(order)`).",
+        "Each turn, sort the ready names and start only the first: `order.append(ready[0]); del waiting[ready[0]]`. If nothing is ready while something still waits, that is a cycle: raise `ValueError`. Check for unknown names before the loop."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Work out who answers a URL",
+      "hints": [
+        "Deal with `caller == \"host\"` first and return from it. The host needs `hostname == \"localhost\"` and a service whose **host** port (the first of each pair) equals `port`.",
+        "For a container, the two remaining rules become one if you first decide the target: the caller itself when the hostname is `localhost`, otherwise the hostname.",
+        "`target = caller if hostname == \"localhost\" else hostname`, then return `target` only if `target in services` and one of its **container** ports (the second of each pair) equals `port`. Otherwise return `None`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A teammate simplifies the Python Dockerfile to this. It builds and runs. What has been lost?\n\n```dockerfile\nFROM python:3.13-slim-trixie\nCOPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /bin/\nWORKDIR /app\nCOPY . .\nRUN uv sync --frozen --no-dev --no-install-workspace\nCMD [\"uvicorn\", \"ragdocs.api:app\", \"--host\", \"0.0.0.0\", \"--port\", \"8000\"]\n```",
+      "options": [
+        "Nothing: Docker compares file contents, so `uv sync` is still skipped when only code changed",
+        "Every edit to a source file now invalidates the `COPY` layer, so the slow `uv sync` runs again on each build",
+        "The image can no longer start, because `uv sync` must run before any source file exists",
+        "The lock file is ignored, because `--frozen` only works when `uv.lock` is copied on its own"
+      ],
+      "answer": 1,
+      "explain": "Docker reuses a layer only while its inputs are unchanged, and every later layer is rebuilt once one changes. `COPY . .` takes in the source code, which changes many times a day, so the install step after it is rebuilt every time. Copying `pyproject.toml` and `uv.lock` first, then syncing, then copying the code keeps the dependency layer cached until the lock file changes. The simplified file still works; it is only slow."
+    },
+    {
+      "q": "With this compose file, the `api` container sometimes fails its first requests with `httpx.ConnectError` right after `docker compose up`, then works a minute later. Which change fixes the cause?\n\n```yaml\n  api:\n    build: .\n    environment:\n      EMBED_URL: http://fastpath:8001\n    depends_on:\n      - fastpath\n```",
+      "options": [
+        "Change `EMBED_URL` to `http://localhost:8001`, because the port is published",
+        "Add `restart: always` to `fastpath`, so that it starts before the API does",
+        "List `fastpath` above `api` in the file, because services start in file order",
+        "Use `fastpath: {condition: service_healthy}` under `depends_on`, with a health check on `fastpath`"
+      ],
+      "answer": 3,
+      "explain": "The list form of `depends_on` waits only until the dependency's container is **running**. `fastpath` is running long before it has downloaded its models and started to listen, so early requests are refused. `condition: service_healthy` waits until the health check passes. `localhost` inside the api container is the api container itself, so that change breaks the stack for good. Neither file order nor a restart policy makes Compose wait for readiness."
+    },
+    {
+      "q": "In the Rust Dockerfile the build step ends by copying the binary:\n\n```dockerfile\nRUN --mount=type=cache,target=/usr/local/cargo/registry \\\n    --mount=type=cache,target=/app/target \\\n    cargo build --release --locked \\\n    && cp target/release/fastpath /usr/local/bin/fastpath\n```\n\nWhy not skip the `cp` and write `COPY --from=build /app/target/release/fastpath ...` in the second stage?",
+      "options": [
+        "`/app/target` is a cache mount: it is kept between builds but is not part of the image, so a later stage cannot copy from it",
+        "`COPY --from` can only read files that are under `/usr/local`, where system-wide programs are meant to be installed",
+        "`cargo build --release` removes the finished binary from `target/` as soon as the `RUN` instruction that built it ends",
+        "The second stage runs as user 10001, and that user has no permission to read files that the root user created in the build stage"
+      ],
+      "answer": 0,
+      "explain": "A cache mount exists only while that `RUN` instruction executes. It keeps cargo's downloads and compiled dependencies between builds without putting them in the image, which also means the files in it are not in the stage's filesystem afterwards. Copying the binary to a normal path inside the same `RUN` puts it in a layer that `COPY --from=build` can read. `COPY --from` has no path restriction, and it runs at build time, so the runtime user does not matter."
+    },
+    {
+      "q": "`docker compose down` sends the fastpath container SIGTERM. Nobody presses Ctrl-C. What does this function do?\n\n```rust\nasync fn shutdown_signal() {\n    use tokio::signal::unix::{SignalKind, signal};\n    let mut terminate = signal(SignalKind::terminate()).expect(\"cannot listen for SIGTERM\");\n    tokio::select! {\n        _ = tokio::signal::ctrl_c() => {}\n        _ = terminate.recv() => {}\n    }\n    println!(\"shutting down\");\n}\n```",
+      "options": [
+        "It keeps waiting, because `select!` finishes only when both of its futures have finished",
+        "It panics with \"cannot listen for SIGTERM\", because the signal arrived inside a container",
+        "It returns as soon as SIGTERM arrives, because `select!` finishes when the first of its futures does",
+        "It returns at once on start-up, because a future is already running as soon as it is created"
+      ],
+      "answer": 2,
+      "explain": "`tokio::select!` waits for whichever branch completes first, like `Promise.race`; the other branch is dropped. So the function returns on SIGTERM, prints the line, and `with_graceful_shutdown` lets the server finish the requests in flight and exit. Waiting for both would be `Promise.all` behaviour, and the container would be killed when the grace period ran out. The `expect` only fires if the handler cannot be registered. And Rust futures are lazy (lesson 19): nothing runs until it is awaited."
+    },
+    {
+      "q": "Suppose fastpath were published as `\"9001:8001\"`:\n\n```yaml\n  fastpath:\n    build: ./rust/fastpath\n    ports:\n      - \"9001:8001\"\n```\n\nWhich value of `EMBED_URL` should the `api` **container** be given?",
+      "options": [
+        "`http://localhost:9001`",
+        "`http://localhost:8001`",
+        "`http://fastpath:9001`",
+        "`http://fastpath:8001`"
+      ],
+      "answer": 3,
+      "explain": "Containers on the compose network reach each other by service name, on the port the process listens on inside its container: `fastpath:8001`. The `9001` is the host side of the mapping and exists only on your laptop, where `curl localhost:9001` would work. Both `localhost` options point the api container at itself, where nothing listens on either port."
+    },
+    {
+      "q": "`.env` holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. It is listed in `.dockerignore`, and the compose file gives it to the API with `env_file: .env`. What does that combination achieve?",
+      "options": [
+        "The keys are encrypted inside the image and decrypted when the container starts",
+        "The keys reach the running container as environment variables but are never copied into an image layer",
+        "The keys are shared with every service in the stack, so fastpath and qdrant can call Bedrock too",
+        "The keys are baked into the image at build time, so a clean clone needs no `.env` file at all"
+      ],
+      "answer": 1,
+      "explain": "`.dockerignore` keeps `.env` out of the build context, so no `COPY` can put the keys into an image that might be pushed or shared. `env_file` supplies them when the container starts, as environment variables for that one service. Nothing is encrypted, and only the service that names the file receives the variables. A clean clone does need its own `.env`: the lesson's first step is `cp .env.example .env` and filling it in."
+    }
+  ]
+}

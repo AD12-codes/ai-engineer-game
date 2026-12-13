@@ -1,0 +1,102 @@
+{
+  "title": "Embed and store in Qdrant",
+  "summary": "Chunks become vectors, the vectors go into a Qdrant collection with the chunk as payload, and POST /search returns the nearest chunks; the model sits behind a function so that tests can swap in a fake.",
+  "concepts": [
+    "collection, point, payload",
+    "deterministic ids and upsert",
+    "cosine top-k",
+    "the embedder as an injected function",
+    "a deterministic fake embedder",
+    "generators and batching"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Build an in-memory collection",
+      "hints": [
+        "`upsert` is a loop: compare `len(point.vector)` with `self.dim` and raise `ValueError(f\"Vector dimension error: expected dim: {self.dim}, got {len(point.vector)}\")` on a mismatch; otherwise `self.points[point.id] = point`. Assigning to an existing key is the overwrite.",
+        "`query` builds `Hit(payload=point.payload, score=cosine(vector, point.vector))` for every point in `self.points.values()`, sorts with `hits.sort(key=lambda hit: hit.score, reverse=True)` and returns `hits[:limit]`.",
+        "`upsert_chunks`: `Point(id=point_id(chunk.chunk_id), vector=vector, payload=asdict(chunk))` for each pair from `zip(chunks, vectors, strict=True)`, then one `collection.upsert(points)`. `search`: `[SearchResult(**hit.payload, score=hit.score) for hit in collection.query(vector, k)]`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Fake the embedder and inject it",
+      "hints": [
+        "`_bucket`: `digest = hashlib.sha256(token.encode(\"utf-8\")).digest()`, then `int.from_bytes(digest[:4], \"big\") % DIM`. Do not use the built-in `hash`: it changes between runs.",
+        "`fake_embed`: for each text make `vector = [0.0] * DIM`, loop over `re.findall(r\"[a-z0-9]+\", text.lower())` adding `1.0` at `vector[_bucket(token)]`, then compute `length = math.sqrt(sum(x * x for x in vector)) or 1.0` and append `[x / length for x in vector]`.",
+        "`batched` is `for start in range(0, len(items), size): yield items[start : start + size]`. In `index`, call `self.embed([chunk[\"text\"] for chunk in batch])` once per batch and pass the ids and vectors to `self.store.upsert`. `search` is `vector = self.embed([query])[0]` then `return self.store.search(vector, k)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A colleague simplifies `point_id` and then runs the indexing command twice over the same 1,200 chunks, **without** resetting the collection in between. How many points does the collection hold?\n\n```python\ndef point_id(chunk_id: str) -> str:\n    return str(uuid.uuid4())\n```",
+      "options": [
+        "1,200: upsert replaces points that have the same payload",
+        "1,200: Qdrant rejects the second run as duplicates",
+        "2,400: every run invents new random ids, so nothing is overwritten",
+        "0: a random UUID is not a valid point id"
+      ],
+      "answer": 2,
+      "explain": "Upsert overwrites by **id**, and `uuid4` is random, so the second run produces 1,200 ids the collection has never seen and adds them all. Search would then return each chunk twice. `uuid5` derives the id from the chunk id, so the same chunk always lands on the same point and a re-run replaces it. Qdrant does not compare payloads, and any UUID is a valid id."
+    },
+    {
+      "q": "What happens here, and what would happen without `strict=True`?\n\n```python\nchunks = [c0, c1, c2]\nvectors = [v0, v1]          # one embedding went missing\nfor chunk, vector in zip(chunks, vectors, strict=True):\n    ...\n```",
+      "options": [
+        "It raises `ValueError`; without `strict` the loop would run twice and silently leave `c2` out of the index",
+        "It raises `ValueError`; without `strict` the third pair would be `(c2, None)`",
+        "It runs twice either way; `strict` only checks that both arguments are lists",
+        "It runs three times either way, reusing `v1` for `c2`"
+      ],
+      "answer": 0,
+      "explain": "Plain `zip` stops at the end of the shorter input and says nothing, so one chunk would never reach the database and no error would tell you. `strict=True` turns that length mismatch into a `ValueError`. Python's `zip` does not pad with `None` (that is `itertools.zip_longest`) and never reuses values."
+    },
+    {
+      "q": "The lesson's `fake_embed` counts lower-cased words into 384 hashed buckets and normalises. Which statement about it is true?",
+      "options": [
+        "`\"bank\"` and `\"banks\"` get similar vectors, because the words are almost the same",
+        "It returns different vectors for the same text in different test runs",
+        "`\"What is a loan?\"` and `\"Define borrowing\"` score high, because they mean the same",
+        "`\"bank loan\"` and `\"loan bank\"` get identical vectors, because only word counts matter"
+      ],
+      "answer": 3,
+      "explain": "The fake is a bag of words: each token adds 1 to its bucket, and the order of tokens never enters the sum, so the two texts give the same vector. It knows nothing about meaning or spelling: `bank` and `banks` hash to unrelated buckets, and a paraphrase with no shared word scores 0. It is deterministic because the buckets come from SHA-256, not from Python's salted `hash`. That trade is right for tests and useless for real search."
+    },
+    {
+      "q": "`embedder.py` loads the model like this. `embed` is called 500 times during indexing. How many times is `TextEmbedding(MODEL_NAME)` constructed?\n\n```python\n@lru_cache(maxsize=1)\ndef _model():\n    from fastembed import TextEmbedding\n    return TextEmbedding(MODEL_NAME)\n\ndef embed(texts: list[str]) -> list[list[float]]:\n    return [vector.tolist() for vector in _model().embed(texts)]\n```",
+      "options": [
+        "500 times: `maxsize=1` means the cache is cleared after every call",
+        "Once: the first call builds it and every later call gets the remembered object",
+        "Never during indexing: the import inside the function runs at program start",
+        "Once per distinct batch of texts, because the cache key is `texts`"
+      ],
+      "answer": 1,
+      "explain": "`lru_cache` remembers return values by the function's arguments. `_model` takes none, so there is exactly one entry: the model is built on first use and reused after that. The cache is on `_model`, not on `embed`, so the texts are not part of any key and no embeddings are cached. The import inside the function runs on the first call, which keeps `import ragdocs.embedder` fast and means tests that never call `embed` never load the model."
+    },
+    {
+      "q": "The `/search` body is validated by this model. Which request body is accepted?\n\n```python\nMode = Literal[\"vector\"]\n\nclass SearchRequest(BaseModel):\n    query: str = Field(min_length=1)\n    k: int = Field(default=5, ge=1, le=50)\n    mode: Mode = \"vector\"\n```",
+      "options": [
+        "`{\"query\": \"\", \"k\": 5}`",
+        "`{\"query\": \"transfer limit\", \"k\": 0}`",
+        "`{\"query\": \"transfer limit\"}`",
+        "`{\"query\": \"transfer limit\", \"mode\": \"keyword\"}`"
+      ],
+      "answer": 2,
+      "explain": "Only `query` is required; `k` falls back to 5 and `mode` to `\"vector\"`. The empty string breaks `min_length=1`, `k: 0` breaks `ge=1` (greater than or equal to 1), and `\"keyword\"` is not a member of the `Literal`, which works like a TypeScript string-literal type. Each of the three bad bodies gets a 422 before the route function runs."
+    },
+    {
+      "q": "You index the corpus with one embedding model. Later, by mistake, the API embeds **queries** with a different model that also returns 384 numbers. What do you see?",
+      "options": [
+        "No error, but the results are close to random, because the two models do not share a vector space",
+        "Qdrant rejects every query with a vector dimension error",
+        "Results are the same, because cosine similarity only depends on vector length",
+        "The scores are all exactly 0, which makes the mistake easy to spot"
+      ],
+      "answer": 0,
+      "explain": "Qdrant checks only what it can check: the size. Two different models that both return 384 numbers pass that test, yet position 17 means something unrelated in each, so the similarity scores are noise. Nothing fails; the answers just get worse. It is the same failure as a fake embedder built on Python's salted `hash`: index with one set of buckets, search with another. Query and chunks must always go through the same embedder."
+    }
+  ]
+}

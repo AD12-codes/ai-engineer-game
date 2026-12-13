@@ -1,0 +1,223 @@
+{
+  "domain": 5,
+  "name": "Security, Compliance, and Governance for AI Solutions",
+  "weight": 14,
+  "questions": [
+    {
+      "id": "d5-001",
+      "q": "An application on Amazon EC2 needs to call a foundation model on Amazon Bedrock. Which is the MOST secure way to grant access?",
+      "options": [
+        "Store an administrator's access keys in the application code",
+        "Share the root user's credentials with the application team",
+        "Create one IAM user with full access for all applications",
+        "Attach an IAM role limited to the needed Bedrock actions"
+      ],
+      "answer": 3,
+      "explain": "An IAM role gives temporary credentials and can be scoped to only the required actions, which follows least privilege. Long-term keys in code can leak and administrator rights are far more than needed. The root user should never be used for workloads, and one shared full-access user removes accountability."
+    },
+    {
+      "id": "d5-002",
+      "q": "A company stores model training data in Amazon S3 and must control and audit the encryption keys itself, including the ability to disable a key. Which service should it use?",
+      "options": [
+        "AWS Certificate Manager with a public TLS certificate",
+        "AWS Key Management Service with a customer managed key",
+        "Amazon Macie with a sensitive data discovery job",
+        "AWS Secrets Manager with automatic secret rotation"
+      ],
+      "answer": 1,
+      "explain": "AWS KMS customer managed keys let a company set key policies, rotate or disable keys and see key use in logs, for encryption at rest. Certificate Manager issues certificates for encryption in transit. Macie finds sensitive data and Secrets Manager stores credentials; neither manages encryption keys for stored data."
+    },
+    {
+      "id": "d5-003",
+      "q": "Before using thousands of documents in Amazon S3 to fine-tune a model, a company wants to find out automatically which files hold personal data such as names and card numbers. Which service fits?",
+      "options": [
+        "Amazon Macie",
+        "Amazon Inspector",
+        "AWS Config",
+        "AWS Artifact"
+      ],
+      "answer": 0,
+      "explain": "Amazon Macie uses machine learning and pattern matching to discover and report sensitive data such as personal information in Amazon S3. Inspector scans workloads for software vulnerabilities, Config records resource configurations, and Artifact provides AWS compliance reports. None of those looks inside S3 objects for personal data."
+    },
+    {
+      "id": "d5-004",
+      "q": "A bank's application runs in private subnets with no internet access. It must call Amazon Bedrock without traffic crossing the public internet. What should the bank use?",
+      "options": [
+        "An internet gateway with a strict security group",
+        "A NAT gateway placed in a public subnet of the same VPC",
+        "An interface VPC endpoint powered by AWS PrivateLink",
+        "A public endpoint protected by AWS Shield"
+      ],
+      "answer": 2,
+      "explain": "AWS PrivateLink provides private connectivity from a VPC to AWS services through interface endpoints, so traffic stays on the AWS network. Internet gateways and NAT gateways both send traffic by way of the public internet. AWS Shield protects against denial of service attacks and does not make a connection private."
+    },
+    {
+      "id": "d5-005",
+      "q": "A company builds a chatbot on Amazon Bedrock. Under the AWS shared responsibility model, which task is the company's responsibility?",
+      "options": [
+        "Patching the servers that host the foundation models",
+        "Controlling who can access its data and its application",
+        "Securing the physical data centres that run the service",
+        "Maintaining the network hardware inside AWS Regions"
+      ],
+      "answer": 1,
+      "explain": "AWS is responsible for security of the cloud: facilities, hardware and the managed service's infrastructure. The customer is responsible for security in the cloud: its data, identity and access settings, and how its application is used. With a managed service the customer patches no servers but still owns access control."
+    },
+    {
+      "id": "d5-006",
+      "q": "After an incident, a security team must find out which IAM identity changed a model's settings and invoked it, and at what time. Which service records these API calls?",
+      "options": [
+        "AWS Trusted Advisor",
+        "Amazon Inspector",
+        "AWS CloudTrail",
+        "AWS Artifact"
+      ],
+      "answer": 2,
+      "explain": "AWS CloudTrail logs API activity in an account: who made the call, when, and from where, which makes it the main audit trail. Trusted Advisor gives best-practice recommendations, Inspector scans for vulnerabilities, and Artifact holds AWS compliance reports. None of them records who made which API call."
+    },
+    {
+      "id": "d5-007",
+      "q": "A governance team wants to record how resource configurations change over time and to flag automatically any Amazon S3 bucket holding training data that stops meeting its encryption rule. Which service fits BEST?",
+      "options": [
+        "AWS Config",
+        "AWS CloudTrail",
+        "AWS Artifact",
+        "Amazon Macie"
+      ],
+      "answer": 0,
+      "explain": "AWS Config records the configuration of resources over time and evaluates them against rules, flagging those that are noncompliant. CloudTrail records API calls, which shows who did something but does not assess compliance of the resulting state. Artifact supplies AWS audit reports and Macie looks for sensitive data."
+    },
+    {
+      "id": "d5-008",
+      "q": "A team hosts its own model in containers and on Amazon EC2 instances. It wants continuous automated scanning for known software vulnerabilities in those workloads. Which service should it use?",
+      "options": [
+        "Amazon Macie",
+        "AWS Audit Manager",
+        "AWS Trusted Advisor",
+        "Amazon Inspector"
+      ],
+      "answer": 3,
+      "explain": "Amazon Inspector automatically scans workloads such as EC2 instances and container images for software vulnerabilities and unintended network exposure, which supports vulnerability management. Macie looks for sensitive data in S3. Audit Manager gathers audit evidence, and Trusted Advisor gives account-level best-practice checks rather than package scanning."
+    },
+    {
+      "id": "d5-009",
+      "q": "A company faces a yearly audit of its AI workloads and spends weeks gathering evidence by hand. It wants evidence collected continuously and mapped to the controls of a chosen framework. Which service helps MOST?",
+      "options": [
+        "AWS Artifact",
+        "AWS CloudTrail",
+        "AWS Audit Manager",
+        "Amazon Inspector"
+      ],
+      "answer": 2,
+      "explain": "AWS Audit Manager automates evidence collection from a company's own AWS usage and organises it against the controls of frameworks. AWS Artifact gives AWS's own compliance reports, not evidence about the customer's workloads. CloudTrail is one source of evidence and Inspector finds vulnerabilities, but neither prepares an audit assessment."
+    },
+    {
+      "id": "d5-010",
+      "q": "A customer's procurement team asks for proof that AWS itself has been independently audited, such as the AWS SOC reports and ISO certificates. Where can the company download these documents?",
+      "options": [
+        "AWS Artifact",
+        "AWS Audit Manager",
+        "AWS Config",
+        "AWS Trusted Advisor"
+      ],
+      "answer": 0,
+      "explain": "AWS Artifact is the self-service portal for AWS compliance reports and certificates, such as SOC reports and ISO certifications, and for certain agreements. Audit Manager collects evidence about the customer's own environment. Config tracks resource settings and Trusted Advisor gives recommendations; neither supplies third-party audit reports."
+    },
+    {
+      "id": "d5-011",
+      "q": "A small company wants a quick set of automated checks showing where its AWS account departs from best practice in security, cost, performance, fault tolerance and service limits. Which service provides this?",
+      "options": [
+        "AWS CloudTrail",
+        "Amazon Macie",
+        "AWS Artifact",
+        "AWS Trusted Advisor"
+      ],
+      "answer": 3,
+      "explain": "AWS Trusted Advisor inspects an account and recommends improvements across cost optimisation, security, performance, fault tolerance and service limits. CloudTrail is a log of API activity, Macie finds sensitive data in S3, and Artifact holds compliance documents. None of those gives broad best-practice recommendations."
+    },
+    {
+      "id": "d5-012",
+      "q": "An auditor asks a company to show where the data behind a model came from, how it was transformed on the way, and which model versions used it. Which practice provides this?",
+      "options": [
+        "Data compression",
+        "Data lineage tracking",
+        "Data augmentation",
+        "Data partitioning"
+      ],
+      "answer": 1,
+      "explain": "Data lineage records the origin of data and every movement and transformation it goes through, so results can be traced back and trusted. It also supports source citation for generated answers. Compression, augmentation and partitioning change how data is stored or enlarged but say nothing about its history."
+    },
+    {
+      "id": "d5-013",
+      "q": "Data scientists waste time hunting for datasets and cannot tell who owns them or what the columns mean. The company wants a central inventory of metadata for its data on AWS. Which service provides one?",
+      "options": [
+        "AWS Glue Data Catalog",
+        "AWS Key Management Service",
+        "Amazon Inspector",
+        "AWS PrivateLink"
+      ],
+      "answer": 0,
+      "explain": "A data catalogue is a central store of metadata, such as schema, location and description, that makes data easy to find and govern. AWS Glue Data Catalog provides this on AWS. KMS manages encryption keys, Inspector scans for vulnerabilities and PrivateLink gives private network connectivity."
+    },
+    {
+      "id": "d5-014",
+      "q": "A European company is required by law to keep its customers' personal data, including data used in prompts and for model tuning, inside a specific country. Which data governance concern is this?",
+      "options": [
+        "Data lineage",
+        "Data labelling",
+        "Data residency",
+        "Data augmentation"
+      ],
+      "answer": 2,
+      "explain": "Data residency is about the geographic location where data is stored and processed. On AWS it is addressed by choosing suitable Regions and controlling where data may be copied. Lineage tracks the history of data, while labelling and augmentation are steps in preparing training data."
+    },
+    {
+      "id": "d5-015",
+      "q": "A policy says that chat transcripts used for model improvement must be kept for one year and then deleted. Which combination BEST supports this?",
+      "options": [
+        "A larger storage class chosen for the transcript bucket",
+        "A retention policy enforced with S3 Lifecycle rules",
+        "A manual reminder for an engineer to tidy up each year",
+        "A second copy of all the transcripts in another Region"
+      ],
+      "answer": 1,
+      "explain": "Data retention is a lifecycle matter: define how long data is kept, then enforce it automatically, for example with Amazon S3 Lifecycle rules that expire objects. Manual clean-up is unreliable and hard to prove to an auditor. Storage class and extra copies affect cost and durability, not when data is deleted."
+    },
+    {
+      "id": "d5-016",
+      "q": "A company plans three projects: staff using a public AI chat application, an application built on a pre-trained model through an API, and a model it trains itself. Which framework helps it classify each case and see which security duties it owns?",
+      "options": [
+        "The AWS Cloud Adoption Framework for migration",
+        "The ROUGE and BLEU evaluation framework",
+        "The Amazon S3 storage class decision guide",
+        "The Generative AI Security Scoping Matrix"
+      ],
+      "answer": 3,
+      "explain": "The Generative AI Security Scoping Matrix from AWS sorts generative AI use cases into scopes, from using consumer applications to self-trained models, and shows how the customer's security responsibility grows with ownership. The Cloud Adoption Framework guides cloud migration in general. ROUGE and BLEU are quality metrics, not security frameworks."
+    },
+    {
+      "id": "d5-017",
+      "q": "A company gives a generative AI assistant the ability to call internal APIs. It is worried that prompt injection could make the assistant misuse them. Which measure reduces this risk MOST directly?",
+      "options": [
+        "Validate inputs and give the assistant least privilege",
+        "Encrypt the model's training data with a customer managed key",
+        "Move the application to a Region closer to its users",
+        "Raise the maximum number of output tokens for the model"
+      ],
+      "answer": 0,
+      "explain": "Prompt injection cannot be ruled out fully, so defence in depth matters: filter and validate inputs and outputs, and limit what the assistant is permitted to do so a successful attack causes little harm. Encryption at rest protects stored data but not the live prompt path. Region choice and output length have no effect on this risk."
+    },
+    {
+      "id": "d5-018",
+      "q": "A hospital wants to fine-tune a model on patient notes while lowering the privacy risk if the model later repeats training text. Which step is a privacy-enhancing technique for the data?",
+      "options": [
+        "Copy the raw notes to a second storage bucket",
+        "Mask or remove personal identifiers before training",
+        "Increase the number of training epochs on the notes",
+        "Label every note with the name of the treating doctor"
+      ],
+      "answer": 1,
+      "explain": "Privacy-enhancing techniques such as masking, anonymisation and tokenisation of identifiers reduce the personal data a model can learn and repeat. Copying raw notes widens exposure, and more epochs make memorisation more likely. Adding doctor names adds more personal data rather than less."
+    }
+  ]
+}

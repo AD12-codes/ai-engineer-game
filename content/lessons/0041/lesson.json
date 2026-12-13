@@ -1,0 +1,102 @@
+{
+  "title": "The ninety-day retrieval",
+  "summary": "No new material: a mixed review of all thirteen weeks, pulled from memory first and checked second, across vecsearch, ragdocs, opsagent and tinyserve.",
+  "concepts": [
+    "retrieval practice and spacing",
+    "cosine top-k over borrowed slices",
+    "rank fusion, recall@k and MRR",
+    "the agent loop and its limits",
+    "LoRA, QLoRA and serving quantisation",
+    "explaining each project in two minutes"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Week 1 from memory: a strict top-k",
+      "hints": [
+        "`cosine`: a dot product is `a.iter().zip(b).map(|(x, y)| x * y).sum()`, and a norm is the square root of a vector's dot product with itself. In `search`, start with `if query.is_empty() { return Err(SearchError::EmptyQuery); }`.",
+        "Loop with `for record in records` (each `record` is a `&Record`). Inside: if `record.vector.len() != query.len()`, `return Err(SearchError::DimensionMismatch { id: record.id, expected: query.len(), found: record.vector.len() })`. Otherwise compute the score and push `(score, record)` unless `score.is_nan()`.",
+        "Finish with `scored.sort_by(|a, b| b.0.total_cmp(&a.0));` (b before a means highest first, and the sort is stable so ties keep input order), then `scored.truncate(k);` and `Ok(scored)`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Week 3 from memory: fuse, then measure",
+      "hints": [
+        "`rrf`: `scores = defaultdict(float)`, then for each ranking `for rank, item_id in enumerate(ranking, start=1): scores[item_id] += 1 / (k + rank)`. Return `sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))`.",
+        "`recall_at_k` is `sum(1 for rank in ranks if rank is not None and rank <= k) / len(ranks)`. `mrr` has the same shape with `1 / rank` in the sum and no `k`. Both divide by `len(ranks)`, misses included.",
+        "In `evaluate`, build `ids` per question: `q[\"dense\"]` for vector mode, `[item_id for item_id, _ in rrf([q[\"dense\"], q[\"lexical\"]])]` for hybrid. Collect `first_relevant_rank(ids, q[\"relevant\"])` into `ranks`; a question is a miss when its rank `is None or rank > k`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "From vecsearch. Does this compile, and why?\n\n```rust\nfn best<'a>(query: &[f32], records: &'a [Record]) -> &'a Record {\n    // ... returns the most similar record\n}\n\nfn main() {\n    let records = load_records();\n    let hit = {\n        let query = vec![0.1_f32, 0.9];\n        best(&query, &records)\n    }; // query is dropped here\n    println!(\"{}\", hit.text);\n}\n```",
+      "options": [
+        "No: `hit` might point into `query`, which no longer exists",
+        "Yes: `'a` ties the result to `records` only, and `records` is still alive when `hit` is used",
+        "No: a function cannot return a reference to one of its arguments",
+        "Yes: Rust clones the record when the inner block ends"
+      ],
+      "answer": 1,
+      "explain": "The signature names one lifetime, `'a`, on `records` and on the result, and leaves `query` with its own. That tells the compiler the returned reference borrows from `records` and nothing else, so `query` may be dropped at once. Had the signature put `'a` on both parameters, the compiler would have to assume `hit` could point into `query` and would reject `main`. Returning a reference into an argument is exactly what lifetimes exist to describe, and nothing is cloned."
+    },
+    {
+      "q": "From ragdocs. You add a re-ranker that reorders the five chunks `/search` already returns, and re-run the golden set:\n\n```\n                 recall@5    MRR\nhybrid             0.62      0.41\nhybrid_rerank      0.62      0.58\n```\n\nWhat is the right reading?",
+      "options": [
+        "The re-ranker is broken: a working one would have raised recall@5 as well as MRR",
+        "The golden set is too small, because the two metrics should always move together",
+        "MRR rose because the re-ranker retrieved evidence the hybrid search had missed",
+        "The same evidence is found as before, but it now sits nearer the top of the five"
+      ],
+      "answer": 3,
+      "explain": "Recall@5 asks whether the evidence is anywhere in the top five; reordering those five cannot change that. MRR averages 1/rank of the first relevant chunk, so moving evidence from rank 3 to rank 1 raises it. The two metrics measure different things and need not move together. To raise recall you must change what is retrieved: better chunks, hybrid search, or re-ranking a larger candidate list (say the top 20) before cutting to five."
+    },
+    {
+      "q": "From the Rust chunker in ragdocs. What does this print, and why does it matter for a port of `chunk_text`, whose `max_chars` counts characters?\n\n```rust\nlet s = \"₹999\";\nprintln!(\"{} {}\", s.len(), s.chars().count());\n```",
+      "options": [
+        "`6 4`: `len()` counts UTF-8 bytes, so it disagrees with Python's `len` here",
+        "`4 4`: a Rust string is a sequence of characters, as in Python, so both agree",
+        "`4 6`: `len()` counts characters and `chars()` walks the underlying bytes",
+        "`8 4`: Rust strings are UTF-16, as in JavaScript, so `₹` takes two units of four bytes"
+      ],
+      "answer": 0,
+      "explain": "A Rust `&str` is UTF-8 bytes, and `₹` takes three of them, so `len()` is 6 while there are 4 characters. Python's `len(\"₹999\")` is 4. A port that cuts at `len()` would produce different chunks from the Python chunker, and slicing a `&str` in the middle of a character panics. The parity test between the two chunkers exists to catch this. JavaScript's `\"₹999\".length` is also 4, which is why the habit does not carry over."
+    },
+    {
+      "q": "From opsagent and the integration. tinyserve is down. The model asks for `triage_ticket`, and the registry returns this for the call:\n\n```python\n('{\"error\": \"tinyserve unavailable: ConnectError\"}', True)\n```\n\nWhat does `run_agent` do next?",
+      "options": [
+        "It raises `ConnectError`, and the caller of `run_agent` has to catch it",
+        "It returns at once, with `stopped_reason` set to a value that marks the error",
+        "It sends the text back to the model as the tool's result, and the loop goes on",
+        "It calls the tool again until it succeeds or `max_steps` is reached"
+      ],
+      "answer": 2,
+      "explain": "The tool reported its failure as a value, so from the loop's point of view the call worked and returned text. That text becomes a `toolResult` in the next message, and the model can answer honestly (\"triage is unavailable\") or classify the ticket itself and say so. Nothing is raised, and the loop has no retry logic; it only ends on a plain-text reply, a valid `final_answer`, or `max_steps`. This is the reason tools return errors and do not throw them."
+    },
+    {
+      "q": "From tinyserve. You trained with QLoRA (frozen base held in 4-bit NF4) and you serve a Q4_K_M GGUF. A reviewer says: \"So the 4-bit model you trained on is the file you ship.\" What is the accurate correction?",
+      "options": [
+        "Correct as stated: NF4 and Q4_K_M are two names for the same 4-bit file format",
+        "Nearly: the 4-bit training copy is converted to GGUF, and the adapter is loaded beside it at run time",
+        "No: the adapters are quantised to 4 bits during training and the base stays at 16 bits throughout",
+        "No: the adapter is merged into a full-precision base, then that is converted and quantised"
+      ],
+      "answer": 3,
+      "explain": "The two 4-bit steps are separate. NF4 is a training-time memory trick: the frozen base is stored in 4 bits so it fits on a small GPU, while the adapters train in ordinary floats. For shipping, the adapter is merged into the base loaded fresh at 16 bits, because the 4-bit copy has already lost information. The merged model is then converted to GGUF and quantised to Q4_K_M for size and speed, and scored again, since quantising can change answers. After merging there is no adapter left to load at run time."
+    },
+    {
+      "q": "Across the projects you used the same testing move three times: a `FakeGenerator` behind `trait TextGenerator` in the Rust server, a scripted model driving `run_agent`, and a fake transport under `triage_ticket`. What do tests built this way prove, and what do they not prove?",
+      "options": [
+        "They prove your own code around the model; they say nothing about the quality of its answers",
+        "They prove the model's answers are correct, because the fake returns the output you expect",
+        "They prove nothing useful, since production never runs the fake and CI never runs the model",
+        "They prove latency and throughput figures, because the fake responds at a fixed, known speed"
+      ],
+      "answer": 0,
+      "explain": "Putting the model or the network behind an interface lets fast, deterministic tests pin everything around it: the SSE framing, the 400 on empty messages, the step limit, the error values. That is real coverage of code you wrote, and it runs in CI with no GPU. A fake cannot tell you whether the real model classifies tickets well or whether retrieval finds the evidence; those are measured with recall@5, MRR, the 30-task suite and the triage test set. Lesson 38 also showed that the fake's throughput numbers do not transfer to a real model."
+    }
+  ]
+}

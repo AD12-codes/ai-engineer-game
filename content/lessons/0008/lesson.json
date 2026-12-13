@@ -1,0 +1,112 @@
+{
+  "title": "Ingest PDF and HTML",
+  "summary": "ingest.py turns raw PDF and HTML files into clean Documents with paragraph breaks kept, and skips bad files loudly, because every later step can only be as good as this text.",
+  "concepts": [
+    "clean text sets the ceiling",
+    "paragraphs separated by a blank line",
+    "regular expressions with re.sub",
+    "pathlib and with",
+    "catch per item and skip loudly",
+    "required and optional dict keys"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Clean the text and make a slug",
+      "hints": [
+        "Do one step per line, reassigning `text` each time. Step 1 is two `.replace(...)` calls; steps 2 to 4 are one `re.sub` each; step 5 is `.strip()`.",
+        "The patterns: `r\"[ \\t]+\"` for runs of spaces and tabs (do not use `\\s`, it also eats newlines), `r\" ?\\n ?\"` for a newline with an optional space on each side, `r\"\\n{3,}\"` for three or more newlines.",
+        "`slugify` is one line: `re.sub(r\"[^a-z0-9]+\", \"-\", name.lower()).strip(\"-\")`. The `+` turns a whole run of unwanted characters into a single dash."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Extract blocks of text from HTML",
+      "hints": [
+        "In `handle_starttag`: if `tag in SKIP`, add 1 to `self.skip_depth`. Otherwise, if `tag in BLOCKS` and you are not inside a skip tag, call `self.flush()` and add 1 to `self.block_depth`. `handle_endtag` is the same with `-= 1`.",
+        "`handle_data` keeps text only when `self.block_depth > 0 and self.skip_depth == 0`. Strip it first and ignore it if nothing is left.",
+        "The whole of `handle_data`: `text = data.strip()` then `if text and self.block_depth > 0 and self.skip_depth == 0: self.parts.append(text)`. If a heading inside `<header>` leaks through, check that block tags are ignored while `skip_depth` is above zero."
+      ]
+    },
+    {
+      "id": "c3",
+      "kind": "python",
+      "title": "Skip bad files loudly",
+      "hints": [
+        "`load_manifest`: `text.splitlines()` gives the lines; keep those where `line.strip()` is not empty and `json.loads` each. Then build `{row[\"file\"]: row for row in rows}`.",
+        "`to_document` is one `Document(...)` call: `doc_id=slugify(Path(name).stem)`, `title=meta[\"title\"]`, `source=meta[\"source\"]`, `date=meta.get(\"date\")`, `text=clean_text(extract(name, files))`. Do not catch anything here.",
+        "In `ingest`, put the `try` inside the `for` and around only the `to_document` call: `except Exception as exc: skipped.append(f\"skip {name}: {exc}\"); continue`. After it, check `len(doc.text) < MIN_CHARS` and `continue` with the second message."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "Someone reorders `clean_text` so that the newline collapse runs **before** the spaces around newlines are removed:\n\n```python\ntext = re.sub(r\"[ \\t]+\", \" \", text)\ntext = re.sub(r\"\\n{3,}\", \"\\n\\n\", text)\ntext = re.sub(r\" ?\\n ?\", \"\\n\", text)\nreturn text.strip()\n```\n\nWhat does it now return for `\"one\\n \\n \\ntwo\"` (two lines that hold only a space)?",
+      "options": [
+        "`\"one\\n\\ntwo\"`, the same as before: the order of the steps does not matter",
+        "`\"one two\"`: the newlines are lost",
+        "`\"one\\n \\n \\ntwo\"`: nothing matches, so the text is unchanged",
+        "`\"one\\n\\n\\ntwo\"`: the newlines were not adjacent when the collapse ran, so three survive"
+      ],
+      "answer": 3,
+      "explain": "`\\n{3,}` needs three newlines **in a row**. In the input they are separated by spaces, so the collapse finds nothing. The last substitution then removes the spaces and leaves three newlines side by side, with no step left to collapse them. In the lesson's order the spaces go first, so the blank lines are truly empty when the collapse runs and the result is `\"one\\n\\ntwo\"`."
+    },
+    {
+      "q": "The manifest lists three files, in this order: `a.pdf` does not exist, `b.html` cleans to 50 characters, `c.html` cleans to 900 characters. `MIN_CHARS` is 200. What is the last line `main()` prints?",
+      "options": [
+        "`wrote 1 documents, skipped 2`",
+        "`wrote 2 documents, skipped 1`",
+        "Nothing: the run stops with `FileNotFoundError` on the first file",
+        "`wrote 0 documents, skipped 3`"
+      ],
+      "answer": 0,
+      "explain": "`a.pdf` raises inside `to_document`; the `except Exception` inside the loop records the skip and `continue`s. `b.html` raises nothing but fails the length check, which is a second skip. `c.html` is written. The run does not stop because the `try` is inside the `for`, so one failure costs one item. A short file is still a skip, even though no exception was involved."
+    },
+    {
+      "q": "Search results for many different questions are topped by chunks that read `Home | Notifications | Contact | Sitemap`. Which change fixes the cause?",
+      "options": [
+        "Raise `k` in `/search` so the good chunks also appear",
+        "Remove `nav`, `header` and `footer` in `extract_html`, then ingest and index again",
+        "Lower the chunk size so the menu ends up in its own chunk",
+        "Tell the model in the system prompt to ignore navigation text"
+      ],
+      "answer": 1,
+      "explain": "The menu text is in the cleaned documents, so it gets chunked, embedded and retrieved like any other text. The only real fix is at the source: drop those tags during ingest and rebuild. A larger `k` or a prompt instruction only works around bad data that still takes up result slots and prompt tokens, and a smaller chunk size would give you more pure-menu chunks, not fewer. This is what the lesson means by ingest setting the ceiling."
+    },
+    {
+      "q": "What do these two lines print?\n\n```python\nfrom pathlib import Path\n\np = Path(\"data/raw\") / \"KYC-2016.PDF\"\nprint(p.suffix == \".pdf\", p.stem)\n```",
+      "options": [
+        "`True KYC-2016`",
+        "`True kyc-2016`",
+        "`False KYC-2016`",
+        "`False KYC-2016.PDF`"
+      ],
+      "answer": 2,
+      "explain": "`suffix` is `\".PDF\"`, exactly as written in the name, and string comparison is case-sensitive, so the test is `False`. That is why `to_document` compares `path.suffix.lower()`. `stem` is the name without its last extension, case untouched: `KYC-2016`. Lower-casing the id is `slugify`'s job, not `pathlib`'s."
+    },
+    {
+      "q": "A scanned PDF has no text layer. What happens to it during the lesson's ingest run?",
+      "options": [
+        "`PdfReader` raises an exception and the `except` branch prints the skip",
+        "It is written to `data/clean/` with an empty `text`, and the chunker ignores it later",
+        "pypdf runs OCR on the page images, which is why ingest is slow",
+        "Extraction succeeds with almost no text, and the `MIN_CHARS` check skips it with `only 0 characters`"
+      ],
+      "answer": 3,
+      "explain": "A scanned page is a picture, so `extract_text()` has nothing to return, and `page.extract_text() or \"\"` turns that into an empty string without any error. No exception means the `try` cannot catch it; the separate length check after it does, and reports the character count. pypdf does not do OCR. Writing empty documents would hide the problem instead of reporting it."
+    },
+    {
+      "q": "Why does ingest write paragraphs separated by `\\n\\n` instead of joining all the text with single spaces?",
+      "options": [
+        "`model_dump_json` cannot escape a text that has no line breaks",
+        "The embedding model treats a blank line as an end-of-input marker",
+        "A blank line is the chunker's first choice of cut point, so chunks end between ideas",
+        "Qdrant stores each paragraph as a separate payload field"
+      ],
+      "answer": 2,
+      "explain": "The chunker in lesson 9 tries separators in order and starts with the blank line. If ingest flattened the text, the only cut points left would be sentence ends and spaces, and chunks would start and stop in the middle of a topic. JSON has no trouble with long strings, the embedding model gets one chunk at a time, and Qdrant stores whatever payload you give it."
+    }
+  ]
+}

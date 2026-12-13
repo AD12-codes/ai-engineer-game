@@ -1,0 +1,18 @@
+{
+  "title": "AI Engineer: 90-day path",
+  "weeks": [
+    { "n": 1,  "title": "Setup and vecsearch", "project": "vecsearch", "blurb": "A Rust CLI that does cosine search over embeddings made in Python.", "lessons": ["0001","0002","0003","0004","0005","0006"] },
+    { "n": 2,  "title": "ragdocs: a first RAG", "project": "ragdocs", "blurb": "Ingest, chunk, embed, store in Qdrant, answer with Bedrock.", "lessons": ["0007","0008","0009","0010","0011","0012"] },
+    { "n": 3,  "title": "Hybrid search and evals", "project": "ragdocs", "blurb": "A golden set, recall@5 and MRR, BM25 with rank fusion, a re-ranker, judged faithfulness.", "lessons": ["0013","0014","0015","0016"] },
+    { "n": 4,  "title": "Rust in the pipeline", "project": "ragdocs", "blurb": "The chunker in Rust called from Python, and a Rust embed and re-rank service.", "lessons": ["0017","0018","0019","0020"] },
+    { "n": 5,  "title": "Ship P1", "project": "ragdocs", "blurb": "One command starts the stack; the README has an eval table, a benchmark and a cost figure.", "lessons": ["0021","0022"] },
+    { "n": 6,  "title": "opsagent: the agent loop", "project": "opsagent", "blurb": "A tool-calling loop written by hand, with limits and confirmations.", "lessons": ["0023","0024","0025"] },
+    { "n": 7,  "title": "An MCP server in Rust", "project": "opsagent", "blurb": "Your P1 search exposed as an MCP tool, used by Claude Desktop and by your own agent.", "lessons": ["0026","0027","0028"] },
+    { "n": 8,  "title": "Graph, traces, evals, ship P2", "project": "opsagent", "blurb": "The agent as a graph, traced, evaluated in CI, hardened against prompt injection.", "lessons": ["0029","0030","0031"] },
+    { "n": 9,  "title": "tinyserve: dataset and first fine-tune", "project": "tinyserve", "blurb": "A ticket-to-JSON dataset, two baselines and a first QLoRA run.", "lessons": ["0032","0033","0034"] },
+    { "n": 10, "title": "Improve and publish the model", "project": "tinyserve", "blurb": "Better data, a second run, a merged and quantised model on the Hub.", "lessons": ["0035"] },
+    { "n": 11, "title": "Rust inference server, ship P3", "project": "tinyserve", "blurb": "An OpenAI-compatible server with streaming and measured tokens per second.", "lessons": ["0036","0037","0038"] },
+    { "n": 12, "title": "Integrate and prepare", "project": "interviews", "blurb": "The agent calls your fine-tuned model; system design practice.", "lessons": ["0039","0040"] },
+    { "n": 13, "title": "Polish and interviews", "project": "interviews", "blurb": "Mixed retrieval across everything; mock interviews.", "lessons": ["0041"] }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "title": "Stop, confirm and structure",
+  "summary": "The agent loop gets a step limit, a person's veto over any tool that writes, and a final answer your code can read, so every run ends in one of three named ways.",
+  "concepts": [
+    "max_steps counts model calls",
+    "three stop reasons",
+    "confirm callback, default deny",
+    "refusal as a tool result",
+    "final_answer as a tool",
+    "runtime validation with retry"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Give the loop a limit, a veto and an exit",
+      "hints": [
+        "Build the skeleton first: `for _ in range(max_steps):` call the model, add the two token counts, append `response[\"output\"][\"message\"]` to `messages`, then collect `uses = [b[\"toolUse\"] for b in message[\"content\"] if \"toolUse\" in b]`. No uses means return with `\"end_turn\"`. After the `for`, return with `\"max_steps\"`.",
+        "Every tool request must end with a `text` and an `ok`. For a risky tool the test is `tool is not None and tool.risky and not confirm(name, args)`, which gives `REFUSED, False`. Otherwise `text, ok = tools.call(name, args)`. Then append the step dict and the `toolResult` block, and append ONE user message with all the blocks after the inner loop.",
+        "For `final_answer` use `try: final = validate_final(args)` / `except ValueError as exc: text, ok = f\"error: final_answer did not match the schema: {exc}\", False` / `else: return ...` with `stopped_reason` `\"final_answer\"`. A small inner function `done(reason, answer=\"\", sources=None, confidence=None)` that builds the seven-key dict keeps the three exits the same."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Validate the model's final answer",
+      "hints": [
+        "Tell 'missing' from 'wrong' by asking `\"answer\" not in args` first, then `elif not isinstance(args[\"answer\"], str)`. Append to one `errors` list and carry on to the next field: do not return early.",
+        "For sources, read `args.get(\"sources\", [])` and check `isinstance(sources, list)` BEFORE looking at the items: a string can be looped over and every item of it is a string. For confidence, `args[\"confidence\"] not in CONFIDENCE` covers wrong case, `None` and numbers in one go.",
+        "`parse_final_answer` is: `errors = final_answer_errors(args)`, `if errors: raise ValueError(\"; \".join(errors))`, then return a new dict whose sources is `list(args.get(\"sources\", []))` so every result owns its own list."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A model asks for **two** tools in every reply and never stops. What does this print?\n\n```python\ndef greedy(messages, specs):\n    return reply(use(\"sql_query\", \"a\", sql=\"SELECT 1\"),\n                 use(\"sql_query\", \"b\", sql=\"SELECT 2\"))\n\nr = run_agent(\"Count.\", registry, max_steps=2, model=greedy)\nprint(len(r[\"steps\"]), r[\"stopped_reason\"], r[\"input_tokens\"])\n```\n\nThe fake model reports 100 input tokens per call.",
+      "options": [
+        "`2 max_steps 200`: the limit stops the run after two tool calls",
+        "`2 max_steps 100`: the second tool request used up the limit inside the first reply",
+        "`4 max_steps 200`: two model calls, each of which ran two tools",
+        "`4 end_turn 200`: the run ends normally once the limit is reached"
+      ],
+      "answer": 2,
+      "explain": "`max_steps` counts **model calls**: one pass of `for _ in range(max_steps)`. Each call here requests two tools, so two calls give four steps and 200 input tokens. The limit does not count tool calls, which is why the first two options are wrong. `end_turn` is reserved for a plain-text reply; running out of steps is reported honestly as `max_steps`."
+    },
+    {
+      "q": "When `confirm` returns `False`, the loop does not raise an exception. It records a failed step and sends the model a tool result saying the action was refused. Why is that the better design?",
+      "options": [
+        "The model learns the action did not happen, and the run still ends in a normal result",
+        "Exceptions cannot cross the boundary between the loop and a tool function in Python",
+        "A tool result with status `error` makes Bedrock retry the same tool automatically",
+        "Raising would count as a step, and the refusal should not use up the step limit"
+      ],
+      "answer": 0,
+      "explain": "A refusal is information the model needs: with it, the model can say \"I could not save the note\". An exception would throw away the steps and tokens gathered so far and give the caller a crash instead of an `AgentResult`. Nothing retries automatically: the model decides what to do next, and the refusal text even tells it not to retry. Python exceptions cross function boundaries perfectly well; the registry catches them on purpose."
+    },
+    {
+      "q": "The signature is:\n\n```python\ndef run_agent(task, tools, max_steps=8, *, model=call_model, confirm=deny_all): ...\n```\n\nA colleague writes `run_agent(\"Escalate ticket 2\", registry, 8, my_model, ask_on_terminal)`. What happens?",
+      "options": [
+        "It runs, with `my_model` as the model and `ask_on_terminal` as confirm, because the order matches",
+        "It runs, but both extra arguments are ignored and the defaults are used",
+        "It runs, but `ask_on_terminal` is silently taken as the model, so risky tools are refused",
+        "`TypeError`: everything after the bare `*` must be passed by name"
+      ],
+      "answer": 3,
+      "explain": "A bare `*` in a parameter list makes every parameter after it keyword-only. Python raises `TypeError: run_agent() takes from 2 to 3 positional arguments but 5 were given` before the function body runs. Python never ignores or reorders surplus positional arguments. This is how Python gets the safety of a TypeScript options object: a callback that guards writes cannot be passed in the wrong slot."
+    },
+    {
+      "q": "In CI, `confirm` always returns `False`. A scripted model asks for `add_ticket_note`, then calls `final_answer` with `\"I saved an escalation note.\"`. The result has `stopped_reason == \"final_answer\"`. What is the correct reading of this run?",
+      "options": [
+        "The note was saved, because a run can only end with `final_answer` after every tool succeeded",
+        "The answer contradicts the steps: the step shows `ok: false`, and it takes an eval to catch that",
+        "The loop is broken: it should have changed `stopped_reason` to `max_steps` after a refusal",
+        "The validator is broken: it should have rejected an answer that mentions a refused action"
+      ],
+      "answer": 1,
+      "explain": "The loop guarantees the write did not happen, and records that in `steps`. It does not judge whether the answer's text is honest: validation checks the *shape* (a string, a list, one of three words), not the truth. `stopped_reason` describes how the run ended, not whether tools succeeded. Catching an answer that contradicts its own steps is the job of the evals in lesson 30."
+    },
+    {
+      "q": "The model calls `final_answer` with `{\"answer\": \"Done.\", \"confidence\": \"certain\"}`. Which line of this excerpt runs next, and what does the run do?\n\n```python\ntry:\n    final = FinalAnswer.model_validate(args)                      # A\nexcept ValidationError as exc:\n    text, ok = f\"error: ... {exc}\", False                         # B\nelse:\n    return done(\"final_answer\", final.answer, ...)                # C\nsteps.append(Step(tool=name, args=args, result=text, ok=ok))     # D\n```",
+      "options": [
+        "B then D: the error text is recorded and sent back, and the model gets another step to correct it",
+        "C: the run ends, and `confidence` is stored as `\"certain\"`",
+        "B, then the run ends with `stopped_reason` `\"end_turn\"` and an empty answer",
+        "C: pydantic quietly replaces `\"certain\"` with the nearest allowed value, `\"high\"`"
+      ],
+      "answer": 0,
+      "explain": "`\"certain\"` is not one of the three `Literal` values, so `model_validate` raises and the `except` branch runs; the `else` branch (C) only runs when nothing was raised. The loop then falls through to D, sends the error as a tool result and calls the model again, which costs one step. pydantic does not guess a near value, and nothing ends the run here."
+    },
+    {
+      "q": "A run comes back with `stopped_reason == \"end_turn\"` and the answer `\"The refund was issued on Tuesday.\"`. How should the calling code treat it?",
+      "options": [
+        "As a failure, exactly like `max_steps`: plain text is never a usable answer",
+        "As more reliable than `final_answer`, because the model wrote it freely without a schema in the way",
+        "As usable but with less trust: it has no sources and no confidence, because it skipped the structured answer",
+        "As a bug in the loop: a model reply without a tool call should be sent back until it calls `final_answer`"
+      ],
+      "answer": 2,
+      "explain": "The lesson's table gives three outcomes: `final_answer` (use it), `end_turn` (use it with less trust) and `max_steps` (report a failure). A plain-text reply did finish, so it is not a failure, but it arrives with `sources == []` and `confidence is None`, so there is less to check it against. The loop ends on plain text by design; the system prompt, not a retry loop, is what nudges the model towards `final_answer`."
+    }
+  ]
+}

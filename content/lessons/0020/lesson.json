@@ -1,0 +1,112 @@
+{
+  "title": "Rerank, and switch Python over",
+  "summary": "The Rust service gains /rerank and a real error type, and one environment variable moves ragdocs from embedding in Python to embedding in Rust without anything else noticing.",
+  "concepts": [
+    "an error enum with data",
+    "one place that maps errors to HTTP",
+    "? converts with From",
+    "a contract between two services",
+    "switching by environment variable",
+    "fail loudly, no silent fall-back"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Give the handler a real error type",
+      "hints": [
+        "`into_response` is one `match self { ... }` with three arms, each producing a `(u16, String)`. Only `BadRequest` passes its own message on; the two 500 arms return a fixed string. The `From` impl is a single expression: `ApiError::Task(err)`.",
+        "In `rerank`, do the two early returns first: `req.query.trim().is_empty()` is an `Err(ApiError::BadRequest(...))`, and `req.documents.is_empty()` is `Ok(RerankResponse { scores: vec![] })`.",
+        "Then `let reranker = state.reranker.clone();` and `let scores = run_blocking(move || reranker.rerank(&req.query, req.documents))?.map_err(ApiError::Model)?;`. The first `?` uses your `From` impl; the variant name `ApiError::Model` works as the function for `map_err`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Restore input order, then rank",
+      "hints": [
+        "`scores_in_input_order` needs no sorting. Make `n` zeros with `vec![0.0; n]`, then let every result write its score at its own index.",
+        "For `top_n`, sort positions, not scores: start with `let mut order: Vec<usize> = (0..scores.len()).collect();` and compare the scores at two positions inside `sort_by`. `sort_by` is stable, which is what keeps ties in input order.",
+        "`order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));` puts the highest score first (note `b` before `a`). Then `order.truncate(n);` and return `order`."
+      ]
+    },
+    {
+      "id": "c3",
+      "kind": "python",
+      "title": "Switch Python over to the service",
+      "hints": [
+        "`_embed_remote`: loop with `for start in range(0, len(texts), BATCH):` and send `texts[start : start + BATCH]`. Unpack the reply with `status, body = post(...)`, and add the batch's vectors with `vectors.extend(body[\"vectors\"])`.",
+        "A status is good when `200 <= status < 300`; otherwise `raise HTTPStatusError(...)`. In `_rerank_remote`, compare `len(scores)` with `len(documents)` after the status check and raise `ValueError` if they differ.",
+        "`embed` is four lines: `if not texts: return []`, then `base_url = env.get(\"EMBED_URL\")`, then `if base_url: return _embed_remote(base_url, texts, post)`, then `return local(texts)`. No `try`: a failing service must raise."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "`ApiError` is the lesson's enum, with its `From<JoinError>` impl. This function does not compile: the compiler says `?` couldn't convert the error to `ApiError`, because the trait `From<ParseIntError>` is not implemented for it. Which change fixes it while keeping the `?`?\n\n```rust\nfn parse_k(raw: &str) -> Result<usize, ApiError> {\n    let k: usize = raw.parse()?;\n    Ok(k)\n}\n```",
+      "options": [
+        "Change the return type to `Result<usize, String>`, because `?` can turn any error into a `String`",
+        "Replace `?` with `.unwrap()`, which performs the same conversion without needing a trait",
+        "Add `impl From<std::num::ParseIntError> for ApiError`, or convert first with `.map_err(...)` before the `?`",
+        "Add `#[derive(From)]` above `enum ApiError`, which the standard library provides for error enums"
+      ],
+      "answer": 2,
+      "explain": "On an `Err`, `?` returns `From::from(error)`, converted into the function's error type (Book 9.2). So either that conversion must exist as a `From` impl, or you convert by hand with `map_err` so the error already has the right type. There is no automatic conversion of arbitrary errors to `String`. `unwrap()` converts nothing: it panics on `Err`. The standard library has no `derive(From)`; the lesson says the `thiserror` crate will generate this boilerplate in week 7."
+    },
+    {
+      "q": "In the handler, what is `ApiError::Model` doing in this line, where the closure returns `Result<Vec<f32>, String>`?\n\n```rust\nlet scores = tokio::task::spawn_blocking(move || reranker.rerank(&req.query, req.documents))\n    .await?\n    .map_err(ApiError::Model)?;\n```",
+      "options": [
+        "It is used as a function from `String` to `ApiError`, the same as `|e| ApiError::Model(e)`",
+        "It is a type annotation that tells `map_err` which error type to expect from the closure",
+        "It is a pattern, so `map_err` only runs when the error is already a `Model` error",
+        "It is a default value that replaces whatever error message the model produced"
+      ],
+      "answer": 0,
+      "explain": "The name of a tuple variant is also a function that builds the variant from its payload. `map_err` wants a function from the old error type to the new one, and `ApiError::Model` is exactly a function from `String` to `ApiError`. Nothing is matched or replaced: the model's text is carried inside the variant, where the server log can use it. The first `?`, after `.await`, needs no `map_err` because a `From<JoinError>` impl exists."
+    },
+    {
+      "q": "The model fails with `onnx: cannot open /models/bge/model.onnx`. The service answers `500 {\"error\":\"model failed\"}` and prints the full text with `eprintln!`. Why is it built that way?",
+      "options": [
+        "axum limits the size of an error body, so a long message has to be cut down to a short one",
+        "JSON cannot carry file paths safely, because every slash in them would need to be escaped",
+        "The caller caused the failure, so they are deliberately given less information to work with",
+        "The caller cannot use internal details, and sending them out is a small leak; the server log keeps them"
+      ],
+      "answer": 3,
+      "explain": "A 500 means the fault is on the server side. The caller can do nothing with a file path or a library error, and such details in error bodies are what security reviews look for. The operator does need them, so they go to the server log. A 400 is the opposite case: there the message is written for the caller and tells them what to fix. JSON strings can hold paths without trouble, and no size limit is involved."
+    },
+    {
+      "q": "Python sends documents `[A, B, C]`. The Rust reranking library returns its results best first:\n\n```text\n{ index: 1, score: 0.9 }\n{ index: 2, score: 0.4 }\n{ index: 0, score: 0.1 }\n```\n\nBy mistake the service returns the scores in that order: `{\"scores\": [0.9, 0.4, 0.1]}`. What does the Python caller conclude?",
+      "options": [
+        "It raises `ValueError`, because the number of scores does not match the number of documents",
+        "It ranks A first, although B is the best document, and no error is raised anywhere",
+        "It still ranks B first, because the caller sorts the scores again after receiving them",
+        "It raises `httpx.HTTPStatusError`, because the service notices the scores are out of order"
+      ],
+      "answer": 1,
+      "explain": "The contract is one score per document **in input order**, so the caller pairs 0.9 with A, 0.4 with B and 0.1 with C, and ranks A, B, C. The truth was B, C, A. Three scores for three documents pass the length check, the status is 200, and nothing crashes: the ranking is just wrong. Sorting again cannot help, because the pairing is already wrong before the sort. This is why the service writes each score back at `scores[r.index]`."
+    },
+    {
+      "q": "`EMBED_URL` is set, the index was built through the Rust service, and then the service goes down. The lesson's `embed` raises `httpx.ConnectError`. A colleague wants to catch it and fall back to the local Python model. What is the strongest objection?",
+      "options": [
+        "The two sides load different model exports, so queries would be compared with vectors from another embedder, with no error",
+        "Python is not able to catch `httpx.ConnectError`, because the exception is raised inside a connection pool",
+        "The local model returns vectors with a different number of dimensions, so Qdrant would reject every query",
+        "Falling back would be slower than the Rust service, and latency matters more than correctness here"
+      ],
+      "answer": 0,
+      "explain": "The lesson found that the two libraries download different ONNX exports of the same model, so vectors should be close but need not be identical, and one collection must never mix embedders. A silent fall-back does exactly that for every query while the service is down, and the eval numbers drift with nothing to point at. Both models produce 384 dimensions, so nothing rejects the query, which is the danger. The exception is perfectly catchable; the point is that you should not."
+    },
+    {
+      "q": "A new variant is added to the enum, and `into_response` is not touched. What happens at the next `cargo build`?\n\n```rust\nenum ApiError {\n    BadRequest(String),\n    Model(String),\n    Task(JoinError),\n    TooManyDocuments(usize),   // new\n}\n\n// unchanged:\nlet (status, message) = match self {\n    ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),\n    ApiError::Model(msg) => { /* ... */ }\n    ApiError::Task(err) => { /* ... */ }\n};\n```",
+      "options": [
+        "It builds, and a `TooManyDocuments` error falls through the `match` and becomes a 200",
+        "It builds with a warning, and a `TooManyDocuments` error panics when it reaches the `match`",
+        "It builds, and the new variant is treated like the last arm, `Task`, and becomes a 500",
+        "It fails to build: the `match` no longer covers every variant, so you must decide the new status code"
+      ],
+      "answer": 3,
+      "explain": "A `match` on an enum must be exhaustive, and the compiler reports the missing variant as an error. That is the benefit of one enum plus one `match`: adding a kind of failure forces you to visit the single place that maps failures to HTTP. A TypeScript `switch` over a union falls through silently unless you add a `never` check yourself. Rust has no fall-through between arms and no implicit default arm."
+    }
+  ]
+}

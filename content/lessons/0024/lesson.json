@@ -1,0 +1,95 @@
+{
+  "title": "SQL and search tools",
+  "summary": "One hard-coded tool becomes a registry of three, and the SQL tool is made safe by letting the database itself refuse writes.",
+  "concepts": ["a tool is a schema plus a function", "a registry whose call never raises", "errors as tool results", "read-only SQLite (mode=ro)", "row limits", "Protocol for swappable providers"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Write a read-only SQL tool",
+      "hints": [
+        "Clean the input with `sql.strip().rstrip(\";\")`. `str.startswith` accepts a tuple, so the check is `statement.lower().startswith((\"select\", \"with\"))`.",
+        "Open the database with `sqlite3.connect(f\"file:{DB_PATH}?mode=ro\", uri=True)`. Put the query in `try:` and `db.close()` in `finally:` so the connection closes on both paths.",
+        "Inside the `try`: `cursor = db.execute(statement)`, `columns = [c[0] for c in cursor.description]`, `rows = cursor.fetchmany(MAX_ROWS + 1)`. Afterwards `truncated = len(rows) > MAX_ROWS` and return `json.dumps({\"columns\": columns, \"rows\": rows[:MAX_ROWS], \"truncated\": truncated})`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Build the tool registry",
+      "hints": [
+        "`specs` is one list comprehension over `self._tools.values()`. Mind the nesting: `{\"toolSpec\": {\"name\": ..., \"description\": ..., \"inputSchema\": {\"json\": t.input_schema}}}`.",
+        "In `call`, look the tool up with `self._tools.get(name)` and return the unknown-tool text when it is `None`. `{name!r}` gives the quoted name and `', '.join(self._tools)` the list of names.",
+        "Wrap only the call: `try: return tool.fn(**args), True` then `except Exception as exc: return f\"error: {type(exc).__name__}: {exc}\", False`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "`sql_query` is registered and declared as `def sql_query(sql: str) -> str`. The model sends the wrong argument name. What does this print?\n\n```python\nprint(registry.call(\"sql_query\", {\"query\": \"SELECT 1\"}))\n```",
+      "options": [
+        "A traceback: the `TypeError` is raised to whoever called `registry.call`",
+        "`('error: unknown tool 'sql_query'. Available: rag_search, sql_query, web_search', False)`",
+        "`('{\"columns\": [\"1\"], \"rows\": [[1]], \"truncated\": false}', True)`",
+        "`(\"error: TypeError: sql_query() got an unexpected keyword argument 'query'\", False)`"
+      ],
+      "answer": 3,
+      "explain": "`tool.fn(**args)` becomes `sql_query(query=\"SELECT 1\")`. Python rejects the unknown keyword with a `TypeError` before the function body runs. The call sits inside the registry's `try`, so the error comes back as text with `ok` set to `False`, and the model can read which argument was wrong. `call` never raises. The tool is known, so the unknown-tool branch is not taken, and Python does not guess that `query` was meant to be `sql`."
+    },
+    {
+      "q": "The model sends `SELECT 1; DROP TABLE orders`. The string starts with `select`, so the prefix check passes. In the lesson's `sql_query`, what happens next?",
+      "options": [
+        "`db.execute` raises, because it runs at most one statement per call",
+        "The `SELECT` runs and the `DROP` is silently ignored",
+        "Both statements run, because `rstrip(\";\")` only removes a trailing semicolon",
+        "The row limit of 50 stops the second statement from running"
+      ],
+      "answer": 0,
+      "explain": "`execute` refuses a string that holds more than one statement, so nothing runs and the registry reports the error to the model. That is the second of the lesson's three layers. Had it somehow got further, the read-only connection would still have refused the `DROP`. `executescript` is the method that runs several statements, which is why the tool does not use it. The row limit only caps how much of a result is returned."
+    },
+    {
+      "q": "Why does `sql_query` fetch `MAX_ROWS + 1` rows when it only ever returns `MAX_ROWS`?\n\n```python\nrows = cursor.fetchmany(MAX_ROWS + 1)\ntruncated = len(rows) > MAX_ROWS\nreturn json.dumps({\"columns\": columns, \"rows\": rows[:MAX_ROWS], \"truncated\": truncated})\n```",
+      "options": [
+        "`fetchmany` counts from zero, so asking for 51 is how you receive 50 rows",
+        "The first row that `fetchmany` returns holds the column names, and it is sliced off",
+        "The extra row shows whether more rows existed, so `truncated` can be set without counting the whole table",
+        "SQLite needs one spare row of room in the buffer, or it raises on large results"
+      ],
+      "answer": 2,
+      "explain": "With exactly 50 rows fetched you cannot tell a result of 50 from a result of 5,000. One extra row answers that: if 51 came back, something was left out. The model is told so through `truncated` and can narrow its query, and the tool still never loads more than 51 rows. Column names come from `cursor.description`, not from the rows, and `fetchmany(n)` returns up to `n` rows."
+    },
+    {
+      "q": "In real runs the model keeps writing `SELECT * FROM tickets WHERE state = 'open'`. Each time it gets `error: OperationalError: no such column: state` and then corrects itself to `status`. Which change removes the wasted round trip?",
+      "options": [
+        "Catch `OperationalError` inside `sql_query` and return an empty result instead",
+        "Raise `MAX_ROWS`, so the model sees more rows and can infer the column names",
+        "Add `state` to the prefix check, so the query is refused before it reaches SQLite",
+        "Improve `SCHEMA_HINT` in the tool's description, because that is the only place the model learns the tables"
+      ],
+      "answer": 3,
+      "explain": "The model cannot see your database. It chooses tools and writes arguments from the tool description, so the table and column names have to be there, and a clearer hint fixes the guess at its source. Returning an empty result would hide the error and teach the model that there are no open tickets, which is worse than a crash. The row limit and the prefix check have nothing to do with column names."
+    },
+    {
+      "q": "A colleague proposes to drop `mode=ro` and instead reject any SQL containing `DELETE`, `UPDATE`, `INSERT`, `DROP` or `ALTER`. Why is that a weaker design?",
+      "options": [
+        "A keyword list makes every query slower, because the SQL has to be scanned several times",
+        "A string check can be got around or can miss a case, while a read-only connection makes the engine refuse every write",
+        "SQLite ignores letter case, so a keyword list cannot be checked reliably from Python",
+        "The list would also stop the model from running `SELECT`, since every query contains one of those words"
+      ],
+      "answer": 1,
+      "explain": "The lesson's own example shows the problem with string checks: `WITH x AS (SELECT 1) DELETE FROM orders` passes the prefix test. A longer list has the same weakness, as it must anticipate every spelling of every write, and it also rejects harmless queries such as a search for the word \"update\" in a ticket subject. With `mode=ro` the database refuses writes however they are written. In production the same idea is a database user granted only `SELECT`. The check is kept for its clear message, not for safety."
+    },
+    {
+      "q": "After this lesson, `run_agent` contains these lines and no tool names. You now want to add a fourth tool, `order_status`. What has to change?\n\n```python\nresponse = model(messages, tools.specs())\n# ...\ntext, ok = tools.call(use[\"name\"], use[\"input\"])\n```",
+      "options": [
+        "The loop needs a new `elif use[\"name\"] == \"order_status\"` branch that calls the function",
+        "Both the loop and `ToolRegistry.call` need a new case for the tool's name",
+        "Only the registry's contents: register one more `Tool` with its schema and function",
+        "The system prompt must list the new tool, because the model cannot see `specs()`"
+      ],
+      "answer": 2,
+      "explain": "The loop asks the registry for the specs and for the result of a call by name, so it never mentions a particular tool. One `registry.register(Tool(...))` puts the new schema into `specs()`, which is what the model is shown, and the function into the lookup that `call` uses. An `if`/`elif` chain per tool is what lesson 23's hard-coded `rag_search` would have grown into. The model does see the specs: they are sent with every call under `toolConfig`."
+    }
+  ]
+}

@@ -1,0 +1,101 @@
+{
+  "title": "Evaluate and read the errors",
+  "summary": "An errors command that sorts every wrong reply into one category and shows examples, so that next week's work is a list of data changes and not guesses at hyperparameters.",
+  "concepts": [
+    "error analysis on val, never on test",
+    "one category per reply",
+    "not_json, bad_schema, wrong intent, wrong priority",
+    "defaultdict and Counter",
+    "a metric that moves without the model moving"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Name each error and count the groups",
+      "hints": [
+        "`category` is a ladder of early returns. Start with `got = parse(raw)`. Only when `got is None` do you need `json.loads(raw.strip())` inside `try` / `except json.JSONDecodeError`: raising means `\"not_json\"`, not raising means `\"bad_schema\"`.",
+        "After the parse check, compare intent first: `if got[\"intent\"] != want[\"intent\"]: return f\"intent: {want['intent']} -> {got['intent']}\"`. Then priority in the same shape, then `\"ok\"`.",
+        "`group_errors`: `groups = defaultdict(list)` and, for each `id_, want` in `gold.items()`, `groups[category(want, preds.get(id_, \"\"))].append(id_)`. `report`: `Counter({name: len(ids) for name, ids in groups.items()}).most_common()` with each line as `f\"{n:4}  {name}\"`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Compare before and after",
+      "hints": [
+        "`Counter(before.values())` counts the categories on one side. A `Counter` gives `0` for a name it has not seen, so you can ask both counters about every name.",
+        "The names to report are the union `set(n_before) | set(n_after)`. Build `(name, n_before[name], n_after[name])` tuples and sort with `key=lambda row: (-row[1], row[0])`.",
+        "For `movement`, start from `{\"fixed\": [], \"broken\": [], \"still_wrong\": []}` and loop `for id_ in sorted(before)`. Compute `was_ok = before[id_] == \"ok\"` and `is_ok = after[id_] == \"ok\"`; three of the four combinations append to a list."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "The gold label is `refund` / `high`. The model replies with exactly this text:\n\n```\n{\"intent\": \"refund\", \"priority\": \"high\"}\n```\n\nWhich category does `category` return?",
+      "options": [
+        "`ok`, because intent and priority are both right",
+        "`bad_schema`, because it is valid JSON that does not fit the schema",
+        "`not_json`, because the object is incomplete",
+        "`priority: high -> high`, because the missing fields fall through to the last check"
+      ],
+      "answer": 1,
+      "explain": "`category` calls the strict `parse` first. The reply has no `product` and no `summary`, so it fails the schema and never reaches the intent and priority checks. The text itself is complete, well-formed JSON, so `json.loads` succeeds and the answer is `bad_schema`. `not_json` is for text that is not JSON at all, such as an object cut off before its closing brace or one wrapped in prose."
+    },
+    {
+      "q": "What does this print?\n\n```python\nfrom collections import defaultdict\n\ngroups = defaultdict(list)\nfor id_, cat in [(\"a\", \"ok\"), (\"b\", \"not_json\"), (\"c\", \"ok\")]:\n    groups[cat].append(id_)\n\nprint(len(groups[\"bad_schema\"]), len(groups))\n```",
+      "options": [
+        "It raises `KeyError: 'bad_schema'`",
+        "`0 2`",
+        "`1 3`",
+        "`0 3`"
+      ],
+      "answer": 3,
+      "explain": "A `defaultdict(list)` creates an empty list the first time a key is **touched**, and reading counts as touching. So `groups[\"bad_schema\"]` returns `[]` (length 0) and leaves a new key behind, which makes `len(groups)` 3. A plain `dict` would raise `KeyError`; a TypeScript `Map.get` would return `undefined` and add nothing. This is why the kata's `group_errors` returns `dict(groups)`: a later lookup of a missing category should not invent an empty group."
+    },
+    {
+      "q": "Your errors report on the validation set shows 31 `not_json` replies. You read them: every one is a correct-looking object that stops in the middle of the `summary` string, and all of them are about the same length. Which fix should you try first?",
+      "options": [
+        "Raise `max_new_tokens`, because the replies are being cut off before the object closes",
+        "Add more training examples for the intents involved",
+        "Make `parse` forgiving, so that it accepts an object without its closing brace",
+        "Increase the LoRA rank, because the adapter lacks capacity for long summaries"
+      ],
+      "answer": 0,
+      "explain": "Replies that are right as far as they go and all end at a similar length point at a length limit, not at something the model failed to learn. This is the one category in the lesson's table that a decoding setting fixes. More examples address `bad_schema` and wrong-intent groups. A forgiving parser would change the measurement and leave the callers (a Rust server, an agent) with the same broken output."
+    },
+    {
+      "q": "A report on run 1 contains these two lines:\n\n```\n  14  intent: refund -> billing\n   1  intent: billing -> refund\n```\n\nWhat is the most reasonable next step?",
+      "options": [
+        "Train for more epochs until the two counts are equal",
+        "Merge `refund` and `billing` into one intent in the schema, since the model cannot separate them",
+        "Read those 14 tickets, sharpen the rule that separates the two labels, relabel where the data disagrees and add contrasting pairs",
+        "Raise `max_new_tokens`, because `refund` is being cut short"
+      ],
+      "answer": 2,
+      "explain": "A one-sided confusion between two classes with a valid schema usually means the two labels overlap or the training labels disagree with each other, and that is fixed in the data: write the rule down in `LABELS.md`, relabel, add pairs that differ only in what separates the classes. Training longer on inconsistent labels teaches the inconsistency better. The intent list was fixed in lesson 32, and both replies are complete, so length is not involved."
+    },
+    {
+      "q": "Someone makes `parse` forgiving:\n\n```python\nstart, end = raw.find(\"{\"), raw.rfind(\"}\")\nreturn Triage.model_validate_json(raw[start:end + 1])   # None on ValidationError\n```\n\nWhich of these replies is still invalid under the forgiving version?",
+      "options": [
+        "`Sure! Here is the JSON:` followed by a complete, correct object",
+        "A complete, correct object followed by `Hope that helps!`",
+        "A complete, correct object with a blank line before and after it",
+        "A correct object cut off before its closing brace"
+      ],
+      "answer": 3,
+      "explain": "The forgiving version slices from the first `{` to the last `}`. Prose before or after a complete object is cut away, and surrounding whitespace was never a problem. A cut-off object has no `}` at all, so `rfind` returns `-1`, the slice is empty and validation fails. In the lesson three of four `not_json` replies were rescued this way and the cut-off one was not. The model did not change, only the measurement, which is why you report the strict number."
+    },
+    {
+      "q": "On 25 validation rows, run 1 has 18 replies in `ok` and run 2 has 19. What can you conclude about individual replies?",
+      "options": [
+        "Exactly one reply that was wrong is now right, and nothing else changed",
+        "Only that the net change is plus one: run 2 may have fixed several replies and broken others",
+        "Run 2 is better on every error category, because the total went up",
+        "Nothing at all, because counts from two different runs cannot be compared"
+      ],
+      "answer": 1,
+      "explain": "A total only knows the net. Plus one could be one fix, or five fixes and four replies that used to be right and are now wrong. You find out by comparing the two runs row by row on the same ids, and the newly broken rows are often the most informative ones to read. The runs *are* comparable, since they were scored on the same validation rows with the same scorer; the total just hides the movement."
+    }
+  ]
+}

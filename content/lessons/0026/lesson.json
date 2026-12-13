@@ -1,0 +1,101 @@
+{
+  "title": "An MCP server in Rust",
+  "summary": "The smallest MCP server: a tool registry spoken as JSON-RPC over stdin and stdout, with a trait for tools and two clearly separate kinds of error.",
+  "concepts": [
+    "JSON-RPC request, response, notification",
+    "stdio transport: stdout is protocol only",
+    "traits with default methods",
+    "Box<dyn Trait> in a HashMap",
+    "protocol error vs isError result"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "A Tool trait and a registry that dispatches by name",
+      "hints": [
+        "Each tool's `call` is a `match args.get(\"name\")`: `Some(name) => Ok(format!(\"Hello, {name}!\"))`, and `None` gives an `Err` holding the message from the brief, made into a `String` with `.to_string()`. `RpcError::code` is a `match self` with one arm per variant; use `_` for the `String` inside, as in `RpcError::ToolNotFound(_) => -32602`.",
+        "`register`: take the name out first with `let name = tool.name().to_string();`, then `self.tools.insert(name, tool);`. `list_tools`: `self.tools.values().map(|tool| (tool.name().to_string(), tool.description().to_string())).collect()` into a `let mut` Vec, call `.sort()` on it, return it.",
+        "`call_tool` has two steps. Look up: `let tool = self.tools.get(name).ok_or_else(|| RpcError::ToolNotFound(name.to_string()))?;`. Then `match tool.call(args)`: `Ok(text)` gives `ToolResult { text, is_error: false }`, `Err(text)` gives `ToolResult { text, is_error: true }`, and BOTH are wrapped in `Ok(...)`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Write the JSON-RPC reply line",
+      "hints": [
+        "`reply` is one `match outcome { Ok(result) => format!(...), Err(error) => format!(...) }`. The values to fill in are `id`, `escape(&result.text)` and `result.is_error` for the first, and `id`, `error.code()` and `escape(&error.message())` for the second.",
+        "Write the format string as a raw string so the quotes need no backslashes, and double every literal brace. The error line is `r#\"{{\"jsonrpc\":\"2.0\",\"id\":{},\"error\":{{\"code\":{},\"message\":\"{}\"}}}}\"#`.",
+        "The result line is `r#\"{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}],\"isError\":{}}}}}\"#`. `respond` is one line: `id.map(|id| reply(id, outcome))`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "You pipe three requests with ids 1, 2 and 3 into your server and read this on standard output:\n\n```\n{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{...}}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{...}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{...}}\n```\n\nWhat is the right conclusion?",
+      "options": [
+        "The server has a bug: JSON-RPC requires replies in the order of the requests",
+        "Nothing is wrong: requests are handled concurrently, so a client must match replies by `id`",
+        "The request with id 2 failed and was retried, which is why it came last",
+        "Standard output is buffered wrongly; adding a flush after each line restores the order"
+      ],
+      "answer": 1,
+      "explain": "The lesson saw exactly this in a real run. The server handles requests concurrently, so a quick one can overtake a slow one, and the `id` copied into each reply is the only link back to its request. Nothing in the protocol promises order. A failed request would carry an `error` key or `isError`, not arrive late, and flushing changes when bytes leave, not which request finishes first."
+    },
+    {
+      "q": "What does this program do?\n\n```rust\ntrait Tool {\n    fn name(&self) -> &str;\n    fn description(&self) -> &str { \"\" }\n}\n\nstruct Ping;\n\nimpl Tool for Ping {\n    fn name(&self) -> &str { \"ping\" }\n}\n\nfn main() {\n    let tool: Box<dyn Tool> = Box::new(Ping);\n    println!(\"[{}] [{}]\", tool.name(), tool.description());\n}\n```",
+      "options": [
+        "It does not compile: `Ping` does not implement `description`",
+        "It compiles, then panics when `description` is called on `Ping`",
+        "It does not compile: a default method cannot be called through `dyn Tool`",
+        "It prints `[ping] []`: `Ping` gets the trait's default `description`"
+      ],
+      "answer": 3,
+      "explain": "A trait method with a body is a default. An `impl` only has to write the methods that have none, and it inherits the rest, so `Ping` answers `description()` with `\"\"`. Defaults work through `Box<dyn Tool>` like any other method. This is why `impl ServerHandler for DocsServer {}` is a complete server: every method of that trait has a default. In TypeScript terms it is a concrete method on an abstract class, without the inheritance."
+    },
+    {
+      "q": "The registry is declared as `HashMap<String, Box<dyn Tool>>`. Why not simply `HashMap<String, Hello>` or a generic `HashMap<String, T>` with `T: Tool`?",
+      "options": [
+        "The map must hold `Hello`, `Shout` and future tools together, and those forms fix it to one concrete type",
+        "`Box` makes the tools safe to share between threads, which tokio requires for every value it touches",
+        "A `HashMap` can only store heap values, so every value type has to be wrapped in a `Box` first",
+        "`dyn` makes method calls faster, because the compiler can then inline them across all tool types"
+      ],
+      "answer": 0,
+      "explain": "A collection has one value type. `T: Tool` is still a single type chosen at compile time, so a `HashMap<String, T>` could hold many `Hello`s but never a `Hello` and a `Shout`. `dyn Tool` is \"any implementor, decided at run time\"; it has no fixed size, so it sits behind a pointer, and `Box` is the owning one. `Box` gives no thread safety by itself, a `HashMap` happily stores plain values, and dynamic dispatch is, if anything, slightly slower than a static call."
+    },
+    {
+      "q": "A learner adds a debug line to a tool and the client stops working after the first call. Which change fixes it?\n\n```rust\nasync fn hello(&self, Parameters(HelloArgs { name }): Parameters<HelloArgs>) -> String {\n    println!(\"hello was called with {name}\");\n    format!(\"Hello, {name}!\")\n}\n```",
+      "options": [
+        "Add `.await` to the `println!` so the write finishes before the reply is sent",
+        "Wrap the debug text in quotes so that it is a valid JSON string on its line",
+        "Use `eprintln!`: standard output carries protocol messages only, logs go to standard error",
+        "Return the debug text as a second content block of the tool result"
+      ],
+      "answer": 2,
+      "explain": "With the stdio transport, the client parses every line of the server's standard output as an MCP message. The specification says the server MUST NOT write anything else there, so a plain text line corrupts the stream. Standard error is free for logs, and `eprintln!` writes to it. A quoted string is valid JSON but still not a valid MCP message, and `println!` is not async, so there is nothing to await."
+    },
+    {
+      "q": "Which of these should come back as a JSON-RPC **error** response, and not as a normal result with `isError: true`?",
+      "options": [
+        "`search_docs` could not reach the service it calls over HTTP",
+        "`tools/call` names a tool, `goodbye`, that the server does not have",
+        "`hello` was called without its required `name` argument",
+        "A tool ran, and the value it was given was outside the range it accepts"
+      ],
+      "answer": 1,
+      "explain": "A protocol error says the request itself could not be served: the client asked for something that is not there. In the lesson's run, the unknown tool gave `{\"error\":{\"code\":-32602,\"message\":\"tool not found\"}}`. The other three are tool execution errors: the tool was found and reported a problem. They travel as ordinary results with `isError: true`, so the client hands them to the model, which can correct the call. In rmcp 3.12 the missing `name` came back exactly that way."
+    },
+    {
+      "q": "You send these four lines to a server that has a `hello` tool. How many lines does it write to standard output?\n\n```\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{...}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"hello\",\"arguments\":{\"name\":\"Anshul\"}}}\n```",
+      "options": [
+        "Four: every JSON-RPC message is acknowledged with a response",
+        "Two: the handshake lines are silent, and only `tools/` methods are answered",
+        "Three: the second line has no `id`, so it is a notification and gets no reply",
+        "One: the replies are batched into a single JSON array when stdin closes"
+      ],
+      "answer": 2,
+      "explain": "A message with an `id` is a request and gets exactly one response carrying the same `id`. A message without one is a notification, and a server never replies to it. `initialize` is a request (id 1) and is answered with the server's capabilities, so the handshake is not silent. The lesson's real run shows three reply lines, for ids 1, 2 and 3."
+    }
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "title": "OpenAI-compatible streaming",
+  "summary": "Put the OpenAI chat-completions shape in front of your generator, and stream tokens as server-sent events that end with data: [DONE].",
+  "concepts": [
+    "server-sent events framing",
+    "chat.completion.chunk and delta",
+    "JSON string escaping",
+    "finish_reason and [DONE]",
+    "errors inside a 200 stream",
+    "bounded channels and backpressure"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Frame the stream by hand",
+      "hints": [
+        "`json_string`: start a `String`, push `'\"'`, loop over `s.chars()` with a `match`, push the closing quote. Most arms are `out.push_str(\"...\")` with a two-character escape; the last arm is `c => out.push(c)`.",
+        "For the remaining control characters use a match guard placed after the `\\n`, `\\r`, `\\t` arms: `c if (c as u32) < 0x20 => out.push_str(&format!(\"\\\\u{:04x}\", c as u32))`. `sse_event` is one line: `format!(\"data: {data}\\n\\n\")`.",
+        "In `stream_events`, each piece's delta is `format!(\"{{\\\"content\\\":{}}}\", json_string(piece))` (doubled braces print literal braces). Push `sse_event(&chunk(id, created, model, &delta, None))` for each, then the finish chunk with delta `\"{}\"` and `Some(finish)`, then `sse_event(\"[DONE]\")`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Read the stream back into text",
+      "hints": [
+        "Loop over `body.split(\"\\n\\n\")`. Skip any part that does not `startswith(\"data: \")`, then slice the prefix off: `payload = event[len(\"data: \"):]`.",
+        "Check in this order: `payload == \"[DONE]\"` (set `done`, `break`), then `json.loads(payload)`, then `\"error\" in chunk` (raise `RuntimeError(chunk[\"error\"][\"message\"])`), and only then read `chunk[\"choices\"][0]`.",
+        "`content = choice[\"delta\"].get(\"content\")` gives `None` for the finish chunk and `\"\"` for the role chunk; `if content:` skips both. Record the finish reason with `if choice.get(\"finish_reason\") is not None:`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A server builds each event like this, where `piece` is the raw text from the model:\n\n```rust\nformat!(\"data: {{\\\"content\\\":\\\"{}\\\"}}\\n\\n\", piece)\n```\n\nIt works in a demo with the piece `Hello`. Then the model produces a piece that contains a line break followed by another line break. What does the client receive?",
+      "options": [
+        "One event whose content holds the two line breaks, because SSE payloads may span lines freely",
+        "An event that ends in the middle of the JSON, because a blank line is what terminates an SSE event",
+        "A `400 Bad Request`, because axum validates every event before it is written",
+        "The same text with the line breaks silently dropped by the HTTP layer"
+      ],
+      "answer": 1,
+      "explain": "Server-sent events is a line-based format and a blank line ends an event, so two raw newlines inside the payload cut the JSON in half and the client's `JSON.parse` or `json.loads` fails. Encoding the piece as a JSON string first turns each newline into the two characters `\\n`, which the framing does not care about. Nothing validates the payload for you, and the status line has already been sent by then, so a 400 is impossible."
+    },
+    {
+      "q": "A client calls your streaming endpoint like this:\n\n```python\nresponse = httpx.post(url, json={\"stream\": True, \"messages\": too_long})\nassert response.status_code == 200\ntext = \"\".join(delta_contents(response.text))\n```\n\nThe prompt is longer than the model's context window. The assertion passes and `text` is the empty string. Why?",
+      "options": [
+        "The server swallowed the error; `GenError::PromptTooLong` is never reported in streaming mode",
+        "httpx converts every 4xx response into a 200 when the content type is `text/event-stream`",
+        "The 200 status line was sent before generation began, so the error could only travel as an event inside the stream",
+        "The generator truncates over-long prompts and answers with nothing"
+      ],
+      "answer": 2,
+      "explain": "With streaming the server answers `200 OK` and opens the response before the generator has counted a single token. When `PromptTooLong` appears, the status cannot be changed, so `stream_chat` sends `data: {\"error\": {...}}` and then `[DONE]`. A client must check each event for an error. The error is reported, just not where a non-streaming client looks; the same request without `stream` gets a real 400."
+    },
+    {
+      "q": "The channel is created with `mpsc::channel::<Event>(32)`. The model produces 100 tokens a second, but the client is on a slow connection and reads 10 events a second. What happens over the next minute?",
+      "options": [
+        "Once 32 events are waiting, `blocking_send` waits, so generation slows to the client's pace",
+        "The channel grows to hold about 5,400 events, then shrinks again after generation ends",
+        "The 33rd event and those after it are dropped, so the client sees gaps in the text",
+        "`blocking_send` returns an error once 32 events are queued, and generation stops early"
+      ],
+      "answer": 0,
+      "explain": "A bounded channel makes the sender wait when it is full. That is backpressure: the slow reader slows the producer down, and at most 32 events are ever queued. An unbounded queue (the usual shape of a JS `EventEmitter` buffer) would grow instead. Nothing is dropped, and a full channel is not an error: `blocking_send` only fails when the receiver has gone away, which is how a disconnect stops the model."
+    },
+    {
+      "q": "The OpenAI Python client sends this body to your server:\n\n```json\n{\"model\": \"gpt-4o\", \"top_p\": 0.9, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}\n```\n\nYour struct is\n\n```rust\n#[derive(Deserialize)]\nstruct ChatRequest {\n    messages: Vec<ChatMessage>,\n    #[serde(default)]\n    stream: bool,\n    max_tokens: Option<u32>,\n    temperature: Option<f32>,\n}\n```\n\nWhat does serde do?",
+      "options": [
+        "Rejects it: `model` and `top_p` are not fields of the struct",
+        "Rejects it: `stream` is a `bool`, not an `Option<bool>`, so it must be present",
+        "Accepts it, and stores `model` and `top_p` in a hidden map on the struct",
+        "Accepts it: unknown fields are ignored, `stream` is `false`, and both `Option` fields are `None`"
+      ],
+      "answer": 3,
+      "explain": "By default serde ignores fields the struct does not name, lets `Option<T>` fields be absent (`None`), and `#[serde(default)]` fills a missing `bool` with `false`. That is what makes the server tolerant of real clients, which send many settings you do not support. Strict rejection is opt-in (`deny_unknown_fields`), the reverse of a strict zod schema. Nothing is kept from the unknown fields."
+    },
+    {
+      "q": "You ask for `\"max_tokens\": 3` and the last JSON chunk of the stream is\n\n```\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\",\"index\":0}], ...}\n```\n\nYour code then calls `json.loads` on the joined text to get the triage. What should you expect, and why?",
+      "options": [
+        "It parses: `length` means the answer reached its natural length and then stopped",
+        "It parses: the server closes any open JSON brackets before the last chunk",
+        "It most likely fails: `length` means the token limit cut the JSON off part-way",
+        "It fails: a chunk with an empty `delta` object makes the whole stream invalid"
+      ],
+      "answer": 2,
+      "explain": "`finish_reason` is `stop` when the model ended its answer itself and `length` when it ran into `max_tokens`. In the lesson's three-token run the text ends at `\"priority\": `, which is not valid JSON. A caller that needs a whole JSON object should treat `length` as a failed answer. The empty `delta` is normal: the final chunk carries only the reason. The server never repairs the model's text."
+    },
+    {
+      "q": "In `complete_chat`, the generation runs like this:\n\n```rust\nlet (text, done) = tokio::task::spawn_blocking(move || {\n    // ...\n    let done = generator.generate(&messages, &params, &mut collect)?;\n    Ok::<_, GenError>((text, done))\n})\n.await\n.map_err(|e| ApiError::Internal(e.to_string()))??;\n```\n\nWhat do the two `?` at the end unwrap?",
+      "options": [
+        "The first removes the task's `JoinError` layer; the second removes the closure's own `Result`, converting `GenError` with `From`",
+        "The first unwraps the `Future` that `spawn_blocking` returned; the second unwraps the `Result` inside that future",
+        "Both unwrap the same `Result`; the second is only needed because the closure is declared `move`",
+        "The first retries the blocking task once if it failed; the second gives up and returns the error"
+      ],
+      "answer": 0,
+      "explain": "Awaiting a `spawn_blocking` handle gives `Result<T, JoinError>`, and here `T` is itself `Result<(String, Done), GenError>`. `map_err` converts the `JoinError` by hand, the first `?` removes that outer layer, and the second `?` removes the inner one, using your `impl From<GenError> for ApiError` to pick 400 or 500. `.await` is what resolves the future, not `?`, and `?` never retries anything: on `Err` it returns early."
+    }
+  ]
+}

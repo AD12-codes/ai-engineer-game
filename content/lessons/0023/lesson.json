@@ -1,0 +1,95 @@
+{
+  "title": "A tool-calling loop",
+  "summary": "The model can only ask for a tool; your loop runs it and sends the result back, appending to one messages list until the model answers in text.",
+  "concepts": ["tool use is a request", "toolUse and toolResult blocks", "stopReason", "one growing messages list", "a scripted fake model", "a step limit"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Write the tool-calling loop",
+      "hints": [
+        "Each turn: `response = model(messages, [RAG_SEARCH_SPEC])`, take `response[\"output\"][\"message\"]`, and append it to `messages` before you look at `stopReason`. Use `for _ in range(max_steps):` so the loop cannot run for ever.",
+        "When `stopReason` is not `\"tool_use\"`, return `\"\".join(block.get(\"text\", \"\") for block in message[\"content\"])`. Otherwise build a list `results` and, after the inner loop, append ONE message: `{\"role\": \"user\", \"content\": results}`.",
+        "Inside the inner loop: `if \"toolUse\" not in block: continue`, then `use = block[\"toolUse\"]`, `text = rag_search(**use[\"input\"])`, and append `{\"toolResult\": {\"toolUseId\": use[\"toolUseId\"], \"content\": [{\"text\": text}], \"status\": \"success\"}}`. After the `for` loop ends, `raise RuntimeError(...)`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Find the unanswered tool requests",
+      "hints": [
+        "Walk the list with `for i, message in enumerate(messages):` and only look at assistant messages. The ids it asks for are `[b[\"toolUse\"][\"toolUseId\"] for b in message[\"content\"] if \"toolUse\" in b]`.",
+        "The only place an answer may be is `messages[i + 1]`, and only if `i + 1 < len(messages)` and that message's role is `\"user\"`. Collect its `toolResult` ids into a set; otherwise use an empty set.",
+        "Finish each turn with `missing.extend(tool_id for tool_id in asked if tool_id not in answered)` and return `missing` after the loop. Do not pool the ids of the whole conversation: a late result must not count."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "Your loop receives this response. What must the loop add to `messages` before it calls the model again?\n\n```python\n{\n    \"output\": {\"message\": {\"role\": \"assistant\", \"content\": [\n        {\"text\": \"Let me check the documents.\"},\n        {\"toolUse\": {\"toolUseId\": \"tu_7\", \"name\": \"rag_search\", \"input\": {\"query\": \"KYC\"}}},\n    ]}},\n    \"stopReason\": \"tool_use\",\n}\n```",
+      "options": [
+        "Only a `user` message with the tool's output as a plain `text` block",
+        "The assistant message, then a message with role `tool` holding the output",
+        "The assistant message, then a `user` message with a `toolResult` block for `tu_7`",
+        "Nothing: Bedrock has run `rag_search` and will include its output next time"
+      ],
+      "answer": 2,
+      "explain": "`stopReason: \"tool_use\"` means the model has only asked. The loop appends the assistant's message as it came, runs the function itself, and appends a `user` message with a `toolResult` carrying the same `toolUseId`. Converse has two roles, so there is no `tool` role (that habit comes from other chat APIs). A plain text block would lose the link to request `tu_7`. Bedrock never runs your Python function."
+    },
+    {
+      "q": "A colleague \"optimises\" the loop: after running the tool, the second call sends only the new result, `model([result_message], tools)`, to save input tokens. What goes wrong?",
+      "options": [
+        "The model no longer sees the task or its own request, because it keeps no memory between calls",
+        "Nothing goes wrong: the service keeps the earlier messages for the length of the session",
+        "The result is processed twice, because the model already holds a copy of that message",
+        "Only the token count is wrong: `usage` will under-report the true size of the conversation"
+      ],
+      "answer": 0,
+      "explain": "Every call is independent. What the model knows about the conversation is exactly the `messages` list in that request, which is why the loop appends to one list and sends all of it each time. Sending only the result leaves a `toolResult` that answers a request the model cannot see, and no task. There is no server-side session to fall back on in the Converse API as the lesson uses it. The saving is real, but it is not available this way."
+    },
+    {
+      "q": "The lesson's loop runs the tool with `rag_search(**use[\"input\"])`, where `def rag_search(query: str, k: int = 5) -> str`. The model sends this input. What happens in lesson 23's loop?\n\n```python\n{\"q\": \"KYC periodic updation\", \"k\": 2}\n```",
+      "options": [
+        "`rag_search` runs with `query=None`, because missing arguments default to `None`",
+        "The unknown key `q` is ignored and `rag_search` runs with an empty query",
+        "The model receives a `toolResult` with status `error` and corrects itself",
+        "Python raises `TypeError` for the unexpected keyword argument, and the loop stops with that exception"
+      ],
+      "answer": 3,
+      "explain": "`**` spreads the dict into keyword arguments, so the call is `rag_search(q=..., k=2)`. Python functions reject keyword arguments they do not declare and do not fill in missing required ones: you get a `TypeError`. JavaScript's habit of silently passing `undefined` does not carry over. Lesson 23's loop has no `try`, so the exception ends the run. Sending the error back to the model as a tool result is what lesson 24's registry adds."
+    },
+    {
+      "q": "A scripted model is given three turns. How many times is the model called, and how many messages does the **last** call receive?\n\n```python\nmodel = ScriptedModel([\n    tool_use(\"rag_search\", query=\"KYC high risk\"),\n    tool_use(\"rag_search\", query=\"KYC medium risk\"),\n    final_text(\"Two years and eight years.\"),\n])\nrun_loop(\"Compare the two.\", model)\n```",
+      "options": [
+        "3 calls; the last receives 3 messages",
+        "3 calls; the last receives 5 messages",
+        "2 calls; the last receives 4 messages",
+        "5 calls; the last receives 5 messages"
+      ],
+      "answer": 1,
+      "explain": "Each turn of the script is one model call, so three. The list starts with the task (1 message). Each tool round appends the assistant's request and the user's result, so the second call sees 3 messages and the third sees 5: user, assistant, user, assistant, user. The sixth message, the final answer, is appended after the third call returns. Tool runs are not model calls, which is where the count of 5 calls comes from."
+    },
+    {
+      "q": "`run_loop` is typed to take `model: Model`, where `Model = Callable[[list[dict], list[dict]], dict]`. The tests pass a `ScriptedModel(...)` **object**, not a function. Why is that accepted?",
+      "options": [
+        "`ScriptedModel` inherits from `Callable`, which registers it as a model",
+        "The class defines `__call__`, so its instances can be called like a function with `(messages, tools)`",
+        "Python checks type hints when the program runs and converts the object into a function",
+        "`run_loop` looks for a method named `seen` and treats any object that has one as a model"
+      ],
+      "answer": 1,
+      "explain": "An object whose class defines `__call__` is callable: `model(messages, tools)` runs that method. `Callable[...]` describes anything that can be called with those arguments, so no inheritance is needed. Type hints are not enforced or converted at run time; they are for you and for a type checker. `seen` is only the list in which the fake records what it was sent, which is what lets a test inspect the messages."
+    },
+    {
+      "q": "The lesson's \"break it on purpose\" model always answers with another `toolUse`. The lesson's `while True` loop reached 200 model calls before it was interrupted. Why does that cost far more than 200 times one call?",
+      "options": [
+        "Each call re-sends the whole growing `messages` list, so every call has more input tokens than the one before",
+        "Each tool call is billed as a separate model call, so the true number of calls is doubled",
+        "Output tokens become more expensive after the first hundred calls within a single run",
+        "The model re-runs every earlier tool on each call, so the work per call keeps growing"
+      ],
+      "answer": 0,
+      "explain": "The loop appends two messages per round and sends the entire list every time, so call 200 carries the requests and results of the 199 rounds before it. Input tokens per call keep climbing, and the total grows much faster than the number of calls. Tools run in your process and are not billed as model calls, and the model never runs anything. This is why a step limit belongs in the loop: it caps both the number of calls and the size they can reach."
+    }
+  ]
+}

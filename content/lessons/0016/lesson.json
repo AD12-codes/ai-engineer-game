@@ -1,0 +1,95 @@
+{
+  "title": "Judge faithfulness",
+  "summary": "A second model call checks each answer against the passages it was given, and the eval report gains faithfulness, answer relevance and two abstention rates you know how far to trust.",
+  "concepts": ["faithfulness (supported claims / all claims)", "answer relevance", "abstention rates", "LLM-as-judge and its biases", "model output is untrusted input", "judge errors are counted, not guessed"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Parse the judge's verdict",
+      "hints": [
+        "`text.find(\"{\")` and `text.rfind(\"}\")` return `-1` when nothing is found. Raise `ValueError` when `start == -1 or end <= start`; otherwise return `text[start : end + 1]`.",
+        "`score` needs a guard first: `if not self.claims: return 0.0`. After that, `sum(claim.supported for claim in self.claims)` counts the `True` values.",
+        "In `parse_faithfulness`, `data = json.loads(extract_json(reply))`, then check with `isinstance`: `data` is a `dict`, `data.get(\"claims\")` is a `list`, each entry is a `dict` whose `\"claim\"` is a `str` and whose `\"supported\"` is a `bool`. Raise `ValueError` on any miss; build `Claim(claim=..., supported=...)` otherwise."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Aggregate the judged report",
+      "hints": [
+        "Keep four pieces of state: `faithful = []`, `relevant = []`, `errors = 0`, and `abstained = {True: [], False: []}` keyed by `item.answerable`. Record the abstention for every item before deciding anything else.",
+        "After recording, `if response.abstained or not item.answerable: continue`. Then wrap only the `judge(...)` call in `try` / `except ValueError`, add 1 to `errors` on failure and `continue`. Append to both lists after the `try`.",
+        "Write a small helper inside the function: `def mean(values): return round(sum(values) / len(values), 3) if values else None`. Use it for `faithful`, `relevant`, `abstained[True]` and `abstained[False]`; `judged` is `len(faithful)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "For one golden question the judge returns faithfulness 1.0 and `\"relevant\": false`. Which answer fits those two verdicts?",
+      "options": [
+        "An answer that addresses the question but adds a figure found in none of the passages",
+        "An answer whose every claim is in the retrieved passages, but which is about a different matter from the one asked",
+        "The fixed abstain sentence, returned because no passage held the evidence",
+        "An answer that is correct today but contradicts an outdated retrieved passage"
+      ],
+      "answer": 1,
+      "explain": "Faithfulness asks whether each claim is supported by the retrieved passages; relevance asks whether the answer responds to the question. They are independent: an answer can quote the passages perfectly and still answer something else. An invented figure would lower faithfulness while relevance stayed true. An abstention is never judged at all. An answer that contradicts its passages is **unfaithful** even if it is true in the world, because the passages are the yardstick."
+    },
+    {
+      "q": "The judge replies with two objects. What does `judge_answers` end up doing with this reply?\n\n```python\nreply = '{\"relevant\": true, \"reason\": \"ok\"} Also: {\"relevant\": false, \"reason\": \"hm\"}'\ntext = extract_json(reply)   # first { to last }\n```",
+      "options": [
+        "It uses the first object, because `find` returns the first `{`",
+        "It uses the last object, because `rfind` returns the last `}`",
+        "It merges the two objects, and the later `relevant` value wins",
+        "It counts a judge error: the slice spans both objects, which is not valid JSON"
+      ],
+      "answer": 3,
+      "explain": "`extract_json` does not parse. It slices from the first `{` to the last `}`, so `text` is the whole reply, including ` Also: ` in the middle. Validation then fails on the extra data, the exception is caught, and `judge_errors` goes up by one. That is the intended division of labour: the extractor only trims wrapping, the validator decides. Picking one of two contradictory verdicts would be guessing, which the lesson rules out."
+    },
+    {
+      "q": "The faithfulness prompt asks the judge to list the answer's claims and mark each one supported or not. Why is that better than asking it to rate faithfulness from 1 to 10?",
+      "options": [
+        "Each verdict is a small yes-or-no decision that you can check by hand when you calibrate the judge",
+        "A 1 to 10 rating cannot be written as JSON, so it could not be validated",
+        "Booleans use fewer output tokens, which makes the judge free to run",
+        "Models are unable to produce numbers, so a rating would always fail to parse"
+      ],
+      "answer": 0,
+      "explain": "The lesson's first habit for judges is: ask for small decisions, never a score out of ten. \"Is this claim stated in these passages?\" has an answer you can verify, so you can mark 20 verdicts right or wrong and report an agreement rate. A 7 out of 10 gives you nothing to check it against. The score is then computed by your code as supported over total. A number is perfectly valid JSON, and judging still costs model calls either way."
+    },
+    {
+      "q": "Your golden set has 43 answerable questions. A judged run prints this (other keys left out). What is the right reading?\n\n```json\n{\n  \"faithfulness\": 0.96,\n  \"judged\": 9,\n  \"judge_errors\": 21,\n  \"abstained_when_answerable\": 0.302\n}\n```",
+      "options": [
+        "The answers are 96 percent faithful, and that figure can go in the README as it is",
+        "The service abstained on 21 questions, which is what lowered the judged count",
+        "The 0.96 rests on only 9 answers, and the judge failed on 21: fix the judge prompt or parsing before quoting anything",
+        "Faithfulness should be recomputed as 9 / 43, since unjudged answers count as unfaithful"
+      ],
+      "answer": 2,
+      "explain": "About 13 of the 43 were abstentions (0.302), which leaves 30 answers to judge. Only 9 were judged; for the other 21 the judge's reply could not be parsed. An average over 9 answers, chosen by which replies happened to parse, is not a result. A high error count is the report telling you the judge needs work. Abstentions are counted in their own rate, not in `judge_errors`, and scoring unjudged answers as zero would be inventing verdicts."
+    },
+    {
+      "q": "The study the lesson quotes lists \"self-enhancement\" among the biases of model judges. Which of the lesson's habits is aimed at that bias?",
+      "options": [
+        "Where you can, judge with a different model from the one that wrote the answer",
+        "Strip the citation markers such as `[1]` from the answer before judging",
+        "Run the judge three times on each answer and keep the majority verdict",
+        "Sort the retrieved passages by length before building the judge prompt"
+      ],
+      "answer": 0,
+      "explain": "Self-enhancement bias means a model tends to favour answers like its own. Using a second model as the judge removes that link, which is why the lesson suggests building the judge with a separate `JUDGE_MODEL_ID` when you have one. Ignoring citation markers is in the prompt, but it is about not treating `[1]` as a claim. Repeated runs and passage ordering are not among the lesson's habits. The other two habits are small decisions and hand-checking 20 examples."
+    },
+    {
+      "q": "A run reports `recall@5` of 0.58 and `abstained_when_answerable` of 0.40, with faithfulness 0.97 on the judged answers. Where should you look first?",
+      "options": [
+        "At the judge prompt, because a faithfulness of 0.97 is too high to be believed",
+        "At the answer prompt, to tell the model to abstain less often",
+        "At the golden set, to remove the questions the service abstains on",
+        "At retrieval: for about four in ten questions the evidence never reached the model, so abstaining was the honest outcome"
+      ],
+      "answer": 3,
+      "explain": "Recall@5 is the ceiling on answer quality: when the evidence is not in the top 5, the best the generator can do is abstain, and the lesson tells you to read `abstained_when_answerable` next to recall@5 for that reason. Here the miss rate (0.42) and the abstention rate (0.40) nearly match, and the answers that are given are faithful. Telling the model to abstain less would trade honest abstentions for invented answers. Deleting hard questions makes the numbers better and the system no better."
+    }
+  ]
+}

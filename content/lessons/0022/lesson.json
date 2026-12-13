@@ -1,0 +1,102 @@
+{
+  "title": "Numbers for the README",
+  "summary": "Turns logged tokens, latencies and benchmark timings into README numbers a reader can reproduce: percentiles, cost per 1,000 queries and an honest speed-up table.",
+  "concepts": [
+    "nearest-rank percentiles (p50, p95)",
+    "cost from token counts",
+    "cost per 1,000 queries",
+    "input share of the bill",
+    "honest benchmarks",
+    "reproducible numbers"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Work out percentiles and cost",
+      "hints": [
+        "`percentile`: `sorted(values)` gives a new sorted list. The rank is `round(p / 100 * len(ordered))`, and a rank counts from 1 while a list index counts from 0.",
+        "Guard the bottom end with `max(1, ...)`, otherwise rank 0 turns into index `-1`, which is the last item. `cost_usd` is `(input_tokens * prices[\"input_usd\"] + output_tokens * prices[\"output_usd\"]) / prices[\"per_tokens\"]`.",
+        "In `summarise`, start with `rows = [r for r in rows if r.get(\"event\") == \"ask\"]`. Build `costs = [cost_usd(...) for r in rows]`; the mean is `sum(costs) / len(rows)`. The input share is `sum of input_tokens * prices[\"input_usd\"] / prices[\"per_tokens\"]` divided by `sum(costs)`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Print the Rust vs Python table",
+      "hints": [
+        "For a time, smaller is better, so the speed-up is `python / rust`. For a throughput it is the other way up.",
+        "Start with `lines = [HEADER, RULE]`, append one f-string per row and finish with `\"\\n\".join(lines)`. Read the optional flag with `row.get(\"higher_is_better\", False)`.",
+        "One decimal is the format spec `:.1f`. A row is `f\"| {row['task']} | {row['python']:.1f} | {row['rust']:.1f} | {ratio:.1f}x |\"`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print?\n\n```python\ndef percentile(values, p):\n    ordered = sorted(values)\n    rank = max(1, round(p / 100 * len(ordered)))\n    return ordered[rank - 1]\n\nlatency = [900, 300, 500, 700, 100, 200, 400, 600, 800, 1000]\nprint(percentile(latency, 50), percentile(latency, 95))\n```",
+      "options": [
+        "`550 950`",
+        "`500 900`",
+        "`500 1000`",
+        "`600 1000`"
+      ],
+      "answer": 2,
+      "explain": "Sorted, the values are 100 to 1000 in steps of 100. For p50 the rank is `round(5.0)` = 5, and the 5th value is 500. For p95 the rank is `round(9.5)` = 10, so the answer is the 10th value, 1000. `550 950` is what an interpolating definition would give; nearest-rank always returns a value that is really in the list. `600` would come from forgetting that ranks start at 1 while indexes start at 0."
+    },
+    {
+      "q": "A dashboard shows `/ask` latency: mean 1,400 ms, p50 900 ms, p95 6,000 ms. Which reading is right?",
+      "options": [
+        "A typical request takes about 900 ms, and about one request in twenty takes 6 seconds or longer",
+        "A typical request takes about 1,400 ms, and the slowest request ever seen took 6 seconds",
+        "Most requests take about 6 seconds, and a lucky 5% of them finish in under 900 ms",
+        "The numbers contradict each other, because a mean can never be larger than the median"
+      ],
+      "answer": 0,
+      "explain": "p50 is the median, the typical request. p95 is the value 95% of requests come in under, so about 5%, one in twenty, are at or beyond it. The mean (1,400 ms) is pulled up by the slow tail and describes no request anybody actually had, which is why the lesson reports percentiles. p95 is not the maximum: 5% of requests were slower still. A mean above the median is normal for latency, because the distribution has a long slow tail."
+    },
+    {
+      "q": "A query used 4,000 input tokens and 500 output tokens. The pricing page (prices invented for this question) says $0.50 per **million** input tokens and $2.00 per **million** output tokens. What do 1,000 such queries cost?",
+      "options": [
+        "$0.003",
+        "$0.30",
+        "$3.00",
+        "$3,000.00"
+      ],
+      "answer": 2,
+      "explain": "One query costs (4,000 x 0.50 + 500 x 2.00) / 1,000,000 = 3,000 / 1,000,000 = $0.003. A thousand of them cost $3.00. `$0.003` is the price of a single query, the step people stop at. `$3,000.00` comes from forgetting to divide by `per_tokens`, which is the factor-of-a-million mistake the `per_tokens` field exists to prevent."
+    },
+    {
+      "q": "Your cost report says `input share 78% of the bill`, although output tokens cost five times more each. You want to cut the cost of `/ask`. Which change attacks the larger part of the bill?",
+      "options": [
+        "Tell the model to answer in one sentence instead of three",
+        "Lower `maxTokens` so that long answers are cut off sooner",
+        "Run the embedding model on a smaller, cheaper machine",
+        "Send fewer or smaller chunks to the model after reranking"
+      ],
+      "answer": 3,
+      "explain": "Input dominates because every question carries k retrieved chunks plus the instructions, while the answer is short. Fewer or smaller chunks shrink that 78%. Shorter answers and a lower `maxTokens` only touch the output side, the remaining 22%. The embedding machine is not in this figure at all: the report counts model tokens only, and the lesson asks you to say so in the README."
+    },
+    {
+      "q": "Your benchmark printed this (the lesson's own chunker run):\n\n```text\nshape              chars  python ms  rust ms  speed-up\nparagraphs    13,469,600       11.7     12.2      1.0x\nsentences     13,410,000       48.9     27.6      1.8x\nwords         13,230,000      444.0     83.9      5.3x\n```\n\nWhich sentence should go in the README?",
+      "options": [
+        "\"Rewriting the chunker in Rust made it 5.3x faster than the Python version it replaced; see the bench script.\"",
+        "\"Rust ties with Python on paragraph-shaped text and is 2 to 5 times faster where Python must loop over small pieces; full table below.\"",
+        "\"The Rust chunker is 2.7x faster on average across the three shapes of text we measured; full table below.\"",
+        "\"Rust and Python perform about the same on real text, so the port made no measurable difference; full table below.\""
+      ],
+      "answer": 1,
+      "explain": "A believable number says what was measured and shows the whole table, including the row where Rust did not win. Quoting only 5.3x is the best case presented as the general case, and the first follow-up question exposes it. Averaging three ratios from three different workloads produces a figure that describes none of them. The last option throws away a real result: on word-shaped text the port is five times faster."
+    },
+    {
+      "q": "`bench/embed_bench.py` times each path like this. Why is there one call **before** the loop that is not timed?\n\n```python\ndef timed(fn) -> float:\n    fn(TEXTS[:8])\n    best = float(\"inf\")\n    for _ in range(3):\n        start = time.perf_counter()\n        vectors = fn(TEXTS)\n        best = min(best, time.perf_counter() - start)\n    return best\n```",
+      "options": [
+        "It checks that both paths return identical vectors before the timing starts",
+        "It lets Python compile the function to machine code, so later calls run faster",
+        "It fills a cache of results, so the three timed runs only have to look them up",
+        "It pays one-off costs such as loading the model and opening the connection, so they are not counted"
+      ],
+      "answer": 3,
+      "explain": "The first call to an embedder loads the model, and the first HTTP request opens a connection. Those costs happen once per process, not once per request, so a warm-up call keeps them out of the measurement. Nothing here compares the two outputs (the chunker benchmark does that with its own assert). The warm-up embeds only 8 texts and nothing caches results, so the timed runs do the full work each time."
+    }
+  ]
+}

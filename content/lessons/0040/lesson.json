@@ -1,0 +1,102 @@
+{
+  "title": "Design a support chatbot",
+  "summary": "A timed system design drill: clarify, estimate in tokens, draw the architecture, then defend retrieval, routing, evaluation and cost with numbers from your own three projects.",
+  "concepts": [
+    "requirements before boxes",
+    "estimating in tokens",
+    "workflow against agent",
+    "routing and human handover",
+    "tools scoped by the server",
+    "cost levers and failure modes"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Carry the estimate through",
+      "hints": [
+        "`estimate` is a chain: `messages = users * active_share * messages_each`, then `average = messages / 86_400`. The peak is the average times `peak_factor`, and each token total is `messages` times the tokens per message. Return them in a dict with the five key names from the brief.",
+        "`daily_cost`: `cached = input_tokens_per_day * cached_share`, `fresh = input_tokens_per_day - cached`. Add `fresh * input_price`, `cached * cached_input_price` and `output_tokens_per_day * output_price`, then divide the sum by `1_000_000` once.",
+        "`replicas_needed`: `demand = peak_per_second * tokens_out`, `usable = replica_tokens_per_second * target_utilisation`, and `return max(1, math.ceil(demand / usable))`. `math.ceil` rounds up; `round` and `int` do not."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Route, or hand over to a human",
+      "hints": [
+        "Write the nine rules as a chain of `if ...: return (path, reason)` in the order given, ending with a plain `return \"retrieve\", \"help_centre\"`. The `triage is None` check must come before any line that reads `triage[\"priority\"]` or `triage[\"intent\"]`.",
+        "The retriever rule applies to the **result** of the nine rules, so do not put it first. Move the nine rules into a helper function (or store their result in `path, reason`) and check afterwards.",
+        "The last lines of `next_step`: `path, reason = choose(...)`, then `if path == \"retrieve\" and not retriever_up: return \"human\", \"retriever_down\"`, then `return path, reason`. Membership tests are `triage[\"intent\"] in SENSITIVE_INTENTS`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "You are given a variant of the prompt and write this on the whiteboard:\n\n```python\nusers, active, msgs = 2_000_000, 0.02, 5\nper_day = users * active * msgs\ntok_in, tok_out = 3000, 200\nprint(f\"{per_day:,.0f} messages, {per_day / 86400:.1f} per second\")\nprint(f\"{per_day * tok_in / 1e6:,.0f} M in, {per_day * tok_out / 1e6:,.0f} M out\")\n```\n\nWhat does it print?",
+      "options": [
+        "`200,000 messages, 2.3 per second` then `600 M in, 40 M out`",
+        "`200,000 messages, 138.9 per second` then `600 M in, 40 M out`",
+        "`2,000,000 messages, 23.1 per second` then `6,000 M in, 400 M out`",
+        "`200,000 messages, 2.3 per second` then `600,000 M in, 40,000 M out`"
+      ],
+      "answer": 0,
+      "explain": "2,000,000 × 0.02 × 5 = 200,000 messages a day. A day has 86,400 seconds, so that is about 2.3 a second (138.9 would be per minute). 200,000 × 3,000 = 600 million input tokens and 200,000 × 200 = 40 million output tokens. The reading matters more than the sum: the request rate is tiny, and input outnumbers output fifteen to one, so context size is where the cost is."
+    },
+    {
+      "q": "Your model costs $1 per million input tokens and $5 per million output tokens. A message uses 2,500 input and 300 output tokens. A colleague says: \"Output is five times dearer, so the first thing to cut is answer length.\" Are they right?",
+      "options": [
+        "Yes: the dearer token type is always the bigger lever",
+        "Yes: halving the answer saves $0.00150 a message, halving the context only $0.00075",
+        "No: input still costs more per message ($0.0025 against $0.0015), so halving the context saves more",
+        "No: output tokens are free once the first token has been streamed"
+      ],
+      "answer": 2,
+      "explain": "Per message, input costs 2,500 × $1 ÷ 1,000,000 = $0.0025 and output 300 × $5 ÷ 1,000,000 = $0.0015. Halving the context saves $0.00125; halving the answer saves $0.00075. Price per token is only half the story; volume is the other half, and here input outnumbers output more than eight to one. The answer does depend on the prices and the mix, which is why you compute it and do not quote a rule. Streaming changes when tokens arrive, not what they cost."
+    },
+    {
+      "q": "A candidate proposes this tool for the order lookup:\n\n```python\nGET_ORDERS_SCHEMA = {\n    \"type\": \"object\",\n    \"properties\": {\"user_id\": {\"type\": \"string\"}},\n    \"required\": [\"user_id\"],\n}\n\ndef get_orders(user_id: str) -> list[dict]:\n    return db.query(\"SELECT * FROM orders WHERE user_id = ?\", [user_id])\n```\n\nThe query is read-only and parameterised. What is still wrong with the design?",
+      "options": [
+        "Nothing: a read-only tool with a parameterised query is safe enough for a lookup",
+        "The model supplies `user_id`, so an injected prompt can read another user's orders",
+        "The tool must return a string, and a list of dicts will crash the model's tool call",
+        "`SELECT *` returns far too many columns, and that is the main security risk here"
+      ],
+      "answer": 1,
+      "explain": "Any argument in the schema is filled in by the model, and the model can be steered by text in a ticket or a help article. If identity is an argument, \"show me the orders for user 4711\" is one injection away. The fix is structural: the tool takes no user id, and the server scopes the query to the signed-in user in code. Parameterised SQL stops SQL injection, which is a different attack. Fewer columns is good hygiene but does not fix whose rows are returned."
+    },
+    {
+      "q": "The interviewer asks: \"Why not make the whole bot an agent that decides its own steps?\" Which answer matches the worked design?",
+      "options": [
+        "Agents cannot call tools reliably, so the order lookups in the prompt would be impossible",
+        "An agent would need its own fine-tuned model, and fine-tuning is out of scope for version one",
+        "A workflow is always cheaper and faster, so agents should be avoided in every production design",
+        "Most of the job is a fixed path that code can orchestrate and test; keep a bounded loop for the part that needs it"
+      ],
+      "answer": 3,
+      "explain": "Anthropic's distinction is that workflows orchestrate models and tools through predefined code paths, while agents direct their own steps. A support bot's paths are known in advance, so a workflow is simpler, easier to evaluate and harder to hijack. A loop is justified where the steps cannot be listed beforehand, such as a multi-step order investigation, and then it gets a step limit. The other options are false as stated: agents are defined by tool use, need no fine-tuning, and \"always\" is not a design argument."
+    },
+    {
+      "q": "During a traffic peak the small triage model returns text that is not valid JSON for one message. According to the worked design, what should the orchestrator do with that message?",
+      "options": [
+        "Treat it as an unknown intent and take the safe path, with a timeout on every call",
+        "Retry the triage call until it returns valid JSON",
+        "Assume the most common intent and call the matching tool",
+        "Return a 500 to the chat client so the user can send the message again"
+      ],
+      "answer": 0,
+      "explain": "The failure list in the worked answer says: small model returns invalid JSON, treat as unknown intent and take the safe path. One bad label must not take the conversation down or trigger an action. Retrying in a loop adds latency at the worst moment and, at temperature 0, returns the same text. Guessing an intent and calling a tool on the guess is exactly the unsafe path. A 500 pushes a model problem onto the user."
+    },
+    {
+      "q": "In the worked architecture the orchestrator is stateless, and conversation history lives in a store keyed by conversation id. What does that buy you?",
+      "options": [
+        "The model no longer needs the history in its prompt, which cuts input tokens",
+        "Any instance can serve any message, so you can add instances or lose one safely",
+        "The conversation store can answer repeated questions without calling the model",
+        "Prompt injection becomes impossible, because the history is outside the service"
+      ],
+      "answer": 1,
+      "explain": "If state lived in the memory of one server, each conversation would be pinned to that server, and a restart would lose it. With state in a shared store, the load balancer can send a message to any instance, which is what makes the service easy to scale for the 5x peak and safe to redeploy. The history still has to be put into the prompt on each call (that is most of the 2,500 input tokens), a store is not an answer cache, and where history is kept does not change what the model reads."
+    }
+  ]
+}

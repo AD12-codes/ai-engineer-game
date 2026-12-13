@@ -1,0 +1,95 @@
+{
+  "title": "Call Rust from Python",
+  "summary": "A Rust crate built with PyO3 and maturin that Python imports like any module, with arguments checked at the boundary and Rust errors arriving as Python exceptions.",
+  "concepts": ["PyO3 and maturin", "type conversion at the boundary", "&str in, owned values out", "PyResult and exceptions", "chars vs bytes", "the ? operator"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Borrow in, own out",
+      "hints": [
+        "`text.len()` counts bytes. `text.chars()` is an iterator over characters, and `.count()` tells you how many it yields.",
+        "For `first_chars`, do not slice with `&text[..n]`: that is a byte range and panics inside `₹`. Use the iterator: `text.chars().take(n)` and then `.collect()`, which builds the `String` the function returns.",
+        "`words` is one chain: `text.split_whitespace().map(|word| word.to_string()).collect()`. `split_whitespace` yields borrowed `&str` pieces; `to_string` makes each one owned."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Turn errors into exceptions",
+      "hints": [
+        "Build an error with the variant and an owned message: `Err(PyErr::ValueError(String::from(\"overlap must be smaller than max_chars\")))`. Success with no value is `Ok(())`. For the message with a name in it, `format!(\"... '{param}')\")` returns a `String`.",
+        "In `call_check_sizes`, convert one argument per line: `let max_chars = to_usize(max_chars, \"max_chars\")?;`. The `?` returns the error at once, so the order of the two lines decides which parameter is reported. End with `check_sizes(max_chars, overlap)` and no semicolon.",
+        "`describe` is a `match result { ... }` with three arms: `Ok(()) => String::from(\"None\")`, `Err(PyErr::ValueError(message)) => format!(\"ValueError: {message}\")`, and the same for `OverflowError`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "This function is exposed from your crate. In plain Python, `\"ab\" * -2` is the empty string. What does `rc.repeat(\"ab\", -2)` do?\n\n```rust\n#[pyfunction]\nfn repeat(text: &str, times: usize) -> String {\n    text.repeat(times)\n}\n```",
+      "options": [
+        "It returns `\"\"`, because PyO3 follows Python's rules for negative counts",
+        "It crashes the interpreter, because a `usize` cannot hold a negative number",
+        "It raises `OverflowError` at the boundary, before the function body runs",
+        "It returns a very long string, because -2 wraps round to a huge `usize`"
+      ],
+      "answer": 2,
+      "explain": "PyO3 converts every argument to its Rust type before your code starts. A negative `int` cannot become a `usize`, so the conversion fails and Python gets an ordinary `OverflowError` that names the parameter, exactly as `check_sizes(-1, 5)` did in the lesson. Nothing crashes and nothing wraps: the check is the point. Python's own rule for `\"ab\" * -2` is irrelevant, because the Rust signature, not Python's operator, defines what the function accepts."
+    },
+    {
+      "q": "maturin's scaffold put `crate-type = [\"cdylib\"]` in `rust/chunker/Cargo.toml`. What is that line for?",
+      "options": [
+        "It makes cargo build a C-style dynamic library, the kind of file Python can load on `import`",
+        "It tells uv to rebuild the package whenever a `.rs` file changes",
+        "It turns the `///` doc comments into Python docstrings",
+        "It makes the crate a normal Rust library that other crates link statically"
+      ],
+      "answer": 0,
+      "explain": "When Python runs `import ragdocs_chunker` it can load a shared library in place of a `.py` file, and `cdylib` is the crate type that produces one. Rebuilding on Rust edits is a separate matter: that is the `cache-keys` setting in `pyproject.toml`, because by default uv only watches `pyproject.toml`. Docstrings come from PyO3's attributes, and a statically linked Rust library is what you get **without** this line."
+    },
+    {
+      "q": "What does the `print` show?\n\n```rust\n#[pyfunction]\nfn check_sizes(max_chars: usize, overlap: usize) -> PyResult<()> {\n    if overlap >= max_chars {\n        return Err(PyValueError::new_err(\"overlap must be smaller than max_chars\"));\n    }\n    Ok(())\n}\n```\n\n```python\nprint(rc.check_sizes(2000, 200))\n```",
+      "options": [
+        "`()`",
+        "`None`",
+        "`Ok(())`",
+        "`True`"
+      ],
+      "answer": 1,
+      "explain": "`PyResult<()>` is `Result<(), PyErr>`. PyO3 unwraps the `Result` for you: an `Err` becomes a raised exception, and an `Ok` hands its value to Python. The value here is `()`, Rust's unit type, which the lesson's conversion table maps to `None`. Python never sees `Ok` or `Err` as objects, and nothing here returns a boolean: success is signalled by not raising."
+    },
+    {
+      "q": "The lesson's `lib.rs` has `use pyo3::prelude::*;` twice: once at the top of the file and again inside `mod ragdocs_chunker { ... }`. A colleague deletes the inner one as a duplicate, and the build fails. Why?",
+      "options": [
+        "PyO3 requires every `use` line to appear twice in a `cdylib` crate",
+        "The outer `use` is only visible to tests, not to the release build",
+        "`#[pymodule]` removes all imports from the file before compiling it",
+        "A `mod` block is its own scope, so names imported outside it are not in scope inside it"
+      ],
+      "answer": 3,
+      "explain": "Each module has its own namespace. A `use` at the top of the file brings names into the file's root module only; the inner `mod` does not inherit them, so `#[pyfunction]` and `PyResult` would be unknown inside it. This is the module rule from lesson 6, and it is the same reason a test module starts with `use super::*;`. It is unlike a nested block in TypeScript, where inner code sees every import of the file."
+    },
+    {
+      "q": "What does `parse_pair(\"x\", \"-1\")` return?\n\n```rust\nuse std::num::ParseIntError;\n\nfn parse_pair(a: &str, b: &str) -> Result<(usize, usize), ParseIntError> {\n    let a = a.parse::<usize>()?;\n    let b = b.parse::<usize>()?;\n    Ok((a, b))\n}\n```",
+      "options": [
+        "The `Err` from parsing `\"x\"`; the second `parse` never runs",
+        "The `Err` from parsing `\"-1\"`, because the last error replaces earlier ones",
+        "`Ok((0, 0))`, because a failed `parse` falls back to the default value",
+        "Nothing: the first `?` panics and stops the program"
+      ],
+      "answer": 0,
+      "explain": "`?` unwraps an `Ok` and, on an `Err`, returns that error from the enclosing function straight away. `\"x\"` is not a number, so the function returns on the first line and never looks at `b`. There is no default and no panic: `?` is an early `return`, not `unwrap`. It works the same way inside a `#[pyfunction]` that returns `PyResult`, where the returned `Err` is what Python sees raised."
+    },
+    {
+      "q": "Inside the `#[pymodule]`, the function is written like this. What does the Python line print?\n\n```rust\n/// Number of characters, the same number Python's len() gives.\n#[pyfunction]\nfn char_count(text: &str) -> usize {\n    text.chars().count()\n}\n```\n\n```python\nprint(rc.char_count.__doc__)\n```",
+      "options": [
+        "`None`, because compiled functions cannot carry documentation",
+        "The Rust signature, `fn char_count(text: &str) -> usize`",
+        "`Number of characters, the same number Python's len() gives.`",
+        "It raises `AttributeError`, because `__doc__` exists only on `.py` functions"
+      ],
+      "answer": 2,
+      "explain": "A `///` doc comment on a `#[pyfunction]` becomes the Python docstring; the lesson prints exactly this line. That is how the lesson checks that a rebuild happened: change the comment, run again, and see the new text. The compiled function is a normal Python object with a `__doc__` attribute, so there is no `AttributeError`, and the docstring is your comment, not the Rust signature."
+    }
+  ]
+}

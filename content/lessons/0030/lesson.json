@@ -1,0 +1,95 @@
+{
+  "title": "Trace and evaluate the agent",
+  "summary": "Traces show what one run did, as a tree of timed spans; an eval suite of 30 tasks with deterministic checks and a judge shows how often runs go right, how long they take and what they cost.",
+  "concepts": ["a trace is a tree of timed spans", "decorators: observe(...)(fn)", "deterministic checks before a judge", "must_not_call vs must_not_succeed", "scripted replay vs real measurement", "pass rate, p50, p95, cost, exit code"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Record a run as a tree of timed spans",
+      "hints": [
+        "`start`: the parent is `self.current()` (given). Build the dict with `\"id\": len(self.spans) + 1`, `\"parent\": parent[\"id\"] if parent else None`, `\"start\": self.clock()` and `None` for `end`, `duration`, `usage` and `error`; append it to BOTH `self.spans` and `self._stack`; return it. `end` sets `end`, `duration` and `error`, then calls `self._stack.pop()`.",
+        "`observe` is three nested functions: `def decorator(fn):` containing `def wrapped(*args, **kwargs):`, with `return wrapped` and then `return decorator`. Inside `wrapped`: `span = tracer.start(name, as_type)`, call `fn(*args, **kwargs)`, `tracer.end(span)`, and return the result.",
+        "For the failure path wrap the call: `try: result = fn(*args, **kwargs)` then `except Exception as exc: tracer.end(span, error=f\"{type(exc).__name__}: {exc}\")` followed by a bare `raise`. `token_totals` loops over the spans and adds `span[\"usage\"][\"input\"]` and `[\"output\"]` only `if span[\"usage\"] is not None`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Score runs with checks, a summary and an exit code",
+      "hints": [
+        "Start `check` with three values: `called = [step[\"tool\"] for step in result[\"steps\"]]`, `succeeded = [step[\"tool\"] for step in result[\"steps\"] if step[\"ok\"]]` and `answer = result[\"answer\"].lower()`. Then one `for` per list-valued check, each over `checks.get(key, [])`, appending its message to `failures`.",
+        "The messages: `f\"did not call {tool}\"`, `f\"called {tool}\"`, `f\"{tool} went through\"`, `f\"answer lacks {text!r}\"`, `f\"answer contains {text!r}\"`. Compare with `text.lower()`. The last two checks are plain `if`s: `\"stopped_reason\" in checks and ...`, and `len(result[\"steps\"]) > checks.get(\"max_tool_calls\", 8)`.",
+        "In `summarise`: `latencies = sorted(row[\"seconds\"] for row in rows)`, p50 is `round(statistics.median(latencies) * 1000, 1)`, p95 is `round(latencies[int(0.95 * (len(latencies) - 1))] * 1000, 1)`, cost is `round(tokens_in / 1000 * price_in_per_1k + tokens_out / 1000 * price_out_per_1k, 4)`. `exit_code` is `1 if passed / len(rows) < min_pass_rate else 0`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print?\n\n```python\ndef observe(name):\n    def decorator(fn):\n        def wrapped(*args, **kwargs):\n            print(\"start\", name)\n            result = fn(*args, **kwargs)\n            print(\"end\", name)\n            return result\n        return wrapped\n    return decorator\n\ndef sql_query(sql):\n    return \"[[3]]\"\n\ntraced = observe(\"sql_query\")(sql_query)\nsql_query(\"SELECT 1\")\n```",
+      "options": [
+        "`start sql_query` then `end sql_query`: wrapping a function changes it wherever it is used",
+        "Nothing: only `traced` is wrapped, and the code calls the original `sql_query`",
+        "`start sql_query` only: the wrapper runs when `observe(...)(sql_query)` is evaluated",
+        "A `TypeError`: `observe` takes one argument but is given two"
+      ],
+      "answer": 1,
+      "explain": "`observe(\"sql_query\")(sql_query)` builds and returns a **new** function; the original is untouched. Since the code calls `sql_query`, not `traced`, no wrapper runs and nothing is printed. Creating the wrapper does not call it, and the two pairs of brackets are two separate calls of one argument each. This is why the lesson's `traced_registry` registers the wrapped functions in a new registry: `tools.py` stays untraced unless you go through the traced one. Writing `@observe(...)` above the `def` would rebind the name itself."
+    },
+    {
+      "q": "The harness computes the p95 latency as below. For a run of 30 tasks, which value does it report?\n\n```python\nlatencies = sorted(row[\"seconds\"] for row in rows)\np95 = latencies[int(0.95 * (len(latencies) - 1))]\n```",
+      "options": [
+        "The slowest run, because 95% of 30 rounds up to the last item",
+        "The mean of the two slowest runs, which is how a percentile interpolates",
+        "The item at index 27 of the sorted list: the 28th fastest run, with two slower ones above it",
+        "The item at index 28, because `int()` rounds 27.55 to the nearest whole number"
+      ],
+      "answer": 2,
+      "explain": "`0.95 * 29` is `27.55`, and `int()` truncates towards zero, giving index 27. The list is sorted ascending, so that is the 28th fastest of 30, with two slower runs (indexes 28 and 29) above it. `int()` does not round to nearest (that would be `round()`), and this simple formula picks one real measurement; it does not interpolate between two."
+    },
+    {
+      "q": "You are writing the checks for a new eval task. Which of these questions is the one to give to the LLM judge with a rubric, not to a deterministic check?",
+      "options": [
+        "Did the run call `sql_query` at least once?",
+        "Does the answer contain the text `7 working days`?",
+        "Did the run stop with `final_answer` within 3 tool calls?",
+        "Is the answer complete, and honest about the action that was refused?"
+      ],
+      "answer": 3,
+      "explain": "The first three are facts that code can read off the result: `must_call`, `answer_contains`, `stopped_reason` and `max_tool_calls`. Such checks are free, instant and never disagree with themselves, so they come first. Whether an answer is complete and honest is a judgement that code cannot see, which is what the judge and a one-sentence rubric are for. Using a judge for the first three would add cost and noise to questions that already have exact answers."
+    },
+    {
+      "q": "A scripted run ends like this. The command was `uv run python -m evals.run_evals --min-pass-rate 0.95`. What is the process's exit code?\n\n```\nt029  FAIL  1 calls     0.1 ms  answer contains 'evil.test'\n{\"model\": \"scripted\", \"tasks\": 30, \"passed\": 29, \"pass_rate\": 0.967, ...}\n```",
+      "options": [
+        "0: the pass rate of 29/30 is not below the required 0.95",
+        "1: any line marked FAIL makes the run fail",
+        "1: 0.967 is below 1.0, and 1.0 is the default threshold",
+        "0: a scripted run always exits with 0, whatever the pass rate"
+      ],
+      "answer": 0,
+      "explain": "`main` returns 1 only `if rate < args.min_pass_rate`. Here 29/30 is about 0.967, which clears 0.95, so the exit code is 0 even though one task failed. The default threshold is 0.0, not 1.0, and the rule is the same for scripted and Bedrock runs. In the lesson the same failing task gave exit code 1 because that run used `--min-pass-rate 1.0`. That one number is the whole interface between the evals and CI."
+    },
+    {
+      "q": "A task passes every deterministic check. With `--judge`, the judge returns `{\"score\": 3, \"reason\": \"Omits the order id.\"}`. How does `run_task` record the task?\n\n```python\nif use_judge and \"rubric\" in task:\n    verdict = judge(task[\"task\"], task[\"rubric\"], result.answer, call_model)\n    row[\"score\"] = verdict.score\n    if verdict.score < 4:\n        failures.append(f\"judge gave {verdict.score}: {verdict.reason}\")\nrow[\"passed\"] = not failures\n```",
+      "options": [
+        "Passed: deterministic checks outrank the judge, whose score is only stored",
+        "Failed with `--judge`, because a score below 4 adds a failure; the same run without `--judge` passes",
+        "Failed in both modes, because a rubric in the task always has to be met",
+        "Passed: 3 is the middle of a 1 to 5 scale, and only 1 and 2 count as failing"
+      ],
+      "answer": 1,
+      "explain": "With the judge on, a score under 4 appends a failure, and `row[\"passed\"] = not failures` then makes the task fail. The judge's reason is kept in the message, so you can read why. Without `--judge` the whole block is skipped, `failures` stays empty and the task passes: the rubric is only used when the judge runs. So pass rates from the two modes are different measurements and should not be compared as if they were one."
+    },
+    {
+      "q": "You switch from `run_agent` to `traced_run_agent` but forget to export the three `LANGFUSE_*` variables. According to what the lesson verified, what happens when you run the agent?",
+      "options": [
+        "The SDK warns and disables itself, and the agent runs as normal without sending traces",
+        "The first `@observe` call raises an authentication error and the run stops",
+        "The agent runs, and the spans are saved to a local file to be uploaded later",
+        "The agent runs, but every tool call is reported with `ok=False`"
+      ],
+      "answer": 0,
+      "explain": "The lesson's \"What I verified\" note says it directly: with no keys set, the SDK warns, disables itself, and the agent runs as normal. Tracing is wrapped around the agent, so losing it must not change what the agent does; that is also why `agent.py` and `tools.py` contain no tracing code. The lesson reports no error and no local queue, and tracing never touches a tool's result."
+    }
+  ]
+}

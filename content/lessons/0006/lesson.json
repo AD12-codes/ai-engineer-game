@@ -1,0 +1,95 @@
+{
+  "title": "Test it and make it generic",
+  "summary": "Give vecsearch tests, modules and a Metric trait, so that cosine and dot product are two answers to one question and the search code is written once.",
+  "concepts": ["#[test] and #[cfg(test)]", "comparing floats with a tolerance", "modules and pub", "traits and impl blocks", "generics with trait bounds", "monomorphisation"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "One search, any metric",
+      "hints": [
+        "`Dot`'s body is one call: `dot(a, b)`. For `Euclidean`, reuse the shape of `dot` with a different closure: `a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()` gives the sum of squared differences. Put it in a `let squares: f32 = ...;` so `sum` knows its type.",
+        "The Euclidean score is `-squares.sqrt()`. For `top_k_by`, copy the body of lesson 5's `top_k` and change one call: `cosine(query, &record.vector)` becomes `metric.score(query, &record.vector)`.",
+        "`top_k` is a single line: `top_k_by(&Cosine, query, records, k)`. `Cosine` has no fields, so its name is also its value, and `&Cosine` borrows it."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Close enough, and one generic function",
+      "hints": [
+        "`close` is one expression: `(a - b).abs() < 1e-6`. Without `.abs()` a negative difference always counts as small.",
+        "`all_close` needs two things joined by `&&`: `a.len() == b.len()`, and `a.iter().zip(b).all(|(x, y)| close(*x, *y))`. `x` and `y` are `&f32`, so `*x` reads the number.",
+        "For `largest`, begin with `let mut best = match items.first() { Some(item) => item, None => return None };`. Then `for item in items { if item > best { best = item; } }` and finish with `Some(best)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "This does not compile. What is missing?\n\n```rust\ntrait Metric {\n    fn score(&self, a: &[f32], b: &[f32]) -> f32;\n}\n\nstruct Manhattan;\n\nimpl Manhattan {\n    fn score(&self, a: &[f32], b: &[f32]) -> f32 {\n        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum()\n    }\n}\n\nfn best<M: Metric>(metric: &M) { /* ... */ }\n\nfn main() {\n    best(&Manhattan);\n}\n```",
+      "options": [
+        "Nothing is missing: `Manhattan` has a `score` method with the right signature, so it is a `Metric`",
+        "`Manhattan` needs at least one field before it can have methods",
+        "`best` must take `metric: M` by value, because a trait cannot be used through a reference",
+        "The block must be `impl Metric for Manhattan`: a matching method does not make a type implement a trait"
+      ],
+      "answer": 3,
+      "explain": "`impl Manhattan { ... }` gives the type a method of its own that happens to be called `score`. The bound `M: Metric` asks a different question: is there an `impl Metric for Manhattan`? There is not, so the call fails with E0277, \"the trait bound `Manhattan: Metric` is not satisfied\". The first option is the TypeScript habit: there, the right shape is enough. A struct with no fields can have methods and implement traits, and `&M` is how the lesson passes its metric."
+    },
+    {
+      "q": "A test contains no `assert!` at all:\n\n```rust\n#[test]\nfn reads_the_fourth_record() {\n    let records = vec![record(0), record(1), record(2)];\n    let fourth = &records[3];\n    println!(\"{}\", fourth.id);\n}\n```\n\nWhat does `cargo test` report for it?",
+      "options": [
+        "It fails: indexing past the end panics, and a test that panics is a failed test",
+        "It passes: a test can only fail through `assert!` or `assert_eq!`",
+        "It is skipped: a test with no assertions is not counted",
+        "It fails to compile: the compiler knows the vector has three items"
+      ],
+      "answer": 0,
+      "explain": "A test is just a function marked `#[test]`, and it fails **if it panics**. `assert!` and `assert_eq!` are only convenient ways to panic when a claim is false. `records[3]` on three items panics at run time, so the test is reported as failed, with the panic message. The length of a `Vec` is not known to the compiler, so this is not a compile error."
+    },
+    {
+      "q": "After splitting the crate into modules, `store.rs` contains this, and `main.rs` fails to compile on `println!(\"{}\", records[0].id)`. Which change fixes it?\n\n```rust\n#[derive(Debug)]\npub struct Record {\n    id: u32,\n    text: String,\n    vector: Vec<f32>,\n}\n```",
+      "options": [
+        "Add `use crate::store::Record::id;` to `main.rs`",
+        "Write `pub id: u32`: a struct's fields are private to its module unless each one is marked `pub`",
+        "Move the `mod store;` line below `fn main` in `main.rs`",
+        "Add `#[derive(Clone)]`, so that `main` reads a copy of the field"
+      ],
+      "answer": 1,
+      "explain": "`pub struct` makes the **type** visible; its fields stay private to the module until each is marked `pub`. Reading `records[0].id` from `main.rs` is therefore refused, and the compiler names the private field. A field is not an item you can `use`, the position of `mod store;` makes no difference, and `Clone` copies values without changing who may see a field. In TypeScript every property of an exported type is reachable, which is why this one surprises."
+    },
+    {
+      "q": "`main` calls `top_k_by(&Cosine, ...)` and `top_k_by(&Dot, ...)`. What does the compiler produce for the generic function `top_k_by<'a, M: Metric>`?",
+      "options": [
+        "One function, which looks up the right `score` in a table on every call",
+        "One function with the type parameter erased, as TypeScript does",
+        "Two functions, one built for `Cosine` and one for `Dot`, each calling its `score` directly",
+        "Nothing until run time, when the metric is first seen"
+      ],
+      "answer": 2,
+      "explain": "Rust generics are compiled, not erased: the compiler builds a separate copy of `top_k_by` for each `M` it is used with. Each copy knows exactly which `score` it calls, so going through the trait costs the same as calling `cosine` directly. The table lookup in the first option describes `dyn`, as in `Box<dyn Error>`, where the concrete type is chosen at run time. TypeScript's generics leave no trace in the JavaScript that runs."
+    },
+    {
+      "q": "The compiler rejects `scores.sort()` for a `Vec<f32>` with this message. What is it telling you?\n\n```\nerror[E0277]: the trait bound `f32: Ord` is not satisfied\n```",
+      "options": [
+        "You must write `impl Ord for f32` in your crate before floats can be sorted",
+        "`sort` only works on integers and strings, never on user data",
+        "The vector must be declared `mut` before it can be sorted",
+        "`sort` is generic with the bound `T: Ord`, and there is no `impl Ord for f32`, because `NaN` has no place in a total order"
+      ],
+      "answer": 3,
+      "explain": "A trait bound is a requirement on a type parameter, and E0277 is what you see when a type does not meet it. `sort` requires `T: Ord`, a total order, and `f32` implements only `PartialOrd`, because `NaN` is not less than, greater than or equal to anything. The fix is not to implement `Ord` yourself but to say which order you mean: `sort_by(|a, b| b.total_cmp(a))`. A missing `mut` would be a different error, about borrowing as mutable."
+    },
+    {
+      "q": "`math.rs` ends with the test module below, and `norm` is **not** marked `pub`. Does the test compile?\n\n```rust\nfn norm(a: &[f32]) -> f32 {\n    dot(a, a).sqrt()\n}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn norm_of_3_4_is_5() {\n        assert_eq!(norm(&[3.0, 4.0]), 5.0);\n    }\n}\n```",
+      "options": [
+        "Yes: `tests` is a child module of `math`, and `use super::*;` brings in the parent's items, private ones included",
+        "No: private functions cannot be tested, so `norm` must become `pub`",
+        "No: tests must live in a separate `tests/` folder to see the crate",
+        "Yes, but only because `#[cfg(test)]` switches privacy off for the whole crate"
+      ],
+      "answer": 0,
+      "explain": "Privacy in Rust is per module, and a child module may use everything its ancestors can see. `mod tests` sits inside `math`, so `use super::*;` gives it `norm`, private or not. That is why unit tests live at the bottom of the file they test. `#[cfg(test)]` does something else: it compiles the module only for `cargo test`. It changes no privacy rule; `main.rs` still could not call a private `norm`."
+    }
+  ]
+}

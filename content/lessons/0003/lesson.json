@@ -1,0 +1,84 @@
+{
+  "title": "Borrow, don't take",
+  "summary": "Ownership, moves, references and slices, used to write dot, norm and cosine for vecsearch.",
+  "concepts": ["ownership and moves", "shared references (&)", "slices (&[f32])", "&mut", "cosine similarity"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Vector maths over borrowed slices",
+      "hints": [
+        "`dot` walks both slices by index: `for i in 0..a.len() { sum += a[i] * b[i]; }`. Start with `let mut sum = 0.0;` and end the function with `sum` (no semicolon).",
+        "`norm` needs no loop of its own. A vector's dot product with itself is the sum of its squares, so take the square root of that: `dot(a, a).sqrt()`.",
+        "`cosine` is `dot(a, b) / (norm(a) * norm(b))`. `a` and `b` are already references, so pass them on as they are; do not write `&a`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Change it in place with &mut",
+      "hints": [
+        "`v.iter_mut()` hands you a `&mut f32` for each element, one at a time.",
+        "A `&mut f32` is a reference, not a number. To change the number behind it, dereference with `*`: `*x *= by;`.",
+        "`normalize` is `scale` with the right factor: work out `1.0 / norm(v)` first and store it in a `let`, then call `scale(v, factor)`. Return early if the norm is `0.0`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "This does not compile. Which line does the compiler point at as the error, and why?\n\n```rust\nlet a = vec![1.0, 2.0];   // line 1\nlet b = a;                // line 2\nprintln!(\"{:?}\", a);      // line 3\n```",
+      "options": [
+        "Line 2: a `Vec` cannot be assigned to a second name",
+        "Line 3: `a` was moved into `b` on line 2, so it can no longer be used",
+        "Line 1: `a` must be declared `mut` before it can be assigned",
+        "Line 3: `println!` takes ownership of `a`, and `b` still needs it"
+      ],
+      "answer": 1,
+      "explain": "Assignment **moves** a `Vec`: after line 2, `b` is the only owner and `a` is a dead name. Line 2 is legal on its own; the error (E0382, \"borrow of moved value\") lands on the later *use* of `a`. `println!` only borrows its arguments, so it never takes ownership, and `mut` is about changing a value, not about moving it."
+    },
+    {
+      "q": "You are writing `fn largest(xs: ???) -> f32`, which only reads a list of scores. Callers hold a `Vec<f32>`, a fixed array `[f32; 4]`, and sometimes want to pass just the first ten items. Which parameter type serves all three without copying?",
+      "options": [
+        "`xs: Vec<f32>`",
+        "`xs: &Vec<f32>`",
+        "`xs: &mut [f32]`",
+        "`xs: &[f32]`"
+      ],
+      "answer": 3,
+      "explain": "A shared slice `&[f32]` is a pointer plus a length onto floats that live anywhere: `&vec`, `&array` and `&vec[0..10]` all become one. `Vec<f32>` would take ownership (the caller loses the list). `&Vec<f32>` borrows, but turns away arrays and sub-ranges for no benefit. `&mut [f32]` asks for write access the function does not need, and forces callers to give up all their other borrows while it runs."
+    },
+    {
+      "q": "Why does Rust reject this, when the same idea is everyday code in TypeScript?\n\n```rust\nlet mut v = vec![1, 2, 3];\nlet first = &v[0];\nv.push(4);\nprintln!(\"{}\", first);\n```",
+      "options": [
+        "`push` may move the vector's elements to a bigger block of memory, which would leave `first` pointing at freed memory",
+        "`first` took ownership of element 0, so the vector is now incomplete",
+        "A `Vec` cannot grow after a reference to it has ever been created",
+        "`v` was declared `mut`, and `mut` values cannot be borrowed with `&`"
+      ],
+      "answer": 0,
+      "explain": "`push` needs `&mut v` (a writer) while `first` is still a live reader: error E0502. The rule \"many readers **or** one writer\" exists for exactly this case: a `Vec` that runs out of room reallocates, and `first` would dangle. A reference never takes ownership, so option 2 is wrong. The ban is not permanent either: the loan ends at the reference's **last use**, so moving the `println!` above the `push` compiles."
+    },
+    {
+      "q": "`let x: f32 = 2.5; let y = x; println!(\"{} {}\", x, y);` compiles and prints both. Why is `x` still usable, when the same lines with a `Vec` fail?",
+      "options": [
+        "The compiler inserts a hidden `.clone()` for every number",
+        "Numbers live on the heap, where sharing is allowed",
+        "`f32` implements `Copy`: assignment duplicates the bits and both names stay valid",
+        "`y` is a reference to `x`, not a second value"
+      ],
+      "answer": 2,
+      "explain": "Small fixed-size types (`f32`, `u32`, `bool`, `char`, and shared references themselves) are `Copy`. Assigning one copies its bits on the stack; nothing is moved, and nothing needs freeing, so two independent values are safe. A `Vec` owns heap memory, so two owners would free it twice: it moves instead. This is also why `a[i]` can read a float out of a slice without moving anything."
+    },
+    {
+      "q": "`cosine(&a, &b)` returns `0.99999994` for two vectors that point in exactly the same direction. What is the right conclusion?",
+      "options": [
+        "`dot` has a bug: the true answer is 1, so one term is being skipped",
+        "The vectors are not really parallel",
+        "Cosine similarity can never reach 1 by definition",
+        "`f32` arithmetic rounds, so tests should compare floats within a small tolerance instead of with `==`"
+      ],
+      "answer": 3,
+      "explain": "An `f32` holds about seven significant decimal digits, and every multiply, add and square root rounds. The true value is 1; the result is off by one unit in the last place. The code is correct. The practical consequence (lesson 6) is to assert `(got - want).abs() < 1e-6` rather than `got == want`."
+    }
+  ]
+}

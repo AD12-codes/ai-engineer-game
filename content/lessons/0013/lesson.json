@@ -1,0 +1,95 @@
+{
+  "title": "A golden set, recall and MRR",
+  "summary": "A fixed set of questions with evidence quotes, and the two numbers (recall@5 and MRR) that turn every later change to the retriever into a measurement.",
+  "concepts": ["golden set", "relevance by evidence quote", "first relevant rank", "recall@k", "mean reciprocal rank", "generator expressions"],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Find the first relevant rank",
+      "hints": [
+        "`text.split()` with no argument splits on any run of whitespace and drops the empty ends. Join the parts back with a single space.",
+        "`is_relevant` is one boolean expression: the two `doc_id`s are equal `and` the normalised evidence is `in` the normalised chunk text. Normalise both sides.",
+        "For the rank, loop with `for rank, chunk in enumerate(results, start=1):` and `return rank` at the first relevant chunk. After the loop, `return None`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Score a golden set with recall@k and MRR",
+      "hints": [
+        "Both metrics divide by `len(ranks)`, the number of questions, never by the number of hits. Test `rank is not None` before you compare or divide.",
+        "`recall_at_k` is `sum(1 for rank in ranks if rank is not None and rank <= k) / len(ranks)`. `mrr` has the same shape with `1 / rank` in place of `1` and no `<= k`.",
+        "In `evaluate`, build `answerable = [item for item in items if item.answerable]`, then `ranks = [first_relevant_rank(search(item.question), item) for item in answerable]`. For the misses, `zip(answerable, ranks)` and keep `item.id` when `rank is None or rank > k`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "Your chunker uses `max_chars=2000, overlap=200`. One golden item has an evidence quote of 260 characters. Recall for that question is 0 in every mode, although the document is clearly retrieved. What is the most likely cause?",
+      "options": [
+        "Quotes over 150 characters are cut off when the golden file is loaded",
+        "`normalise` removes the spaces from long quotes, so they stop matching",
+        "The quote is longer than the overlap, so it can straddle a chunk boundary and be whole in no chunk",
+        "Long quotes get a low cosine score, so the chunk falls out of the top 5"
+      ],
+      "answer": 2,
+      "explain": "A chunk is relevant only if the **whole** quote is inside its text. Overlap repeats the last 200 characters of one chunk at the start of the next, so any quote shorter than that is intact in at least one of the two. A 260-character quote can be split so that neither chunk holds all of it, and the item becomes a miss that no retriever can fix. Nothing truncates the quote on loading, `normalise` only collapses whitespace, and the evidence is never embedded: it is only used for the substring check."
+    },
+    {
+      "q": "Five questions give these ranks. What are recall@3 and MRR?\n\n```python\nranks = [2, None, 1, 4, None]\n```",
+      "options": [
+        "recall@3 = 0.4, MRR = 0.35",
+        "recall@3 = 0.6, MRR = 0.35",
+        "recall@3 = 0.4, MRR = 0.583",
+        "recall@3 = 0.67, MRR = 0.583"
+      ],
+      "answer": 0,
+      "explain": "Two ranks (2 and 1) are 3 or better, out of five questions: 0.4. Rank 4 was found but is outside the top 3, so it is not a hit for recall@3. MRR is `(1/2 + 0 + 1 + 1/4 + 0) / 5 = 1.75 / 5 = 0.35`. The 0.583 options divide by the three hits instead of the five questions, and 0.6 counts rank 4 as a hit."
+    },
+    {
+      "q": "A colleague's eval reports MRR 0.91 on a retriever that finds the evidence for only 12 of 50 questions. This is their function. What is wrong with it?\n\n```python\ndef mrr(ranks):\n    found = [r for r in ranks if r is not None]\n    return sum(1 / r for r in found) / len(found)\n```",
+      "options": [
+        "`1 / r` is integer division in Python, so most terms round to 0 or 1",
+        "It should use `r <= 5` in the filter, as MRR only counts the top 5",
+        "`is not None` also drops rank 0, the top hit, from the list",
+        "It divides by the number of hits, so the 38 misses do not lower the score"
+      ],
+      "answer": 3,
+      "explain": "A miss must contribute 0 **and** stay in the denominator: the right last line divides by `len(ranks)`. Dividing by `len(found)` averages over the 12 successes only, so a retriever is rewarded for failing quietly. In Python 3 `/` is always true division (`1 / 3` is `0.333...`); `//` is the integer one. MRR has no cutoff, which is why a rank-8 hit still adds 0.125. Ranks are 1-based, so there is no rank 0 to lose."
+    },
+    {
+      "q": "Retrievers A and B have the same recall@5 on the same golden set, but A's MRR is 0.80 and B's is 0.45. What does that tell you?",
+      "options": [
+        "B finds the evidence for fewer questions than A does",
+        "Both get the evidence into the top 5 equally often, but A puts it nearer rank 1",
+        "One of the two runs must have used a different value of k",
+        "B returns longer chunks, which lowers every reciprocal rank"
+      ],
+      "answer": 1,
+      "explain": "recall@5 only asks whether the first relevant chunk is somewhere in the top 5. MRR weighs **where**: rank 1 is worth 1, rank 5 only 0.2. Equal recall with a higher MRR means the same questions are answered, with the evidence higher up. If B found fewer, its recall@5 would be lower too. MRR does not depend on k at all, and chunk length does not enter either formula."
+    },
+    {
+      "q": "With a 50-question golden set, adding BM25 moves recall@5 from 0.62 to 0.64. What is the honest conclusion?",
+      "options": [
+        "Hybrid search is 2 percent better, so it should become the default mode",
+        "The gain is real because the same golden set was used for both runs",
+        "One more question was answered; a change that small is noise at this set size",
+        "The run is invalid, because recall can only change in steps of 0.05"
+      ],
+      "answer": 2,
+      "explain": "With 50 questions each one is worth two percentage points, so 0.62 to 0.64 is exactly one question moving from miss to hit. The lesson's rule of thumb: differences of ten points are visible, differences of two are noise. Using the same golden set is necessary for a fair comparison but does not make a one-question change meaningful. The useful next step is to read the `misses` lists and see which question changed and why."
+    },
+    {
+      "q": "What do these two lines print?\n\n```python\ntext = \"every  two\\nyears\"\nprint(\"every two years\" in text)\nprint(\"every two years\" in \" \".join(text.split()))\n```",
+      "options": [
+        "`True` then `True`",
+        "`False` then `True`",
+        "`False` then `False`",
+        "`True` then `False`"
+      ],
+      "answer": 1,
+      "explain": "`in` on strings is an exact substring test. The raw text has two spaces and a newline where the quote has single spaces, so the first test is `False`. `text.split()` with no argument splits on any run of whitespace, giving `['every', 'two', 'years']`, and joining with one space gives `'every two years'`, so the second is `True`. This is why `is_relevant` normalises both sides: without it, a line break in a PDF turns a correct retrieval into a miss."
+    }
+  ]
+}

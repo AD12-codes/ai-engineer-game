@@ -1,0 +1,102 @@
+{
+  "title": "Search docs over MCP",
+  "summary": "The hello server gets real tools: search_docs calls ragdocs over HTTP, find_files walks a folder, and every failure is a named variant of one error enum that becomes readable text at the tool boundary.",
+  "concepts": [
+    "state in the server struct",
+    "one error enum per module",
+    "Display and From (what thiserror derives)",
+    "? converts errors with From",
+    "typed errors inside, text at the tool boundary",
+    "isError results keep the server alive"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Write the error enum's Display and From by hand",
+      "hints": [
+        "`Display::fmt` is a `match self` with one `write!` per variant, for example `ToolError::BadK(k) => write!(f, \"k must be between 1 and 20, got {k}\")`. The `From` impl is a single expression: `ToolError::Http(error)`.",
+        "In `search`, check the range first: `if !(1..=20).contains(&k) { return Err(ToolError::BadK(k)); }`. Then `let response = backend.post_search(query, k)?;`. The `?` uses your `From` impl to turn the `TransportError` into `ToolError::Http`, so you never write that variant's name here.",
+        "After the call: `if !(200..=299).contains(&response.status) { return Err(ToolError::Status(response.status)); }` and then `Ok(response.hits)`. `search_docs` is two lines: `let hits = search(backend, query, k).map_err(|e| e.to_string())?;` and `Ok(render(&hits))`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Dispatch JSON-RPC: initialize, tools/list, tools/call",
+      "hints": [
+        "Start with `if \"id\" not in message: return None`. Then read `request_id = message[\"id\"]`, `method = message.get(\"method\")` and `params = message.get(\"params\", {})`, and write one `if method == ...:` per method, ending with `return error(request_id, -32601, \"Method not found\")`.",
+        "For `tools/call`, look the function up with `FUNCTIONS.get(params.get(\"name\"))`. `None` means `return error(request_id, -32602, \"tool not found\")`. That is the only failure of a call that uses `error(...)`.",
+        "Run the tool inside `try`: `text, is_error = fn(**params.get(\"arguments\", {})), False` and `except Exception as exc: text, is_error = str(exc), True`. Both paths end in the same `return result(request_id, {\"content\": [{\"type\": \"text\", \"text\": text}], \"isError\": is_error})`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "Someone removes `#[from]` from the enum, leaving `Http(reqwest::Error)`, and changes nothing else. What happens to this line in `search`, which returns `Result<Vec<Hit>, ToolError>`?\n\n```rust\nlet response = http.post(url).json(&body).send().await?;\n```",
+      "options": [
+        "It still compiles: `?` wraps any error in the first variant whose field has a matching type",
+        "It compiles, but a failed request now panics at run time, because nothing converts the error",
+        "It no longer compiles: `?` needs `From<reqwest::Error> for ToolError`, and that impl was what `#[from]` generated",
+        "It compiles, and the error is returned unchanged as a `reqwest::Error`"
+      ],
+      "answer": 2,
+      "explain": "On `Err`, `?` calls `From::from` to turn the error into the function's error type before returning it. `#[from]` is what wrote `impl From<reqwest::Error> for ToolError`; without it the compiler reports that `?` could not convert the error. Rust never guesses a variant from field types, and a function declared to return `ToolError` cannot return a different error type unchanged. This is a compile-time failure, so nothing is left to panic at run time."
+    },
+    {
+      "q": "`ragdocs::search` returns `Result<Vec<Hit>, ToolError>`, but the tool method `search_docs` returns `Result<String, String>` and converts with `.map_err(|e| e.to_string())`. Why two different error types?",
+      "options": [
+        "Typed variants let tests and callers match on the exact failure; the model at the boundary needs text",
+        "A `String` error is faster to create than an enum variant, so the hot path of the server uses it",
+        "Async functions cannot return an enum as their error type, so it has to be flattened first",
+        "MCP forbids custom error types, so every function in a server must return `String` errors"
+      ],
+      "answer": 0,
+      "explain": "The enum is for code: a test can assert `matches!(got, Err(ToolError::BadK(_)))`, and `?` can convert into it. The string is for the model: in rmcp 3.12 a tool method's `Err(String)` becomes content with `isError: true`. Async functions return enums in `Result` without trouble (`search` itself is async), and the protocol says nothing about the Rust types inside your server."
+    },
+    {
+      "q": "The server is started with `RAGDOCS_URL` pointing at a port where nothing listens. A client calls `search_docs` and reads:\n\n```\n{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"could not reach ragdocs: error sending request for url (http://127.0.0.1:9/search)\"}],\"isError\":true}}\n```\n\nThe client then sends a `find_files` call with id 4. What happens?",
+      "options": [
+        "Nothing: the server exited after reporting the failure, so the pipe is closed",
+        "It gets a JSON-RPC error, because a server that has reported `isError` is in a failed state",
+        "It gets the same `could not reach ragdocs` text, since the error is stored on the server struct",
+        "It is answered normally: the failure was an ordinary result, and the server kept running"
+      ],
+      "answer": 3,
+      "explain": "A tool execution error is a normal response that happens to carry `isError: true`. The `Http` variant was created by `?`, turned into text by `to_string()`, and returned; nothing panicked and no state changed. `find_files` does not touch ragdocs at all, so it works. The lesson's own \"done when\" says it: stopping ragdocs produces an `isError` result, not a crash."
+    },
+    {
+      "q": "ragdocs is **down**, and the model calls `search_docs` with `k = 0`. Given the body of `search` below, which text does the model receive?\n\n```rust\nif !(1..=20).contains(&k) {\n    return Err(ToolError::BadK(k));\n}\nlet response = http.post(format!(\"{base_url}/search\")).json(&body).send().await?;\nif !response.status().is_success() {\n    return Err(ToolError::Status(response.status().as_u16()));\n}\n```",
+      "options": [
+        "`could not reach ragdocs: ...`, because the network failure is the more serious error",
+        "`k must be between 1 and 20, got 0`, because validation returns before any request is sent",
+        "`ragdocs answered with HTTP 0`, because a server that is down has status 0",
+        "Both messages joined together, because every failing check adds to the error"
+      ],
+      "answer": 1,
+      "explain": "The function returns at the first `Err`. The range check is the first statement, so `BadK(0)` leaves before `.send()` is ever reached; the lesson's test shows `k = 0` failing \"before any network call\". Rust has no notion of a more serious error winning, and a `Result` carries one error, not a list. A server that is down gives no HTTP status at all: that case is the `Http` variant."
+    },
+    {
+      "q": "What does this print?\n\n```rust\nuse std::fmt;\n\n#[derive(Debug)]\nenum ToolError { BadK(u32), Status(u16) }\n\nimpl fmt::Display for ToolError {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        match self {\n            ToolError::BadK(k) => write!(f, \"k must be between 1 and 20, got {k}\"),\n            ToolError::Status(s) => write!(f, \"ragdocs answered with HTTP {s}\"),\n        }\n    }\n}\n\nfn main() {\n    let inner: Result<String, ToolError> = Err(ToolError::Status(503));\n    let outer: Result<String, String> = inner.map_err(|e| e.to_string());\n    println!(\"{:?}\", outer);\n}\n```",
+      "options": [
+        "`Err(Status(503))`",
+        "`Ok(\"ragdocs answered with HTTP 503\")`",
+        "`Err(\"ragdocs answered with HTTP 503\")`",
+        "It does not compile: `to_string` needs `#[derive(ToString)]`"
+      ],
+      "answer": 2,
+      "explain": "`map_err` changes only the error side, so an `Err` stays an `Err`. Any type that implements `Display` gets `to_string()` automatically, and it uses the `Display` message, not the `Debug` form `Status(503)`. The outer `{:?}` then prints the `Result` with its `String` in quotes. This one line is the whole tool boundary: a typed error in, a sentence for the model out."
+    },
+    {
+      "q": "`DocsServer` derives `Clone` and holds a `reqwest::Client`. A reviewer worries that cloning the server for each request is wasteful. What is the accurate answer?",
+      "options": [
+        "Cloning is cheap: the client keeps its connection pool behind a shared pointer, so clones reuse the same pool",
+        "The reviewer is right: each clone opens a new connection pool, so the struct should not derive `Clone`",
+        "Cloning copies the whole pool, which is why the timeout is set to 10 seconds",
+        "`Clone` on a struct is free in Rust, whatever its fields are"
+      ],
+      "answer": 0,
+      "explain": "The lesson calls this \"the `Arc` idea from lesson 19, already done for you\": a `reqwest::Client` is a handle onto shared state, and its documentation recommends creating one client and reusing it. Cloning it copies the handle, not the connections. `Clone` is not free in general (cloning a `String` or a `Vec` copies its heap data), which is why it is worth knowing what each field does."
+    }
+  ]
+}

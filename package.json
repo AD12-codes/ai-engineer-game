@@ -1,0 +1,11 @@
+{
+  "name": "ai-engineer-game",
+  "private": true,
+  "type": "module",
+  "description": "A local game over the ai-engineer course: missions, code challenges, exams, points and badges.",
+  "scripts": {
+    "start": "node server/server.mjs",
+    "verify": "node tools/verify-content.mjs"
+  },
+  "engines": { "node": ">=20" }
+}

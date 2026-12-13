@@ -1,0 +1,102 @@
+{
+  "title": "Chunk with overlap",
+  "summary": "chunk_text cuts a document into pieces small enough to embed, splitting at the most meaningful separator and repeating a short tail so that a rule sitting across a cut stays whole in one chunk.",
+  "concepts": [
+    "chunk size in characters",
+    "overlap",
+    "recursive splitting by separator",
+    "greedy merge",
+    "len counts code points",
+    "slices"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Split into pieces, recursively",
+      "hints": [
+        "Write the two base cases first: `if len(text) <= max_chars: return [text]`, and `if not separators:` return the fixed slices `[text[i : i + max_chars] for i in range(0, len(text), max_chars)]`.",
+        "Take the first separator and keep the others: `sep, rest = separators[0], separators[1:]`. After `parts = text.split(sep)`, put the separator back on all but the last part: `parts = [p + sep for p in parts[:-1]] + [parts[-1]]`.",
+        "Loop over the parts: `continue` on an empty one, `pieces.append(part)` if it fits, otherwise `pieces.extend(split_recursive(part, max_chars, rest))`. It is `extend`, not `append`, and `rest`, not `separators`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "python",
+      "title": "Merge pieces into overlapping chunks",
+      "hints": [
+        "Start with the guard (`raise ValueError(...)` when `overlap >= max_chars`), then `pieces = split_recursive(text, max_chars - overlap, SEPARATORS)`, an empty list `chunks` and an empty string `current`.",
+        "Inside the loop: `if current and len(current) + len(piece) > max_chars:` append `current` to `chunks` and replace it with its own tail. Then always do `current += piece`. After the loop, append `current` if `current.strip()` is not empty.",
+        "The tail is `current[len(current) - overlap :] if overlap else \"\"`. Do not write `current[-overlap:]` alone: with `overlap=0` that is the whole string. For `chunk_document`, loop with `for n, text in enumerate(chunk_text(doc.text, max_chars, overlap))` and build `Chunk(chunk_id=f\"{doc.doc_id}#{n}\", ...)`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this print? The text has no separators in it.\n\n```python\nchunks = chunk_text(\"x\" * 1000, max_chars=500, overlap=100)\nprint([len(c) for c in chunks])\n```",
+      "options": [
+        "`[500, 500]`",
+        "`[400, 500, 300]`",
+        "`[500, 500, 200]`",
+        "`[400, 400, 200]`"
+      ],
+      "answer": 1,
+      "explain": "Pieces are cut to `max_chars - overlap = 400`, so pass one gives 400, 400 and 200. The first chunk is the first piece alone. Each later chunk is a 100-character tail plus its piece: 100 + 400 = 500 and 100 + 200 = 300. `[400, 400, 200]` is the list of pieces, before the tails are added. `[500, 500]` forgets both the overlap and the reason pieces are cut short. The total is 1200 characters stored for 1000 of text."
+    },
+    {
+      "q": "With this line deleted from `split_recursive`, what does `split_recursive(\"One. Two. Three\", 6, [\". \", \" \"])` return?\n\n```python\nparts = [p + sep for p in parts[:-1]] + [parts[-1]]\n```",
+      "options": [
+        "`[\"One. \", \"Two. \", \"Three\"]`, as before: `split` keeps the separators",
+        "`[\"One.\", \"Two.\", \"Three\"]`: only the space is dropped",
+        "`[\"One\", \"Two\", \"Three\"]`: the separators are gone, so joining the pieces no longer gives the text",
+        "It raises `IndexError`, because `parts[-1]` is never read"
+      ],
+      "answer": 2,
+      "explain": "`str.split` removes the separator, as in JavaScript. Without the put-back line the pieces are `One`, `Two`, `Three`, and when pass two concatenates them the chunk reads `OneTwoThree`. The line exists so that `\"\".join(pieces) == text` always holds. The whole two-character separator `\". \"` is removed, not just the space."
+    },
+    {
+      "q": "A chunk in your index begins with `hed every two years for high risk customers.` Why does it start in the middle of a word?",
+      "options": [
+        "The overlap is the last N **characters** of the previous chunk, wherever that count happens to land",
+        "`split_recursive` ran out of separators and cut the word `refreshed` in half",
+        "The embedding model truncated the start of the chunk at 512 tokens",
+        "`clean_text` removed the first half of the word as noise"
+      ],
+      "answer": 0,
+      "explain": "A new chunk is seeded with `current[len(current) - overlap :]`, a plain character slice of the chunk before it. It does not look for a word or sentence boundary, so it can land anywhere. The pieces themselves were cut at separators, which is why the chunk still **ends** cleanly. The lesson calls this a known cost of the simple version."
+    },
+    {
+      "q": "One paragraph of your corpus is 2,300 characters long, with no line breaks inside it but many sentences. With the defaults (`max_chars=2000`, `overlap=200`), what does the chunker do with it?",
+      "options": [
+        "Keeps it whole, because a paragraph is never split",
+        "Cuts it at exactly character 1800, wherever that falls",
+        "Splits it into single words, the smallest unit available",
+        "Splits it at sentence ends, then merges the sentences back into chunks of up to 2000 characters"
+      ],
+      "answer": 3,
+      "explain": "The piece limit is 1800, and the paragraph is longer, so it is passed down the separator list. `\"\\n\"` finds nothing to cut, so the next separator, `\". \"`, splits it into sentences. Each sentence fits, so the recursion stops there; it only falls to words for a sentence that is itself too long. Pass two then glues sentences together greedily. Fixed cuts happen only when no separator at all is left."
+    },
+    {
+      "q": "A Rust port of the chunker measures length with `.len()`, which counts UTF-8 bytes, and cuts on character boundaries. The rupee sign `₹` is 3 bytes. For a text of 30 rupee signs with `max_chars=10, overlap=0`, the Python version returns 3 chunks of 10 characters. What does this port return?",
+      "options": [
+        "The same 3 chunks: a length is a length in every language",
+        "10 chunks of 3 characters, because only 3 signs (9 bytes) fit under a limit of 10",
+        "1 chunk of 30 characters, because 30 is not more than 90",
+        "9 chunks of 10 bytes, with some signs cut in half"
+      ],
+      "answer": 1,
+      "explain": "Thirty signs are 30 characters to Python's `len` but 90 bytes to Rust's `.len()`. If the limit of 10 is applied to bytes, a piece can hold at most three whole signs, so the port produces ten small chunks where Python produces three. That is why the project fixes the rule now: lengths are characters, and the Rust version has to count them with `.chars().count()`."
+    },
+    {
+      "q": "You raise the overlap from 200 to 500 and keep `max_chars=2000`. For a long document, roughly how much more text do you now embed and store than the document contains?",
+      "options": [
+        "About 25 percent: 500 out of every 2000 characters",
+        "About 5 percent: the overlap only applies at paragraph breaks",
+        "About 33 percent: each full chunk repeats 500 characters to add 1500 new ones",
+        "Nothing extra: the overlap is removed again before a chunk is stored"
+      ],
+      "answer": 2,
+      "explain": "Pieces are cut to `max_chars - overlap = 1500`. Every chunk after the first carries a 500-character tail plus up to 1500 new characters, so 500 are duplicated for each 1500 of real text: about a third extra. At the default settings it is 200 per 1800, about 11 percent. Dividing by 2000 measures the share of a chunk that is repeated, not the growth of the corpus. The overlap is stored and embedded; that is the price of it."
+    }
+  ]
+}

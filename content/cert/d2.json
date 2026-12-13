@@ -1,0 +1,391 @@
+{
+  "domain": 2,
+  "name": "Fundamentals of Generative AI",
+  "weight": 24,
+  "questions": [
+    {
+      "id": "d2-001",
+      "q": "A developer notices that usage of a text model on Amazon Bedrock is measured in **tokens** and not in words or characters. What is a token in this context?",
+      "options": [
+        "A security credential that authorises each request to the model",
+        "A numeric vector that represents the meaning of a whole sentence",
+        "A unit of text, such as a word or part of a word, that the model processes",
+        "A prompt and its response, counted together as one billing unit"
+      ],
+      "answer": 2,
+      "explain": "Language models break text into tokens, which are small units such as whole words, word fragments or punctuation, and they read and generate text one token at a time. Limits and prices are therefore expressed in tokens. The word 'token' also means a credential in security, but that is unrelated here, and a vector that captures meaning is an embedding, not a token."
+    },
+    {
+      "id": "d2-002",
+      "q": "A publisher wants a search feature that finds articles with a similar meaning to the user's query, even when they share no keywords. What should it generate for each article?",
+      "options": [
+        "Embeddings, numeric vectors that place similar meanings close together",
+        "Stop sequences, strings that tell a model where an article should end",
+        "Token counts, totals that show how long each article is for the model",
+        "Inference parameters, settings that control how random the output is"
+      ],
+      "answer": 0,
+      "explain": "An embedding model turns text (or images) into a vector of numbers, and items with similar meaning end up near each other in that vector space. Comparing the query's embedding with the article embeddings gives semantic search that does not depend on matching words. Token counts only measure length, and stop sequences and inference parameters shape generated output; none of them capture meaning."
+    },
+    {
+      "id": "d2-003",
+      "q": "A company is preparing 500-page equipment manuals for a retrieval-based assistant. Why are the manuals split into smaller passages (chunked) before they are embedded?",
+      "options": [
+        "Because foundation models are unable to read text that came from PDF files",
+        "Because smaller passages make every answer from the model deterministic",
+        "Because chunking removes the need to store any embeddings for the manuals",
+        "Because retrieval can then return only the relevant passages to the model"
+      ],
+      "answer": 3,
+      "explain": "Chunking splits long documents into passages so that each one can be embedded and retrieved separately. At question time only the few most relevant chunks are placed in the prompt, which keeps the prompt within the context window, lowers token cost and gives the model focused material. Chunking does not affect randomness, and each chunk still needs its own embedding."
+    },
+    {
+      "id": "d2-004",
+      "q": "An application has created embeddings for one million support articles. At query time it must quickly find the articles whose embeddings are closest to the embedding of the user's question. Where should the embeddings be kept?",
+      "options": [
+        "In a relational table that is queried by exact keyword matches",
+        "In a vector database that supports similarity search",
+        "In a message queue that delivers each article to the model in turn",
+        "In the prompt itself, with all one million vectors sent every time"
+      ],
+      "answer": 1,
+      "explain": "A vector database (vector store) indexes embeddings so that the nearest vectors to a query can be found quickly; Amazon OpenSearch Service is one AWS option with this ability. Exact keyword matching throws away the whole point of embeddings, which is closeness in meaning. A queue has no search ability, and sending every vector in the prompt would overflow the context window and is not how models use embeddings."
+    },
+    {
+      "id": "d2-005",
+      "q": "A user pastes a very long contract plus a question into a chat application, and the model rejects the request because the input is too large. Which model property has been exceeded?",
+      "options": [
+        "The temperature, which caps how much text the model can read",
+        "The context window, the total tokens the model can handle at once",
+        "The top-k value, which caps how many words a prompt can contain",
+        "The stop sequence, which ends the input when it becomes too long"
+      ],
+      "answer": 1,
+      "explain": "The context window is the maximum number of tokens a model can take into account in one request, covering the prompt and the generated response together. Text beyond it cannot be processed, so the fix is a model with a larger window, or summarising or chunking the document. Temperature and top-k only affect how the next token is chosen, and a stop sequence ends the output, not the input."
+    },
+    {
+      "id": "d2-006",
+      "q": "A manager asks what makes a model a **foundation model**. Which description is correct?",
+      "options": [
+        "A small model trained from scratch on one company's labelled data for a single task",
+        "A set of fixed business rules that an expert has written for one industry",
+        "A database of stored embeddings that an application searches at query time",
+        "A large model pre-trained on broad data that can be adapted to many tasks"
+      ],
+      "answer": 3,
+      "explain": "A foundation model is trained once on a very large and varied dataset and can then be used for many different tasks, through prompting alone or with further customisation such as fine-tuning. This general-purpose nature is what separates it from a traditional ML model, which is trained on labelled data for one narrow job. Rules engines and vector databases are not models at all."
+    },
+    {
+      "id": "d2-007",
+      "q": "Which neural network architecture underlies most large language models and uses a mechanism called **self-attention** to weigh how every token in a sequence relates to the others?",
+      "options": [
+        "Transformer",
+        "Convolutional neural network",
+        "Recurrent neural network",
+        "Random forest"
+      ],
+      "answer": 0,
+      "explain": "The transformer architecture uses self-attention to look at all tokens in the input at once and work out which ones matter to each other, which lets it capture long-range context and train efficiently in parallel. Recurrent neural networks process tokens one after another and struggle with long sequences, which is why transformers replaced them for language. Convolutional networks are mainly used for images, and a random forest is a classic tree-based model for tabular data."
+    },
+    {
+      "id": "d2-008",
+      "q": "An insurer wants a single model that accepts a photo of vehicle damage together with the customer's written description and produces a text damage report. Which kind of model does it need?",
+      "options": [
+        "A text embedding model that converts descriptions into vectors",
+        "A text-only language model with a very large context window",
+        "A multimodal foundation model that accepts both image and text",
+        "A diffusion model that generates new images from text prompts"
+      ],
+      "answer": 2,
+      "explain": "Multimodal models work with more than one type of data, such as text and images, in the same request. A text-only model cannot look at the photo however large its context window is. An embedding model outputs vectors, not a written report, and a diffusion model goes in the wrong direction here because it creates images instead of describing them."
+    },
+    {
+      "id": "d2-009",
+      "q": "A marketing team uses a model that creates pictures from text prompts. The model starts with random noise and removes the noise step by step until a clear image appears. Which type of model is this?",
+      "options": [
+        "A diffusion model",
+        "A text embedding model",
+        "A clustering model",
+        "A regression model"
+      ],
+      "answer": 0,
+      "explain": "Diffusion models learn to reverse a noising process: during training noise is added to images, and at generation time the model starts from pure noise and gradually denoises it, guided by the prompt. This is the approach behind many popular image generators. Embedding models produce vectors, and clustering and regression are traditional ML techniques that do not generate images."
+    },
+    {
+      "id": "d2-010",
+      "q": "During which stage of the foundation model lifecycle does a model learn general language patterns from a very large amount of mostly unlabelled data?",
+      "options": [
+        "Fine-tuning",
+        "Deployment",
+        "Pre-training",
+        "Prompt engineering"
+      ],
+      "answer": 2,
+      "explain": "Pre-training is the expensive first stage in which the model learns broad knowledge from huge datasets, usually by self-supervised learning such as predicting the next token. Fine-tuning comes later and adapts the pre-trained model to a narrower task with a much smaller, often labelled, dataset. Deployment makes the model available for inference, and prompt engineering changes the instructions given to the model without changing the model itself."
+    },
+    {
+      "id": "d2-011",
+      "q": "A retailer is reviewing four project ideas. Which one is the BEST fit for generative AI, as opposed to a traditional ML model?",
+      "options": [
+        "Predicting next month's sales total from three years of sales history",
+        "Drafting first versions of product descriptions from lists of features",
+        "Flagging each card transaction as either fraudulent or legitimate",
+        "Grouping customers into segments according to their spending habits"
+      ],
+      "answer": 1,
+      "explain": "Generative AI creates new content such as text, images or code, so drafting product descriptions is a natural use. The other three are classic predictive tasks: forecasting is regression, fraud flagging is classification and segmentation is clustering. Traditional ML models are usually cheaper, faster and easier to evaluate for those jobs."
+    },
+    {
+      "id": "d2-012",
+      "q": "A customer chatbot confidently tells a user about a '90-day refund guarantee'. The company has never offered such a policy, and nothing in its documents mentions one. What is this behaviour called?",
+      "options": [
+        "Overfitting",
+        "Data drift",
+        "Prompt injection",
+        "Hallucination"
+      ],
+      "answer": 3,
+      "explain": "A hallucination is output that sounds fluent and confident but is false or made up, and it is a core limitation of generative models because they predict plausible text and do not look facts up. Overfitting is a training problem where a model memorises its training data. Data drift is a change in live data over time, and prompt injection is an attack in which a user's input tries to override the system's instructions."
+    },
+    {
+      "id": "d2-013",
+      "q": "A company wants a foundation model to answer staff questions using its internal policies, which change every week. Answers must reflect the current documents. Which approach is BEST?",
+      "options": [
+        "Train a new foundation model from scratch on the policy documents",
+        "Fine-tune the model on the full set of policy documents every week",
+        "Raise the temperature so that the model considers more possible answers",
+        "Use Retrieval Augmented Generation to supply relevant passages at query time"
+      ],
+      "answer": 3,
+      "explain": "Retrieval Augmented Generation (RAG) fetches the relevant passages from an up-to-date document store and puts them in the prompt, so the model answers from current facts without being retrained. This grounding also reduces hallucination. Weekly fine-tuning is slow and costly and still does not guarantee the model quotes the latest text, training from scratch is far more expensive again, and a higher temperature only adds randomness."
+    },
+    {
+      "id": "d2-014",
+      "q": "A tester sends exactly the same prompt to a text model twice and gets two differently worded answers. What is the reason?",
+      "options": [
+        "The model retrains itself on the previous request before answering",
+        "The model samples each next token from a probability distribution",
+        "The context window shrinks a little after each request is completed",
+        "The service sends every request to a model from a different provider"
+      ],
+      "answer": 1,
+      "explain": "Generative models are nondeterministic by design: at each step the model calculates probabilities for possible next tokens and samples one, so repeated runs can take different paths. Lowering the temperature makes output more repeatable. Models do not learn from individual inference requests, the context window is a fixed property of the model, and a request goes to the model you selected."
+    },
+    {
+      "id": "d2-015",
+      "q": "A regulator requires a bank to state exactly why each loan application was refused. The bank is considering a large foundation model for the decision. Which limitation of such models matters MOST here?",
+      "options": [
+        "Limited modality, since they are unable to process numeric fields",
+        "Limited language support, since they handle only English text",
+        "Limited interpretability, since their reasoning is hard to trace",
+        "Limited availability, since they cannot be reached through an API"
+      ],
+      "answer": 2,
+      "explain": "Large foundation models have billions of parameters, and it is hard to trace how a particular input led to a particular output, so they are weak where decisions must be explained and audited. A simpler, more transparent model (for example a decision tree or logistic regression) is often the better choice for regulated decisions. The other options are simply untrue: these models handle numbers and many languages and are offered through APIs."
+    },
+    {
+      "id": "d2-016",
+      "q": "A company is building a voice assistant that answers simple order-status questions. Users expect a reply almost instantly. Which model choice is MOST appropriate?",
+      "options": [
+        "A smaller, faster model that still meets the required answer quality",
+        "The largest model available, because it scores highest on benchmarks",
+        "The model with the largest context window offered by any provider",
+        "The model that supports the greatest number of spoken languages"
+      ],
+      "answer": 0,
+      "explain": "Model selection is a trade-off between quality, latency and cost. For simple questions with a strict response-time need, a smaller model is usually fast enough, good enough and cheaper. The largest models tend to be slower and more expensive per token, a huge context window is wasted on short questions, and language coverage only matters if the users actually need those languages."
+    },
+    {
+      "id": "d2-017",
+      "q": "A company needs to label 5 million short product reviews as positive or negative every day using a foundation model. Which choice is MOST cost-effective?",
+      "options": [
+        "The largest text model available, to remove any risk of mistakes",
+        "A multimodal model, in case images are added to reviews one day",
+        "The smallest model that reaches the required accuracy in testing",
+        "A new model trained from scratch by the company for this one task"
+      ],
+      "answer": 2,
+      "explain": "With token-based pricing, cost grows with volume, and smaller models generally cost less per token, so for a simple, high-volume task the right pick is the cheapest model that passes your own quality tests. A larger model adds cost without a matching benefit on an easy task, and multimodal ability is paying for something not needed. Training a model from scratch is the most expensive option of all."
+    },
+    {
+      "id": "d2-018",
+      "q": "A company wants a foundation model to reply in its friendly brand voice. It has not tried any customisation yet. Which approach should it try FIRST to keep cost and effort lowest?",
+      "options": [
+        "Prompt engineering, with clear instructions and a few example replies",
+        "Fine-tuning the model on several thousand labelled example replies",
+        "Continued pre-training of the model on all company documents",
+        "Training a company-owned foundation model from the ground up"
+      ],
+      "answer": 0,
+      "explain": "Customisation options form a ladder of rising cost and effort: prompt engineering, then RAG, then fine-tuning, then training a model from scratch. Prompt engineering changes only the input, needs no training job and can be tested in minutes, so it is the sensible first step for something like tone. Fine-tuning and continued pre-training need prepared data and compute, and are worth it only if prompting cannot reach the goal."
+    },
+    {
+      "id": "d2-019",
+      "q": "A healthcare company worries that prompts it sends through Amazon Bedrock could be used to improve the underlying models or be passed to the model providers. Which statement is correct?",
+      "options": [
+        "Prompts are shared with the model provider so that it can improve its models",
+        "Prompts are used to train the base models unless the customer opts out",
+        "Prompts become public once the model has produced its response",
+        "Prompts and outputs are not used to train base models or shared with providers"
+      ],
+      "answer": 3,
+      "explain": "A key benefit of using generative AI through Amazon Bedrock is data privacy: your prompts and completions are not used to train the base foundation models and are not shared with the model providers. Data is also encrypted in transit and at rest, and access is controlled with IAM. The customer still carries its own share of responsibility, such as deciding what data to send and who in the company may call the models."
+    },
+    {
+      "id": "d2-020",
+      "q": "A legal team uses a model to summarise contracts and wants the summaries to be focused and as consistent as possible from one run to the next. Which change to the inference parameters helps?",
+      "options": [
+        "Raise the temperature towards its maximum",
+        "Lower the temperature towards zero",
+        "Raise the maximum number of output tokens",
+        "Remove every configured stop sequence"
+      ],
+      "answer": 1,
+      "explain": "Temperature controls randomness: a low value makes the model pick the most likely tokens, which gives focused and repeatable output, while a high value gives more varied and creative text. For factual work such as summaries, low is the usual choice; for brainstorming, higher. Maximum output tokens and stop sequences control where the output ends, not how predictable its wording is."
+    },
+    {
+      "id": "d2-021",
+      "q": "Which inference parameter restricts the model, at each step, to choosing from only a fixed **number** of the most likely next tokens?",
+      "options": [
+        "Top-p",
+        "Top-k",
+        "Temperature",
+        "Maximum tokens"
+      ],
+      "answer": 1,
+      "explain": "Top-k keeps only the k most probable tokens as candidates, for example the top 50, and samples from those. Top-p (nucleus sampling) is the close neighbour: it keeps the smallest set of tokens whose combined probability reaches p, so the number of candidates varies from step to step. Temperature reshapes the probabilities without cutting any tokens off, and maximum tokens limits the length of the response."
+    },
+    {
+      "id": "d2-022",
+      "q": "An application asks a model for detailed product reports, but the reports often stop in the middle of a sentence. The prompt and the model are otherwise working well. Which change is MOST likely to fix this?",
+      "options": [
+        "Lower the temperature value",
+        "Add several more stop sequences",
+        "Lower the top-k value",
+        "Raise the maximum output tokens"
+      ],
+      "answer": 3,
+      "explain": "The maximum tokens setting caps the length of the response, and when the cap is reached the model simply stops, even mid-sentence. Raising it gives the model room to finish, though longer outputs cost more because output tokens are billed. Temperature and top-k change which words are chosen, not how many, and adding stop sequences would end the output even earlier."
+    },
+    {
+      "id": "d2-023",
+      "q": "A prompt shows the model a list of `Question:` and `Answer:` pairs and asks it to answer one final question. The model answers correctly but then carries on and invents a new `Question:` line. Which inference setting prevents this?",
+      "options": [
+        "A stop sequence set to the text `Question:`",
+        "A higher temperature for more variety",
+        "A higher top-p value for a wider choice",
+        "A larger context window for the prompt"
+      ],
+      "answer": 0,
+      "explain": "A stop sequence is a string that makes the model stop generating as soon as it would produce that string, so setting it to `Question:` ends the response right after the answer. Raising temperature or top-p makes output more random and would not stop the extra text. The context window is a property of the model, not a setting that controls where the output ends."
+    },
+    {
+      "id": "d2-024",
+      "q": "A startup wants to call foundation models from several different providers through one API, without provisioning or managing any servers. Which AWS service fits?",
+      "options": [
+        "Amazon SageMaker JumpStart",
+        "Amazon Comprehend",
+        "Amazon Bedrock",
+        "Amazon Lex"
+      ],
+      "answer": 2,
+      "explain": "Amazon Bedrock is a fully managed, serverless service that offers foundation models from Amazon and other providers through a single API. SageMaker JumpStart is the tempting alternative: it also gives access to many pre-trained models, but you deploy them to SageMaker endpoints whose instances you choose and manage. Amazon Comprehend and Amazon Lex are task-specific AI services for text analysis and chatbots."
+    },
+    {
+      "id": "d2-025",
+      "q": "A data science team wants to pick an open-source foundation model from a catalogue, deploy it to an endpoint where the team chooses the instance type, and fine-tune it with its usual ML tooling. Which option is the BEST fit?",
+      "options": [
+        "Amazon SageMaker JumpStart",
+        "PartyRock",
+        "Amazon Q Business",
+        "Amazon Bedrock on-demand inference"
+      ],
+      "answer": 0,
+      "explain": "SageMaker JumpStart is a model hub inside SageMaker: you select a pre-trained model, deploy it to an endpoint on instances you control and fine-tune it with SageMaker tools. Bedrock on-demand inference is serverless, so there is no instance to choose, which suits teams that want less control and less operational work. PartyRock is a no-code playground for learning, and Amazon Q Business is a ready-made assistant for employees."
+    },
+    {
+      "id": "d2-026",
+      "q": "Non-technical staff at a company want to learn about generative AI by building small prompt-based apps in a browser, without writing code and without needing an AWS account. Which should they use?",
+      "options": [
+        "Amazon Q Developer",
+        "Amazon SageMaker Pipelines",
+        "PartyRock",
+        "Amazon Bedrock Agents"
+      ],
+      "answer": 2,
+      "explain": "PartyRock is a hands-on Amazon Bedrock playground for experimenting with generative AI apps through a simple web interface, with no code and no AWS account required. Amazon Q Developer is an assistant for people who write software. SageMaker Pipelines automates ML workflows for engineers, and Bedrock Agents is a feature for building production applications inside an AWS account."
+    },
+    {
+      "id": "d2-027",
+      "q": "A company wants a ready-made assistant that lets employees ask questions and get answers drawn from the company's own wikis, document stores and other enterprise systems, while respecting each user's existing access permissions. Which service fits?",
+      "options": [
+        "Amazon Q Developer",
+        "Amazon Q Business",
+        "Amazon Comprehend",
+        "Amazon Lex"
+      ],
+      "answer": 1,
+      "explain": "Amazon Q Business is a managed generative AI assistant for the workplace: it connects to enterprise data sources and answers questions based on that content, taking user permissions into account. Amazon Q Developer is the sibling aimed at software developers, helping with writing, explaining and fixing code and with AWS questions. Amazon Lex would require the company to design the chatbot itself, and Amazon Comprehend only analyses text."
+    },
+    {
+      "id": "d2-028",
+      "q": "A team building on Amazon Bedrock wants a managed way to connect a foundation model to its company documents: ingesting the files, chunking and embedding them, and retrieving relevant passages at query time. Which Bedrock capability does this?",
+      "options": [
+        "Guardrails",
+        "Agents",
+        "Provisioned Throughput",
+        "Knowledge Bases"
+      ],
+      "answer": 3,
+      "explain": "Amazon Bedrock Knowledge Bases is the managed RAG capability: it handles ingestion, chunking, embedding, storage in a vector store and retrieval, so the team does not have to build that pipeline. Agents is about carrying out multi-step tasks and calling APIs, and an agent can use a knowledge base but is not the retrieval pipeline itself. Guardrails filters content, and Provisioned Throughput is a way of buying capacity."
+    },
+    {
+      "id": "d2-029",
+      "q": "A travel company wants an assistant that takes a request such as 'book me a trip to Lisbon next month', breaks it into steps, and calls the company's flight and hotel booking APIs to complete it. Which Amazon Bedrock capability is designed for this?",
+      "options": [
+        "Guardrails",
+        "Knowledge Bases",
+        "Model evaluation",
+        "Agents"
+      ],
+      "answer": 3,
+      "explain": "Amazon Bedrock Agents use a foundation model to plan a multi-step task and then take actions by calling APIs and other tools that you define. Knowledge Bases only retrieve information to ground answers; they do not perform actions such as making a booking. Guardrails apply safety and content rules, and model evaluation compares how well models perform."
+    },
+    {
+      "id": "d2-030",
+      "q": "A bank's chatbot is built on Amazon Bedrock. The bank wants to block harmful content, stop the bot from giving investment advice, and mask personal data in responses, using the same rules whichever model it calls. Which capability should it use?",
+      "options": [
+        "Amazon Bedrock Knowledge Bases",
+        "Amazon Bedrock Guardrails",
+        "Amazon Bedrock Agents",
+        "Amazon SageMaker Clarify"
+      ],
+      "answer": 1,
+      "explain": "Amazon Bedrock Guardrails lets you define safeguards such as content filters, denied topics and handling of sensitive information like PII, and apply them to both prompts and responses across models. Knowledge Bases supply facts and Agents take actions; neither enforces content policy. SageMaker Clarify is about bias detection and explainability for ML models, not filtering a chatbot's conversation."
+    },
+    {
+      "id": "d2-031",
+      "q": "A company uses a text model on Amazon Bedrock with on-demand pricing. What mainly determines how much it is charged?",
+      "options": [
+        "The number of hours that the model is kept deployed",
+        "The number of employees who have access to the model",
+        "The number of input and output tokens that are processed",
+        "The number of AWS Regions in which the model is offered"
+      ],
+      "answer": 2,
+      "explain": "On-demand pricing for text models is pay-per-use, based on the tokens sent in (input) and the tokens generated (output), with no upfront commitment. This is why shorter prompts, tighter output limits and smaller models all reduce cost. Paying for time that a model is deployed describes hosting a model on your own endpoint or buying dedicated capacity, not on-demand use."
+    },
+    {
+      "id": "d2-032",
+      "q": "A company's production application sends a large, steady volume of requests to a model on Amazon Bedrock all day and needs guaranteed capacity with consistent performance. Which pricing option is the BEST fit?",
+      "options": [
+        "Provisioned Throughput, which reserves dedicated model capacity",
+        "On-demand, which charges per token with no capacity commitment",
+        "PartyRock, which offers a playground for building small apps",
+        "A new model trained from scratch, which avoids all usage charges"
+      ],
+      "answer": 0,
+      "explain": "Provisioned Throughput reserves a set amount of model capacity for a fixed charge, usually with a time commitment, which suits large, predictable workloads that need guaranteed throughput. On-demand is better for spiky, low or unpredictable traffic because you pay only for the tokens used, but capacity is shared and subject to quotas. Training a model from scratch does not avoid cost; it is the most expensive path and you still pay to host the result."
+    }
+  ]
+}

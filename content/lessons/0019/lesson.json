@@ -1,0 +1,102 @@
+{
+  "title": "Async Rust and an embed service",
+  "summary": "A small axum service that turns texts into vectors, with one model shared safely between requests and kept off the async threads.",
+  "concepts": [
+    "futures are lazy",
+    "do not block the runtime (spawn_blocking)",
+    "Arc for shared ownership",
+    "Mutex for &mut behind &self",
+    "trait objects (dyn Embedder)",
+    "Send and Sync"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "rust",
+      "title": "Write the embed handler",
+      "hints": [
+        "Start with the early return: `if req.texts.is_empty() { return Err((BAD_REQUEST, \"texts must not be empty\".to_string())); }`. Then take your own handle to the model with `let embedder = state.embedder.clone();`.",
+        "`thread::spawn(move || embedder.embed(req.texts)).join()` gives a `Result` wrapped around the model's own `Result`. You need to peel two layers, so you need two `?`.",
+        "Chain them: `.join().map_err(|_| (INTERNAL_SERVER_ERROR, \"embedding task panicked\".to_string()))?.map_err(|e| (INTERNAL_SERVER_ERROR, e))?`. Bind the result to `vectors` and finish with `Ok(EmbedResponse { vectors })`."
+      ]
+    },
+    {
+      "id": "c2",
+      "kind": "rust",
+      "title": "Share one model with Mutex and Arc",
+      "hints": [
+        "In `embed`, `self.model.lock()` returns a `Result`. Turn its error into the `String` with `.map_err(|_| \"model lock poisoned\".to_string())?` and bind the guard with `let mut model = ...`. Then `model.embed(texts)` is the whole rest.",
+        "In `embed_batches` use two loops. The first pushes `thread::spawn(...)` handles into a `Vec`; the second joins them in the same order. Joining inside the first loop would run the batches one after another.",
+        "Inside the first loop: `let embedder = embedder.clone(); handles.push(thread::spawn(move || embedder.embed(batch)));`. In the second: `match handle.join() { Ok(result) => result, Err(_) => Err(\"embedding task panicked\".to_string()) }`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "What does this program print?\n\n```rust\nasync fn step(name: &str) {\n    println!(\"{name}\");\n}\n\n#[tokio::main]\nasync fn main() {\n    let f = step(\"a\");\n    println!(\"b\");\n    f.await;\n}\n```",
+      "options": [
+        "`a` then `b`: calling `step` starts it, as calling an async function does in JavaScript",
+        "`b` then `a`: calling `step` only builds a future, and its body runs when it is awaited",
+        "Only `b`: a future stored in a variable is dropped without ever running",
+        "Only `a`: `main` returns before the second `println!` is reached"
+      ],
+      "answer": 1,
+      "explain": "A Rust future is lazy. `step(\"a\")` runs none of the function body; it returns a value that describes the work. `println!(\"b\")` runs next, and only `f.await` drives the future, so `a` is printed last. In JavaScript the body of an async function starts running at the call, which would print `a` first. The future is not lost by being stored: awaiting the variable later runs it."
+    },
+    {
+      "q": "The handler clones the `Arc` and then uses a `move` closure:\n\n```rust\nlet embedder = state.embedder.clone();\nlet vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))\n```\n\nWhy can the closure not simply borrow `&state.embedder`?",
+      "options": [
+        "Borrowing would copy the whole model into the closure, which is far too slow to do per request",
+        "A closure is never allowed to capture a reference, whichever thread it later runs on",
+        "`spawn_blocking` only accepts closures that take no arguments and capture nothing at all",
+        "The closure runs on another thread and may outlive the handler's variables, so it has to own what it uses"
+      ],
+      "answer": 3,
+      "explain": "Work handed to another thread is not tied to the stack frame that created it, so the closure must own everything it touches: that is what `move` does. Moving the only handle would take the model away from the state, so the handler first makes a second handle with `clone()`, which copies a pointer and bumps a counter. Borrowing copies nothing, and closures capture references all the time when they stay on the same thread and do not outlive the borrowed value."
+    },
+    {
+      "q": "The library's method is `fn embed(&mut self, ...)`, but your trait method is `fn embed(&self, ...)` and the model sits in an `Arc` shared by every request. Which design makes this compile and stay correct?",
+      "options": [
+        "Store the model in a `Mutex` inside the struct and lock it in `embed`, so one caller at a time gets the `&mut`",
+        "Change the trait method to `&mut self`, so that the `Arc` hands out mutable access directly",
+        "Give every request its own model by calling `load()` at the start of the handler",
+        "Wrap the model in a second `Arc`, because two reference counts allow one writer"
+      ],
+      "answer": 0,
+      "explain": "An `Arc` only ever gives shared access, because many threads hold it at once. A `Mutex<T>` hands out one mutable borrow at a time, checked while the program runs, which bridges `&self` to `&mut`. Changing the trait to `&mut self` would make the method uncallable through `Arc<dyn Embedder>`. Loading a model per request repeats a slow start-up on every call. A second `Arc` is still shared access and gives no `&mut` at all."
+    },
+    {
+      "q": "This is the end of the lesson's handler. What does each `?` deal with?\n\n```rust\nlet vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))\n    .await\n    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?\n    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;\n```",
+      "options": [
+        "The first handles a JSON body that failed to parse; the second handles a failing model",
+        "Both handle the same model error; the second is a spare in case the first one misses it",
+        "The first handles a blocking task that panicked or was cancelled; the second handles the model returning `Err`",
+        "The first handles an empty `texts` list; the second handles a blocking task that panicked"
+      ],
+      "answer": 2,
+      "explain": "Awaiting `spawn_blocking` gives a `Result` whose error says the task itself did not finish, and whose `Ok` holds whatever the closure returned. The closure returns the model's own `Result<_, String>`, so there are two layers and one `?` per layer. A body that does not parse never reaches this code: the `Json` extractor rejects it before the handler runs. The empty list is handled by the explicit `if` at the top of the handler."
+    },
+    {
+      "q": "A client sends `POST /embed` with the body `{\"texts\": []}`. Which response does the lesson's service give, and which code produces it?",
+      "options": [
+        "400 with `texts must not be empty`, from the `if req.texts.is_empty()` check you wrote in the handler",
+        "422 Unprocessable Entity, from the `Json<EmbedRequest>` extractor, before the handler runs",
+        "200 with `{\"vectors\": []}`, because an empty list is valid input for the model",
+        "500 Internal Server Error, because the model returns `Err` for an empty batch"
+      ],
+      "answer": 0,
+      "explain": "The body is valid JSON and has a `texts` field holding a list of strings, so serde builds an `EmbedRequest` and the extractor is satisfied. The handler then refuses the empty list itself with 400. The 422 in the lesson came from a different body, `{\"text\": \"hi\"}`, where the required field was missing and the extractor rejected the request without any code of yours. Type-shaped validation comes free from the extractor; rules about values are yours to write."
+    },
+    {
+      "q": "A teammate changes the state to use `Rc`, the single-threaded reference-counted pointer from the Rust Book:\n\n```rust\nstruct AppState {\n    embedder: Rc<dyn Embedder>,\n}\n```\n\nWhat happens?",
+      "options": [
+        "It compiles and runs slightly faster, because `Rc` skips the cost of atomic counting",
+        "It compiles, but the count can go wrong when two requests clone at the same moment",
+        "It does not compile: `Rc` is not `Send`, so the compiler refuses to move a clone to another thread",
+        "It does not compile: `Rc` cannot hold a trait object, only a concrete struct"
+      ],
+      "answer": 2,
+      "explain": "`Rc` updates its counter without synchronisation, so it is not safe to hand to another thread, and the type system records that: `Rc<T>` does not implement `Send` (Book 16.4). A closure handed to `spawn_blocking` must be `Send`, so a handler that moves a clone into one no longer builds. This is the lesson's point about `Send` and `Sync`: the data race in the second option is exactly the bug the compiler rules out. `Arc` is the same idea with an atomic counter, and `Rc<dyn Trait>` is a legal type."
+    }
+  ]
+}

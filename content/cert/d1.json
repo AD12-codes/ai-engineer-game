@@ -1,0 +1,319 @@
+{
+  "domain": 1,
+  "name": "Fundamentals of AI and ML",
+  "weight": 20,
+  "questions": [
+    {
+      "id": "d1-001",
+      "q": "A team lead is explaining to new staff how the terms **AI**, **machine learning** and **deep learning** relate to each other. Which statement is correct?",
+      "options": [
+        "Machine learning and deep learning are separate fields that sit outside of AI",
+        "Deep learning is a subset of machine learning, which is a subset of AI",
+        "AI is a subset of machine learning, which is a subset of deep learning",
+        "Deep learning is any AI system that follows rules written by programmers"
+      ],
+      "answer": 1,
+      "explain": "The terms nest like rings: AI is the broad goal of machines doing tasks that normally need human intelligence, machine learning is the part of AI where systems learn patterns from data, and deep learning is the part of machine learning that uses neural networks with many layers. The reversed order is a common trap. Hand-written rules are AI in the broad sense (rule-based systems), but they are not learning from data, so they are neither machine learning nor deep learning."
+    },
+    {
+      "id": "d1-002",
+      "q": "A retailer has finished building a demand model. Each time the website sends the model the details of a new product, the model returns a predicted weekly sales figure. What is this step called?",
+      "options": [
+        "Training, because the model is working with product data",
+        "Feature engineering, because product details are being used",
+        "Inference, because a trained model is producing a prediction",
+        "Hyperparameter tuning, because the output changes per product"
+      ],
+      "answer": 2,
+      "explain": "Inference is using an already trained model to make predictions on new data. Training is the earlier step where the model learns its internal weights from historical examples. Feature engineering prepares the input columns before training, and hyperparameter tuning searches for the best training settings (such as learning rate); neither of them is the act of answering a live request."
+    },
+    {
+      "id": "d1-003",
+      "q": "A bank wants to score all 2 million of its customers once a week to build a marketing list. Nobody is waiting for any single result, and the job can run overnight. Which approach is MOST cost-effective?",
+      "options": [
+        "Batch inference that processes the whole dataset on a schedule",
+        "A real-time endpoint that stays on and is called once per customer",
+        "Retraining the model every week in place of running any inference",
+        "Real-time inference running on each customer's own mobile phone"
+      ],
+      "answer": 0,
+      "explain": "Batch inference scores a large dataset in one job and then releases the compute, which is the cheapest fit when results are not needed instantly (in SageMaker this is Batch Transform). A real-time endpoint is for low-latency, one-at-a-time requests such as a checkout fraud check, and you pay for it while it sits idle. Retraining produces a new model, not predictions, so it does not replace inference."
+    },
+    {
+      "id": "d1-004",
+      "q": "A support team has 50,000 past tickets. Staff have already tagged each one as `billing`, `technical` or `account`. The team wants a model that tags new tickets automatically. Which type of learning fits?",
+      "options": [
+        "Unsupervised learning, because the model must find hidden groups",
+        "Reinforcement learning, because the model is rewarded for tags",
+        "Clustering, because the tickets fall into three separate groups",
+        "Supervised learning, because every example has a known label"
+      ],
+      "answer": 3,
+      "explain": "Supervised learning trains on examples where the correct answer (the label) is already known, which is exactly what the tagged tickets provide. Unsupervised learning and clustering are for data with no labels, where the model must discover structure on its own. Reinforcement learning needs an agent acting in an environment and receiving rewards over time, which is not what is happening here."
+    },
+    {
+      "id": "d1-005",
+      "q": "A streaming service has detailed viewing data but no predefined customer categories. It wants to discover groups of viewers with similar habits so that marketing can study them. Which technique should it use?",
+      "options": [
+        "Classification",
+        "Clustering",
+        "Regression",
+        "Reinforcement learning"
+      ],
+      "answer": 1,
+      "explain": "Clustering is an unsupervised technique that groups similar records when there are no labels to learn from. Classification also sorts items into groups, but it needs labelled examples of each group first, and the company has none. Regression predicts a number, and reinforcement learning learns actions from rewards, so neither discovers segments."
+    },
+    {
+      "id": "d1-006",
+      "q": "A logistics company is training a warehouse robot in a simulator. The robot tries different routes, gains points for fast deliveries and loses points for collisions, and slowly improves its behaviour. Which type of learning is this?",
+      "options": [
+        "Supervised learning",
+        "Unsupervised learning",
+        "Reinforcement learning",
+        "Transfer learning"
+      ],
+      "answer": 2,
+      "explain": "Reinforcement learning has an agent that takes actions in an environment and learns from rewards and penalties, by trial and error. Supervised learning would need a labelled dataset of the correct action for every situation, which does not exist here. Unsupervised learning finds patterns in unlabelled data with no reward signal, and transfer learning means reusing a model trained on one task as the starting point for another."
+    },
+    {
+      "id": "d1-007",
+      "q": "A food delivery company wants to predict how many minutes each order will take to arrive, using distance, time of day and restaurant as inputs. Which kind of ML problem is this?",
+      "options": [
+        "Regression, because the output is a continuous number",
+        "Binary classification, because an order is late or on time",
+        "Clustering, because similar orders are grouped together",
+        "Multi-class classification, because there are many restaurants"
+      ],
+      "answer": 0,
+      "explain": "Regression predicts a numeric value on a continuous scale, such as minutes, price or temperature. It would only become binary classification if the question were changed to a yes or no outcome like 'will this order be late?'. The number of restaurants describes an input feature, not the thing being predicted, so it does not make the problem multi-class."
+    },
+    {
+      "id": "d1-008",
+      "q": "A data team is sorting its sources into structured and unstructured data before choosing tools. Which of these sources is **unstructured** data?",
+      "options": [
+        "A relational database table of orders with fixed columns",
+        "A CSV file of sensor readings with a timestamp per row",
+        "A spreadsheet of employee salaries listed by department",
+        "A folder of audio recordings of customer phone calls"
+      ],
+      "answer": 3,
+      "explain": "Unstructured data has no predefined rows-and-columns schema: audio, images, video and free text are the usual examples. Tables, CSV files and spreadsheets are structured (tabular) data because every record has the same named fields. The distinction matters because unstructured data usually needs deep learning or a specialised AI service (for audio, Amazon Transcribe) before it can be analysed."
+    },
+    {
+      "id": "d1-009",
+      "q": "A model reaches 99% accuracy on its training data but only 71% on validation data it has never seen. What is the MOST likely problem?",
+      "options": [
+        "Underfitting: the model is too simple to learn the real patterns",
+        "Data drift: live data has changed since the model was deployed",
+        "Overfitting: the model memorised the training data and fails to generalise",
+        "Class imbalance: one label is far more common than all the others"
+      ],
+      "answer": 2,
+      "explain": "A large gap between training and validation performance is the signature of overfitting, also described as high variance: the model has learned noise and detail specific to the training set. Underfitting (high bias) looks different, with poor results on both training and validation data. Data drift is a production problem seen after deployment, and typical fixes for overfitting are more data, regularisation, a simpler model or early stopping."
+    },
+    {
+      "id": "d1-010",
+      "q": "A hospital is testing a model that screens scans for a serious disease. Positive results go to a doctor for review. Missing a real case is far worse than sending a healthy patient for a second look. Which metric matters MOST?",
+      "options": [
+        "Recall, because it measures how many real cases are caught",
+        "Precision, because it measures how many flags are correct",
+        "Accuracy, because it measures the overall share of correct results",
+        "RMSE, because it measures the size of the prediction error"
+      ],
+      "answer": 0,
+      "explain": "Recall is true positives divided by all actual positives, so high recall means few missed cases (few false negatives). Precision focuses on false positives, which the hospital has said it can tolerate because a doctor reviews every flag. Accuracy can look high while still missing most sick patients when the disease is rare, and RMSE is a regression metric that does not apply to a yes or no prediction."
+    },
+    {
+      "id": "d1-011",
+      "q": "An online shop uses a model that automatically freezes any account it flags as fraudulent. Freezing a genuine customer by mistake causes complaints and lost sales, so the shop wants flagged accounts to be truly fraudulent. Which metric should it prioritise?",
+      "options": [
+        "Recall, to reduce the number of false negatives",
+        "AUC, to summarise results across all thresholds",
+        "RMSE, to reduce the average size of the errors",
+        "Precision, to reduce the number of false positives"
+      ],
+      "answer": 3,
+      "explain": "Precision is true positives divided by everything the model flagged, so high precision means that when the model says 'fraud' it is usually right. That is the goal when a false positive (a frozen genuine customer) is the expensive mistake. Recall would be the priority if missing fraud were the bigger cost. AUC is useful for comparing models overall but does not target false positives at the chosen threshold."
+    },
+    {
+      "id": "d1-012",
+      "q": "In a payments dataset only 0.5% of transactions are fraud. A new model reports 99.5% accuracy, but the data scientist is not impressed. Why?",
+      "options": [
+        "Accuracy is a regression metric and cannot be applied to fraud labels",
+        "A model that always predicts 'not fraud' would reach the same score",
+        "Any accuracy above 99% is proof that the model has been overfitted",
+        "Accuracy counts only the positive class and ignores the negatives"
+      ],
+      "answer": 1,
+      "explain": "With heavily imbalanced classes, accuracy is dominated by the majority class, so a useless model that never flags fraud still scores 99.5%. Precision, recall and their combination, the F1 score, show how well the rare class is actually handled. Accuracy is a valid classification metric and it does count both classes; the issue is only that it hides failure on the rare one."
+    },
+    {
+      "id": "d1-013",
+      "q": "An energy company trains a model to predict tomorrow's electricity demand in megawatts. Which metric is appropriate for evaluating how close the predictions are to the real values?",
+      "options": [
+        "F1 score",
+        "Recall",
+        "Root mean squared error (RMSE)",
+        "Area under the ROC curve (AUC)"
+      ],
+      "answer": 2,
+      "explain": "Predicting megawatts is a regression problem, and RMSE measures the typical size of the gap between predicted and actual numbers, with larger errors penalised more heavily. F1, recall and AUC are all classification metrics built from counts of correct and incorrect class predictions, so they have no meaning for a continuous output. A lower RMSE is better."
+    },
+    {
+      "id": "d1-014",
+      "q": "A team has two binary classifiers that each output a probability. They want one number that compares how well each model separates the two classes across every possible decision threshold. Which metric should they use?",
+      "options": [
+        "Area under the ROC curve (AUC)",
+        "Accuracy at a threshold of 0.5",
+        "Root mean squared error (RMSE)",
+        "Recall at a threshold of 0.5"
+      ],
+      "answer": 0,
+      "explain": "The ROC curve plots the true positive rate against the false positive rate at every threshold, and the area under it (AUC) sums that up in one number: 1.0 is perfect separation and 0.5 is no better than guessing. Accuracy and recall at 0.5 describe just one threshold, so they can change the ranking of the models if a different cut-off is chosen later. RMSE is for regression."
+    },
+    {
+      "id": "d1-015",
+      "q": "A finance application must calculate sales tax using a fixed, published table of rates per region. A developer suggests training an ML model on past invoices to do this. What is the BEST response?",
+      "options": [
+        "Train a regression model, because the tax amount is a number",
+        "Use deep learning, because it is the most accurate kind of model",
+        "Use reinforcement learning, so the system improves on each invoice",
+        "Use ordinary rule-based code, because the rules are known and exact"
+      ],
+      "answer": 3,
+      "explain": "ML is the wrong tool when the logic is already fully known, simple to write down and must give an exact, repeatable answer. A model would only approximate the tax table, would sometimes be wrong, and would cost more to build, run and explain. ML earns its place when the rules are too complex or unknown to code by hand and some error is acceptable, such as spotting fraud or recognising speech."
+    },
+    {
+      "id": "d1-016",
+      "q": "A hotel chain has thousands of written guest reviews in English. It wants to find out whether each review is positive or negative and pull out the key phrases guests mention, without building its own model. Which service fits?",
+      "options": [
+        "Amazon Translate",
+        "Amazon Textract",
+        "Amazon Comprehend",
+        "Amazon Lex"
+      ],
+      "answer": 2,
+      "explain": "Amazon Comprehend is the managed natural language processing service: it finds sentiment, key phrases, entities and language in text. Amazon Translate converts text from one language to another but does not analyse opinion. Amazon Textract extracts text from scanned documents (the reviews are already text), and Amazon Lex builds chatbots."
+    },
+    {
+      "id": "d1-017",
+      "q": "A contact centre stores recordings of every customer call. It wants to turn the recordings into text so supervisors can search what was said. Which service should it use?",
+      "options": [
+        "Amazon Polly",
+        "Amazon Transcribe",
+        "Amazon Comprehend",
+        "Amazon Translate"
+      ],
+      "answer": 1,
+      "explain": "Amazon Transcribe is speech-to-text: it converts audio into written transcripts. Amazon Polly goes the opposite way, turning text into lifelike speech, and the two are often confused. Amazon Comprehend could analyse the transcripts afterwards (for sentiment, for example) but cannot read audio, and Amazon Translate only changes text between languages."
+    },
+    {
+      "id": "d1-018",
+      "q": "An insurer receives scanned claim forms that contain printed text, handwriting, tables and labelled fields such as `Policy number`. It wants to pull the field values out automatically. Which service is the BEST fit?",
+      "options": [
+        "Amazon Textract",
+        "Amazon Rekognition",
+        "Amazon Comprehend",
+        "Amazon Kendra"
+      ],
+      "answer": 0,
+      "explain": "Amazon Textract is built for documents: it reads printed and handwritten text and also understands structure such as form key-value pairs and tables. Amazon Rekognition analyses images and video for objects, faces and scenes; it can detect some text in pictures, but it does not extract forms and tables. Amazon Comprehend works on text that has already been extracted, and Amazon Kendra searches documents instead of extracting fields."
+    },
+    {
+      "id": "d1-019",
+      "q": "An online bookshop wants a 'recommended for you' section that adapts to each visitor's browsing and purchase history. The team has little ML experience and wants a managed service. Which one fits?",
+      "options": [
+        "Amazon Forecast",
+        "Amazon Kendra",
+        "Amazon Fraud Detector",
+        "Amazon Personalize"
+      ],
+      "answer": 3,
+      "explain": "Amazon Personalize builds individual recommendations from user interaction data without the team having to design the models. Amazon Forecast is for time-series forecasting, such as predicting future demand for each title, which is a different question from 'what will this person like?'. Amazon Kendra is enterprise search and Amazon Fraud Detector is for spotting suspicious online activity."
+    },
+    {
+      "id": "d1-020",
+      "q": "Employees at a law firm waste time hunting through thousands of internal documents spread over several repositories. The firm wants staff to type a natural-language question and get the most relevant passages back. Which service fits?",
+      "options": [
+        "Amazon Lex",
+        "Amazon Kendra",
+        "Amazon Comprehend",
+        "Amazon Rekognition"
+      ],
+      "answer": 1,
+      "explain": "Amazon Kendra is an intelligent enterprise search service: it connects to document repositories and answers natural-language questions with relevant passages. Amazon Lex builds the conversational interface of a chatbot (understanding intents by voice or text) but does not index and search a document collection by itself. Amazon Comprehend analyses text for things like sentiment and entities, and Amazon Rekognition works on images and video."
+    },
+    {
+      "id": "d1-021",
+      "q": "Two data science teams keep recalculating the same customer features in different ways, and the values used at training time do not match those used at inference time. Which SageMaker capability addresses this?",
+      "options": [
+        "SageMaker Ground Truth",
+        "SageMaker Data Wrangler",
+        "SageMaker Feature Store",
+        "SageMaker Model Monitor"
+      ],
+      "answer": 2,
+      "explain": "SageMaker Feature Store is a central repository where features are stored once, shared between teams and served consistently for both training and inference. Data Wrangler is the tempting choice, but it is the tool for exploring, cleaning and transforming raw data, not for storing and sharing the finished features. Ground Truth is for labelling data, and Model Monitor watches deployed models."
+    },
+    {
+      "id": "d1-022",
+      "q": "A churn model has been in production for a year. The team suspects that customer behaviour has changed and wants to be alerted automatically when live input data no longer resembles the training data. Which SageMaker capability should it use?",
+      "options": [
+        "SageMaker Model Monitor",
+        "SageMaker Data Wrangler",
+        "SageMaker Ground Truth",
+        "SageMaker Canvas"
+      ],
+      "answer": 0,
+      "explain": "SageMaker Model Monitor continuously checks deployed models and their incoming data against a baseline and raises alerts on data drift or falling quality. Monitoring is the last stage of the ML lifecycle, and it exists because a model that was accurate at launch can decay as the world changes. Data Wrangler prepares data before training, Ground Truth labels data, and Canvas is a no-code model builder."
+    },
+    {
+      "id": "d1-023",
+      "q": "A lender must check whether its loan approval model treats applicant groups differently and must show which input features most influenced each prediction. Which SageMaker capability is designed for this?",
+      "options": [
+        "SageMaker Model Monitor",
+        "SageMaker Feature Store",
+        "SageMaker Ground Truth",
+        "SageMaker Clarify"
+      ],
+      "answer": 3,
+      "explain": "SageMaker Clarify does two things: it detects bias in data and in model predictions, and it explains predictions by showing how much each feature contributed. Model Monitor tracks drift and quality over time after deployment, which is related but is not the bias and explainability tool. Feature Store stores features and Ground Truth manages data labelling."
+    },
+    {
+      "id": "d1-024",
+      "q": "Business analysts in a sales team want to build predictions from their spreadsheets through a visual, point-and-click interface, without writing any code. Which SageMaker capability is the BEST fit?",
+      "options": [
+        "SageMaker JumpStart",
+        "SageMaker Canvas",
+        "SageMaker Pipelines",
+        "SageMaker Ground Truth"
+      ],
+      "answer": 1,
+      "explain": "SageMaker Canvas is the no-code, visual tool aimed at business analysts who want to build models and generate predictions without programming. SageMaker JumpStart also speeds things up, but it is a hub of pre-trained models and solution templates for people who then deploy and fine-tune them, which expects more ML skill. Pipelines automates ML workflows for engineers, and Ground Truth is for labelling data."
+    },
+    {
+      "id": "d1-025",
+      "q": "A team retrains its model by hand each month, running notebooks in the right order and copying files between steps. Mistakes are common. The team wants an automated, repeatable workflow from data preparation to model registration. Which should it use?",
+      "options": [
+        "SageMaker Canvas",
+        "SageMaker Clarify",
+        "SageMaker Pipelines",
+        "SageMaker JumpStart"
+      ],
+      "answer": 2,
+      "explain": "SageMaker Pipelines defines the ML workflow as a series of automated steps (prepare, train, evaluate, register) that run the same way every time. This is the core MLOps idea: apply automation, versioning and repeatability to ML the way DevOps does for software. Canvas is a no-code builder, Clarify checks bias and explainability, and JumpStart supplies pre-trained models; none of them orchestrate a workflow."
+    },
+    {
+      "id": "d1-026",
+      "q": "A retailer deploys a new product recommendation model and wants to report its results to executives. Which of these is a **business metric** and not a model performance metric?",
+      "options": [
+        "The increase in average order value since launch",
+        "The precision of the top five recommendations",
+        "The area under the ROC curve on the test set",
+        "The loss value on the validation dataset"
+      ],
+      "answer": 0,
+      "explain": "Business metrics measure the outcome the organisation actually cares about, such as revenue, order value, cost per user or customer retention. Precision, AUC and validation loss are model performance metrics: they say how well the model predicts, not whether it helps the business. A model can score well technically and still fail to move the business metric, so both kinds must be tracked."
+    }
+  ]
+}
