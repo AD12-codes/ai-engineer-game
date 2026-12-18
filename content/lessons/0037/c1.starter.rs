@@ -1,41 +1,26 @@
-// Lesson 37, challenge 1: frame an OpenAI-style stream by hand.
-// In tinyserve, serde_json builds the JSON and axum writes the "data: " framing.
-// Here you do both yourself, so you know exactly what goes down the wire.
+// Lesson 37, challenge 1: a stable label that does not flicker.
+use std::collections::VecDeque;
 
-/// GIVEN. One chat.completion.chunk body, with the keys in the same
-/// (alphabetical) order serde_json prints them in the lesson.
-/// `delta` must already be JSON text, for example `{}` or `{"content":"hi"}`.
-/// `finish` is None while text is still coming.
-fn chunk(id: &str, created: u64, model: &str, delta: &str, finish: Option<&str>) -> String {
-    let finish = match finish {
-        Some(reason) => json_string(reason),
-        None => "null".to_string(),
-    };
-    format!(
-        "{{\"choices\":[{{\"delta\":{},\"finish_reason\":{},\"index\":0}}],\"created\":{},\"id\":{},\"model\":{},\"object\":\"chat.completion.chunk\"}}",
-        delta,
-        finish,
-        created,
-        json_string(id),
-        json_string(model),
-    )
+/// Remembers the last `window` labels and reports a stable one.
+pub struct Smoother {
+    window: usize,
+    recent: VecDeque<String>,
+    stable: String,
 }
 
-/// `s` as a JSON string literal, quotes included.
-/// Escape `"` and `\` with a backslash, write newline, carriage return and tab
-/// as `\n`, `\r`, `\t`, and any other character below U+0020 as `\u00XX`
-/// (four lowercase hex digits). Everything else, including non-ASCII, is copied.
-fn json_string(s: &str) -> String {
-    todo!("push an opening quote, then each char (escaped where needed), then a closing quote")
+impl Smoother {
+    /// An empty smoother; the stable label starts as "".
+    pub fn new(window: usize) -> Self {
+        todo!("build the struct")
+    }
+
+    /// Record one frame's label and return the stable label after it.
+    pub fn push(&mut self, label: &str) -> &str {
+        todo!("forget the oldest if full, add the new one, count, maybe change self.stable")
+    }
 }
 
-/// One server-sent event: `data: `, the payload, then a blank line.
-fn sse_event(data: &str) -> String {
-    todo!("format the payload between \"data: \" and two newlines")
-}
-
-/// Every event of one streamed answer, in order:
-/// the role chunk, one chunk per piece, the finish chunk, then [DONE].
-fn stream_events(id: &str, created: u64, model: &str, pieces: &[&str], finish: &str) -> Vec<String> {
-    todo!("build the deltas, wrap each with chunk() and sse_event(), end with [DONE]")
+/// (how often the raw label changed, how often the stable label changed).
+pub fn flicker(labels: &[&str], window: usize) -> (usize, usize) {
+    todo!("push every label through a Smoother and compare with the frame before")
 }

@@ -1,6 +1,6 @@
 from challenge import final_answer_errors, parse_final_answer
 
-GOOD = {"answer": "3 tickets are open.", "sources": ["tickets table"], "confidence": "high"}
+GOOD = {"answer": "3 tasks are open.", "sources": ["tasks table"], "confidence": "high"}
 BAD_CONFIDENCE = "confidence: must be 'high', 'medium' or 'low'"
 
 
@@ -40,7 +40,7 @@ def test_wrong_types_are_reported():
     """A non-string answer and a sources value that is not a list of strings are errors."""
     got = final_answer_errors({"answer": 42, "confidence": "high"})
     assert got == ["answer: must be a string"], f"answer 42 should give ['answer: must be a string'], got {got!r}"
-    for bad in ["shop.db", ["a", 2], None, ("a", "b"), {"a": 1}]:
+    for bad in ["desk.db", ["a", 2], None, ("a", "b"), {"a": 1}]:
         got = final_answer_errors({"answer": "Done.", "sources": bad, "confidence": "high"})
         assert got == ["sources: must be a list of strings"], \
             f"sources {bad!r} should give ['sources: must be a list of strings'], got {got!r}"
@@ -77,7 +77,7 @@ def test_result_does_not_share_lists():
     second = parse_final_answer({"answer": "b", "confidence": "high"})
     first["sources"].append("leak")
     assert second["sources"] == [], f"two results share one default list: second has {second['sources']!r}"
-    mine = ["tickets table"]
+    mine = ["tasks table"]
     got = parse_final_answer({"answer": "a", "sources": mine, "confidence": "high"})
     assert got["sources"] == mine and got["sources"] is not mine, \
         "sources should be a copy of the caller's list, not the same object"

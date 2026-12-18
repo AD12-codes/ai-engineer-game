@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 24 · SQL and search tools</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 24 · Week 6, day 37 · about 45 minutes</div>
+  <h1>SQL and search tools</h1>
+  <p class="lede">One hard-coded tool becomes a registry of three. The interesting one lets a model write SQL, so you make the database itself refuse to be changed.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Voice in (week 8)</span><i>→</i>
+  <span>Loop: model ⇄ tool</span><i>→</i>
+  <span class="now">Tool registry</span><i>→</i>
+  <span>Limits and confirmation</span><i>→</i>
+  <span>MCP server (Rust)</span><i>→</i>
+  <span>Voice out (week 8)</span><i>→</i>
+  <span>Thumbs-up and evals (week 8)</span>
+</div>
+
+<p>Yesterday's loop called <code>rag_search</code> by name. But most of what you will ask a desk assistant is not in the documents. "What is due this week?" needs your tasks table. "Where is my keyboard?" needs your notes and perhaps the courier's status page. Today the loop stops knowing any tool by name and asks a registry instead.</p>
+
+<p><strong>Your win today:</strong> one run in which the model uses <code>sql_query</code> and <code>web_search</code> through the registry, and its attempt at <code>DELETE FROM notes</code> comes back as an error message instead of an empty table.</p>
+
+<h2>1. A tool is a schema plus a function</h2>
+
+<p>The model needs the schema; your code needs the function. Keep them in one record so they cannot drift apart. In TypeScript you would write an interface and object literals. Python's <code>@dataclass</code> generates the constructor from the field list (<a href="https://docs.python.org/3/library/dataclasses.html">dataclasses</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>interface Tool {
+  name: string;
+  description: string;
+  inputSchema: object;
+  fn: (args: any) =&gt; string;
+  risky?: boolean;
+}
+const tools = new Map&lt;string, Tool&gt;();</code></pre>
+</div>
+<div><span class="cap">Python</span>
+<pre><code>@dataclass
+class Tool:
+    name: str
+    description: str
+    input_schema: dict
+    fn: Callable[..., str]
+    risky: bool = False
+
+tools: dict[str, Tool] = {}</code></pre>
+</div>
+</div>
+
+<p>The registry's <code>call</code> never raises. A tool that fails returns the error as text with <code>ok = False</code>, and the loop sends it to the model with <code>status: "error"</code>. Models are good at reading "no such column: state" and fixing their own query.</p>
+
+<h2>2. Read-only is the database's job</h2>
+
+<p>The SQL arrives from a model, which means from whoever wrote the text the model read. Checking that it starts with <code>SELECT</code> is worth doing, but string checks are easy to get around. The real guard is to open the file read-only. SQLite accepts a URI filename with <code>mode=ro</code>, and Python passes it through when you set <code>uri=True</code> (<a href="https://www.sqlite.org/uri.html">SQLite: URI filenames</a>, <a href="https://docs.python.org/3/library/sqlite3.html#sqlite3.connect">sqlite3.connect</a>). After that, the engine rejects every write, however it is spelled.</p>
+
+<p>Three layers: the prefix check gives the model a clear message; <code>execute</code> runs at most one statement; <code>mode=ro</code> makes writing impossible. A row limit keeps one <code>SELECT *</code> from filling the context window.</p>
+
+<h2>3. An interface for the part you will swap</h2>
+
+<p>Web search needs a paid provider, and tests must not call one. So the tool depends on a shape, not a vendor. Python's <code>Protocol</code> is structural, like a TypeScript <code>interface SearchProvider { search(query: string): Hit[] }</code>: any class with a matching <code>search</code> method satisfies it, with no <code>implements</code> (<a href="https://typing.python.org/en/latest/spec/protocol.html">typing spec: protocols</a>).</p>
+
+
+<h2>Build it</h2>
+
+<p>Versions used: Python 3.13 (standard library <code>sqlite3</code>), httpx 0.29.0. Expected output comes from real runs with lesson 23's scripted model.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>scripts/make_db.py</code> and run it with <code>uv run python scripts/make_db.py</code>. It builds <code>data/desk.db</code>, a small database about your own desk: tasks, notes and a study log. If you wrote a seed script on Monday, replace it with this one for now, so that your output matches mine; put your real rows in later. Add <code>data/*.db</code> to <code>.gitignore</code>; the script is the source of truth.</p>
+<pre><code>import sqlite3
+from pathlib import Path
+
+DB = Path("data/desk.db")
+
+SCHEMA = """
+CREATE TABLE tasks (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, status TEXT NOT NULL,  -- 'open' | 'done'
+    due TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE notes (
+    id INTEGER PRIMARY KEY, body TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE TABLE study_log (
+    id INTEGER PRIMARY KEY, day TEXT NOT NULL, lesson INTEGER NOT NULL,
+    minutes INTEGER NOT NULL, xp INTEGER NOT NULL
+);
+"""
+
+TASKS = [
+    (1, "Sit the AIF-C01 exam", "open", "2027-01-09", "2026-12-14"),
+    (2, "Book the exam slot", "done", "2027-01-04", "2026-12-28"),
+    (3, "Pay the electricity bill", "open", "2027-01-06", "2027-01-02"),
+    (4, "Put the ragdocs numbers on the resume", "open", "2027-01-10", "2027-01-03"),
+    (5, "Record the ragdocs demo video", "done", "2026-12-31", "2026-12-28"),
+    (6, "Reply to the recruiter", "open", None, "2027-01-04"),
+    (7, "Back up the laptop", "open", "2027-01-15", "2027-01-04"),
+    (8, "Return the library book", "open", "2027-01-07", "2027-01-05"),
+]
+NOTES = [
+    (1, "Keyboard is coming by BlueKite courier, due Thursday.", "2027-01-04"),
+    (2, "Idea: put the eval table at the top of the ragdocs README.", "2027-01-04"),
+    (3, "Exam centre wants a photo ID and the booking email.", "2027-01-05"),
+    (4, "The recruiter asked for two Rust code samples.", "2027-01-05"),
+]
+STUDY_LOG = [
+    (1, "2026-12-28", 21, 150, 180),
+    (2, "2026-12-30", 22, 135, 160),
+    (3, "2027-01-04", 22, 60, 40),
+    (4, "2027-01-05", 23, 95, 120),
+    (5, "2027-01-05", 23, 70, 60),
+    (6, "2027-01-06", 24, 45, 50),
+]
+
+DB.parent.mkdir(exist_ok=True)
+DB.unlink(missing_ok=True)
+with sqlite3.connect(DB) as db:
+    db.executescript(SCHEMA)
+    db.executemany("INSERT INTO tasks VALUES (?, ?, ?, ?, ?)", TASKS)
+    db.executemany("INSERT INTO notes VALUES (?, ?, ?)", NOTES)
+    db.executemany("INSERT INTO study_log VALUES (?, ?, ?, ?, ?)", STUDY_LOG)
+print(f"wrote {DB}: {len(TASKS)} tasks, {len(NOTES)} notes, {len(STUDY_LOG)} study log rows")</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>wrote data/desk.db: 8 tasks, 4 notes, 6 study log rows</code></pre>
+</li>
+
+<li>
+<p>Create <code>nod/tools.py</code> with the record and the registry. Move <code>rag_search</code> and <code>RAGDOCS_URL</code> here from <code>agent.py</code>.</p>
+<pre><code>import json
+import os
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+import httpx
+
+RAGDOCS_URL = os.environ.get("RAGDOCS_URL", "http://localhost:8000")
+DB_PATH = os.environ.get("DESK_DB", "data/desk.db")
+MAX_ROWS = 50
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    input_schema: dict
+    fn: Callable[..., str]
+    risky: bool = False  # True for anything that writes
+
+
+class ToolRegistry:
+    def __init__(self) -&gt; None:
+        self._tools: dict[str, Tool] = {}
+
+    def register(self, tool: Tool) -&gt; None:
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -&gt; Tool | None:
+        return self._tools.get(name)
+
+    def names(self) -&gt; list[str]:
+        return list(self._tools)
+
+    def specs(self) -&gt; list[dict]:
+        """The list Bedrock wants under toolConfig.tools."""
+        return [
+            {"toolSpec": {"name": t.name, "description": t.description, "inputSchema": {"json": t.input_schema}}}
+            for t in self._tools.values()
+        ]
+
+    def call(self, name: str, args: dict) -&gt; tuple[str, bool]:
+        """Run a tool. Returns (text for the model, ok). Never raises."""
+        tool = self._tools.get(name)
+        if tool is None:
+            return f"error: unknown tool {name!r}. Available: {', '.join(self._tools)}", False
+        try:
+            return tool.fn(**args), True
+        except Exception as exc:  # the model gets the message and can try again
+            return f"error: {type(exc).__name__}: {exc}", False</code></pre>
+</li>
+
+<li>
+<p>Write <code>sql_query</code> yourself in <code>tools.py</code>. Signature: <code>def sql_query(sql: str) -> str</code>. Requirements: strip whitespace and a trailing semicolon; raise <code>ValueError("only SELECT statements are allowed")</code> unless it starts with <code>select</code> or <code>with</code> (any case); open <code>DB_PATH</code> read-only; fetch at most <code>MAX_ROWS + 1</code> rows; always close the connection; return JSON text with <code>columns</code>, <code>rows</code> (at most <code>MAX_ROWS</code>) and <code>truncated</code>.</p>
+<details><summary>Compare with my version</summary>
+<pre><code>def sql_query(sql: str) -&gt; str:
+    statement = sql.strip().rstrip(";")
+    if not statement.lower().startswith(("select", "with")):
+        raise ValueError("only SELECT statements are allowed")
+    # mode=ro is the real guard: SQLite itself refuses to write through this connection.
+    db = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    try:
+        cursor = db.execute(statement)
+        columns = [c[0] for c in cursor.description]
+        rows = cursor.fetchmany(MAX_ROWS + 1)
+    finally:
+        db.close()
+    truncated = len(rows) &gt; MAX_ROWS
+    return json.dumps({"columns": columns, "rows": rows[:MAX_ROWS], "truncated": truncated})</code></pre>
+</details>
+</li>
+
+<li>
+<p>Add web search behind the protocol, then a function that builds the registry. The model cannot see your tables, so the schema goes into the tool description.</p>
+<pre><code>SCHEMA_HINT = (
+    "Tables: tasks(id, title, status, due, created_at) where status is 'open' or 'done' and due may be NULL, "
+    "notes(id, body, created_at), "
+    "study_log(id, day, lesson, minutes, xp). Dates are ISO strings such as 2027-01-05."
+)
+
+
+class SearchProvider(Protocol):
+    def search(self, query: str) -&gt; list[dict]: ...
+
+
+class FakeSearch:
+    def __init__(self, pages: dict[str, list[dict]] | None = None):
+        self.pages = pages or {}
+
+    def search(self, query: str) -&gt; list[dict]:
+        for keyword, results in self.pages.items():
+            if keyword in query.lower():
+                return results
+        return []
+
+
+def make_web_search(provider: SearchProvider) -&gt; Callable[[str], str]:
+    def web_search(query: str) -&gt; str:
+        results = provider.search(query)
+        if not results:
+            return "No results."
+        return "\n\n".join(f"{r['title']}\n{r['url']}\n{r['snippet']}" for r in results)
+    return web_search
+
+
+def default_registry(provider: SearchProvider | None = None) -&gt; ToolRegistry:
+    registry = ToolRegistry()
+    registry.register(Tool(
+        "rag_search",
+        "Search the policy and regulation documents. Returns passages with chunk id, title and source URL.",
+        {"type": "object",
+         "properties": {"query": {"type": "string", "description": "What to look for, in plain words."},
+                        "k": {"type": "integer", "description": "How many passages (default 5)."}},
+         "required": ["query"]},
+        rag_search,
+    ))
+    registry.register(Tool(
+        "sql_query",
+        "Run one read-only SELECT against the desk database: the user's tasks, notes and study log. " + SCHEMA_HINT,
+        {"type": "object",
+         "properties": {"sql": {"type": "string", "description": "A single SQLite SELECT statement."}},
+         "required": ["sql"]},
+        sql_query,
+    ))
+    registry.register(Tool(
+        "web_search",
+        "Search the public web. Use only when the documents and the database cannot answer.",
+        {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+        make_web_search(provider or FakeSearch()),
+    ))
+    return registry</code></pre>
+</li>
+
+<li>
+<p>In <code>agent.py</code>, rename <code>run_loop</code> to <code>run_agent(task: str, tools: ToolRegistry, model: Model = call_model) -> str</code> and change three things: pass <code>tools.specs()</code> to the model, replace the direct <code>rag_search</code> call with the line below, and set the result's <code>status</code> from <code>ok</code>. Delete <code>RAG_SEARCH_SPEC</code>.</p>
+<pre><code>text, ok = tools.call(use["name"], use["input"])
+print(f"{use['name']}({use['input']}) -&gt; ok={ok}\n    {text.splitlines()[0][:80]}")
+# ... "status": "success" if ok else "error",</code></pre>
+</li>
+
+<li>
+<p>Create <code>scripts/try_tools.py</code> and run it with <code>uv run python -m scripts.try_tools</code>.</p>
+<pre><code>from nod.agent import run_agent
+from nod.fake_model import ScriptedModel, final_text, tool_use
+from nod.tools import FakeSearch, default_registry
+
+search = FakeSearch({"courier": [{
+    "title": "BlueKite courier service status",
+    "url": "https://example.org/bluekite/status",
+    "snippet": "Deliveries are running 2 to 3 days late this week.",
+}]})
+model = ScriptedModel([
+    tool_use("sql_query", sql="SELECT body, created_at FROM notes WHERE body LIKE '%keyboard%'"),
+    tool_use("sql_query", sql="DELETE FROM notes"),
+    tool_use("web_search", query="BlueKite courier delays"),
+    final_text("Your note says the keyboard is due Thursday by BlueKite. BlueKite reports deliveries running 2 to 3 days late this week."),
+])
+print("answer:", run_agent("Where is my keyboard?", default_registry(search), model))</code></pre>
+<span class="cap">Expected (scripted model, real SQLite)</span>
+<pre class="out"><code>sql_query({'sql': "SELECT body, created_at FROM notes WHERE body LIKE '%keyboard%'"}) -&gt; ok=True
+    {"columns": ["body", "created_at"], "rows": [["Keyboard is coming by BlueKite co
+sql_query({'sql': 'DELETE FROM notes'}) -&gt; ok=False
+    error: ValueError: only SELECT statements are allowed
+web_search({'query': 'BlueKite courier delays'}) -&gt; ok=True
+    BlueKite courier service status
+answer: Your note says the keyboard is due Thursday by BlueKite. BlueKite reports deliveries running 2 to 3 days late this week.</code></pre>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>This statement starts with <code>WITH</code>, so it passes the prefix check:</p>
+
+<pre><code>from nod.tools import default_registry
+print(default_registry().call("sql_query", {"sql": "WITH x AS (SELECT 1) DELETE FROM tasks"}))</code></pre>
+
+<p><strong>Before you run it:</strong> are the eight tasks still there afterwards? What exactly does <code>call</code> return?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>('error: OperationalError: attempt to write a readonly database', False)</code></pre>
+<p>The string check was fooled and the tasks survived anyway, because SQLite refused. In production the same idea is a database user with only <code>SELECT</code> granted.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>What actually stops a write hidden inside a <code>WITH</code> statement?</p>
+    <button>The check for a SELECT prefix</button>
+    <button>The limit of fifty returned rows</button>
+    <button>A connection opened with <code>mode=ro</code> set</button>
+    <button>The registry's try and except block</button>
+    <p class="explain">The prefix check can be bypassed. A read-only connection cannot: SQLite raises "attempt to write a readonly database".</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>A tool raises an exception. What does <code>ToolRegistry.call</code> do?</p>
+    <button>Returns the error text, <code>ok=False</code></button>
+    <button>Raises it to the caller</button>
+    <button>Retries the tool three times</button>
+    <button>Returns an empty string, <code>ok=True</code></button>
+    <p class="explain">The error becomes a tool result with status "error", so the model can read it and correct itself.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>How does <code>FakeSearch</code> satisfy the <code>SearchProvider</code> protocol?</p>
+    <button>It inherits from the protocol class</button>
+    <button>It is registered with a decorator</button>
+    <button>It is listed in <code>pyproject.toml</code> file</button>
+    <button>It has a matching <code>search</code> method</button>
+    <p class="explain">Protocols are structural, like TypeScript interfaces: having the right method is enough.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 12: the retrieved chunks do not contain the answer. What should <code>/ask</code> do?</p>
+    <button>Answer from the model's memory</button>
+    <button>Abstain and say it cannot</button>
+    <button>Return the nearest chunk verbatim</button>
+    <button>Retry with a larger k</button>
+    <p class="explain">Retrieval from <a href="0012-cite-or-say-i-dont-know.html">lesson 12</a>: a grounded system sets <code>abstained</code> and says it does not know. The agent needs the same habit when a tool returns "No results."</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Write <code>tests/test_tools.py</code>. Copy <code>data/desk.db</code> to <code>tmp_path</code> in a fixture and point <code>tools.DB_PATH</code> at the copy with <code>monkeypatch</code>. Cover: a SELECT; a DELETE; the <code>WITH ... DELETE</code> case; two statements in one string; an unknown tool; wrong argument names.</li>
+<li>Write a real <code>SearchProvider</code> for one search API of your choice, with the key in an environment variable. Use it when the key is set; otherwise fall back to <code>FakeSearch</code>.</li>
+<li>Run five mixed questions against Bedrock, worded the way you would say them aloud: "what is due this week", "how many minutes did I study on Tuesday", "what did I note about the exam". Note every SQL error the model made and whether it recovered after reading the error text. If it keeps guessing column names, improve <code>SCHEMA_HINT</code>.</li>
+<li>"This week" and "Tuesday" mean nothing to a model that does not know today's date. Add the date to <code>SYSTEM_PROMPT</code> (build the string when <code>call_model</code> runs, with <code>date.today().isoformat()</code> and the weekday) and ask the same questions again. For my seed rows and Wednesday 6 January 2027, the right answers are four open tasks due from Monday to Sunday and 165 minutes on Tuesday; I got those by running the SQL by hand, not from a model.</li>
+<li><strong>Done when:</strong> the tests pass, one real transcript shows two different tools used for one question, and the day's notes list the SQL mistakes you saw.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>Read <a href="https://www.sqlite.org/uri.html">URI filenames in SQLite</a> for <code>mode=ro</code> and its neighbours, then the tool-definition advice in <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a> (the appendix on prompt engineering your tools). The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the registry in one screen.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a line here is unclear, an error makes no sense, or you want to argue that the prefix check is pointless, ask in the chat. When you finish, tell me your prediction and paste one SQL error the real model recovered from. Next is <a href="0025-stop-confirm-and-structure.html">lesson 25: stop, confirm and structure</a>.</p>
+  <p><button class="mark-done" data-lesson="0024">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

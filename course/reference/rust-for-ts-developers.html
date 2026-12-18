@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Rust for TypeScript developers</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main class="wide">
+
+<header class="lesson-head">
+  <div class="kicker">Reference · week 1 (lessons 3 to 6)</div>
+  <h1>Rust for TypeScript developers</h1>
+  <p class="lede">Everything week 1 used, next to the TypeScript you would have written. Sections: <a href="#data">data</a>, <a href="#behaviour">behaviour</a>, <a href="#ownership">ownership</a>, <a href="#errors">errors</a>, <a href="#iterators">iterators</a>, <a href="#traits">traits and generics</a>, <a href="#modules">modules and tests</a>, <a href="#codes">error codes</a>, <a href="#cargo">cargo</a>.</p>
+</header>
+
+<h2 id="data">Data</h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>Record</td>
+  <td><code>type Rec = { id: number; text: string }</code></td>
+  <td><code>struct Record { id: u32, text: String }</code></td></tr>
+<tr><td>Build a record</td>
+  <td><code>{ id: 0, text: "hi" }</code></td>
+  <td><code>Record { id: 0, text: String::from("hi") }</code></td></tr>
+<tr><td>Closed set</td>
+  <td><code>type Metric = "cosine" | "dot"</code></td>
+  <td><code>enum MetricName { Cosine, Dot }</code>, used as <code>MetricName::Dot</code></td></tr>
+<tr><td>Variant with data</td>
+  <td><code>{ ok: true, value } | { ok: false, error }</code></td>
+  <td><code>enum Result&lt;T, E&gt; { Ok(T), Err(E) }</code></td></tr>
+<tr><td>Mutable binding</td>
+  <td><code>let x = 1</code></td>
+  <td><code>let mut x = 1;</code> (plain <code>let</code> is like <code>const</code>)</td></tr>
+<tr><td>Numbers</td>
+  <td><code>number</code></td>
+  <td><code>u32</code>, <code>u64</code>, <code>usize</code> (lengths, indices), <code>i32</code>, <code>f32</code>, <code>f64</code></td></tr>
+<tr><td>Growable list</td>
+  <td><code>number[]</code></td>
+  <td><code>Vec&lt;f32&gt;</code>, built with <code>vec![1.0, 2.0]</code></td></tr>
+<tr><td>Fixed-size list</td>
+  <td>tuple type <code>[number, number]</code></td>
+  <td>array <code>[f32; 2]</code>, written <code>[1.0, 2.0]</code></td></tr>
+<tr><td>Pair of different types</td>
+  <td><code>[number, Rec]</code></td>
+  <td>tuple <code>(f32, &amp;Record)</code>; parts are <code>.0</code> and <code>.1</code></td></tr>
+<tr><td>Owned text / borrowed text</td>
+  <td><code>string</code></td>
+  <td><code>String</code> / <code>&amp;str</code> (more in week 4)</td></tr>
+<tr><td>Owned path / borrowed path</td>
+  <td><code>string</code></td>
+  <td><code>PathBuf</code> / <code>&amp;Path</code></td></tr>
+<tr><td>No value</td>
+  <td><code>void</code></td>
+  <td><code>()</code></td></tr>
+</table>
+
+<h2 id="behaviour">Behaviour</h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>Methods</td>
+  <td>inside <code>class</code></td>
+  <td>separate <code>impl Type { ... }</code> block</td></tr>
+<tr><td>Receiver</td>
+  <td>implicit <code>this</code></td>
+  <td>explicit <code>&amp;self</code> (borrowed, read-only)</td></tr>
+<tr><td>Return</td>
+  <td><code>return x;</code></td>
+  <td>last expression, no semicolon: <code>x</code></td></tr>
+<tr><td>Branch on a set</td>
+  <td><code>switch</code> (may miss cases)</td>
+  <td><code>match</code> (must cover all; E0004 if not); <code>_ =&gt;</code> is the catch-all</td></tr>
+<tr><td>Build a string</td>
+  <td><code>`${a}: ${b}`</code></td>
+  <td><code>format!("{}: {}", a, b)</code> or <code>format!("{a}: {b}")</code></td></tr>
+<tr><td>Print</td>
+  <td><code>console.log(x)</code></td>
+  <td><code>println!("{}", x)</code>; <code>{:?}</code> with <code>#[derive(Debug)]</code>; <code>{:.4}</code> four decimals; <code>{:&gt;3}</code> right-align in 3</td></tr>
+<tr><td>Loop over indices</td>
+  <td><code>for (let i = 0; i &lt; n; i++)</code></td>
+  <td><code>for i in 0..n</code></td></tr>
+<tr><td>Loop without taking</td>
+  <td><code>for (const r of list)</code></td>
+  <td><code>for r in &amp;list</code></td></tr>
+</table>
+
+<h2 id="ownership">Ownership and borrowing <small>(lesson 3)</small></h2>
+
+<p>TypeScript: assignment and argument passing copy a <em>reference</em>; many names share one object; the garbage collector frees it. Rust: every value has exactly one owner; assignment and argument passing <em>move</em> it; it is freed when the owner goes out of scope (<a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html">Book 4.1</a>).</p>
+
+<table>
+<tr><th>You write</th><th>Meaning</th><th>Caller afterwards</th></tr>
+<tr><td><code>let w = v;</code></td><td>Move: <code>w</code> owns the vector now</td><td><code>v</code> is unusable (E0382)</td></tr>
+<tr><td><code>fn f(xs: Vec&lt;f32&gt;)</code>, <code>f(v)</code></td><td>The function takes ownership</td><td><code>v</code> is unusable</td></tr>
+<tr><td><code>fn f(xs: &amp;[f32])</code>, <code>f(&amp;v)</code></td><td>Shared borrow: look, do not change</td><td>still owns <code>v</code></td></tr>
+<tr><td><code>fn f(xs: &amp;mut Vec&lt;f32&gt;)</code>, <code>f(&amp;mut v)</code></td><td>Mutable borrow: may change it</td><td>still owns <code>v</code>, sees the changes</td></tr>
+<tr><td><code>let w = v.clone();</code></td><td>Explicit deep copy</td><td>both usable; costs an allocation</td></tr>
+<tr><td><code>let b = a;</code> with <code>a: f32</code></td><td><code>Copy</code> type: bits are duplicated</td><td>both usable</td></tr>
+</table>
+
+<p><strong>The rule of references</strong> (<a href="https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html">Book 4.2</a>): at any time, either any number of <code>&amp;</code> readers or exactly one <code>&amp;mut</code> writer, and a reference never outlives what it points to. A borrow ends at the reference's last use.</p>
+
+<p><strong>Slices</strong> (<a href="https://doc.rust-lang.org/book/ch04-03-slices.html">Book 4.3</a>): <code>&amp;[f32]</code> is a pointer plus a length, a view onto values owned elsewhere. <code>&amp;v</code> (whole <code>Vec</code>), <code>&amp;arr</code> (whole array) and <code>&amp;v[0..2]</code> (a part) all fit. A function that only reads a list takes <code>&amp;[T]</code>.</p>
+
+<p><strong>Lifetimes</strong> (lesson 5, <a href="https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html">Book 10.3</a>): a label that says which input a returned reference borrows from. Needed only when the compiler cannot tell, as with two reference inputs and a reference in the output:</p>
+<pre><code>fn top_k&lt;'a&gt;(query: &amp;[f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt;</code></pre>
+
+<h2 id="errors">Errors and absence <small>(lesson 4)</small></h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>Can fail</td>
+  <td><code>throw</code>, invisible in the type</td>
+  <td>return <code>Result&lt;T, E&gt;</code>: <code>Ok(value)</code> or <code>Err(error)</code></td></tr>
+<tr><td>Handle here</td>
+  <td><code>try { } catch (e) { }</code></td>
+  <td><code>match result { Ok(v) =&gt; ..., Err(e) =&gt; ... }</code></td></tr>
+<tr><td>Pass to caller</td>
+  <td>do nothing (it propagates)</td>
+  <td><code>let v = might_fail()?;</code></td></tr>
+<tr><td>Any error type</td>
+  <td><code>unknown</code> in <code>catch</code></td>
+  <td><code>Box&lt;dyn Error&gt;</code> (with <code>use std::error::Error;</code>)</td></tr>
+<tr><td>Fail with a message</td>
+  <td><code>throw new Error("bad")</code></td>
+  <td><code>return Err(String::from("bad"));</code> or <code>Err(format!(...))</code></td></tr>
+<tr><td>Maybe nothing</td>
+  <td><code>T | undefined</code>, <code>null</code></td>
+  <td><code>Option&lt;T&gt;</code>: <code>Some(value)</code> or <code>None</code></td></tr>
+<tr><td>Safe index</td>
+  <td><code>xs[99]</code> gives <code>undefined</code></td>
+  <td><code>xs.get(99)</code> gives <code>None</code>; <code>xs[99]</code> panics</td></tr>
+<tr><td>Absence is an error here</td>
+  <td><code>if (!x) throw ...</code></td>
+  <td><code>option.ok_or("message")?</code></td></tr>
+<tr><td>Fallible <code>main</code></td>
+  <td>uncaught exception</td>
+  <td><code>fn main() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt;</code>, ending in <code>Ok(())</code></td></tr>
+<tr><td>Parse and validate JSON</td>
+  <td><code>JSON.parse(s) as T</code> (unchecked) or zod</td>
+  <td><code>#[derive(Deserialize)]</code> + <code>serde_json::from_str::&lt;T&gt;(&amp;s)?</code></td></tr>
+</table>
+<p>Sources: <a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2</a>, <a href="https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html">Book 6.1</a>, <a href="https://serde.rs/derive.html">serde derive</a>.</p>
+
+<h2 id="iterators">Iterators and closures <small>(lesson 5)</small></h2>
+<table>
+<tr><th>TypeScript</th><th>Rust</th><th>Note</th></tr>
+<tr><td><code>(x) =&gt; x * 2</code></td><td><code>|x| x * 2.0</code></td><td>closure; borrows what it uses from outside</td></tr>
+<tr><td><code>xs.map(f)</code></td><td><code>xs.iter().map(f).collect()</code></td><td>lazy until consumed; annotate the target type</td></tr>
+<tr><td><code>xs.filter(f)</code></td><td><code>xs.iter().filter(f)</code></td><td>closure receives a reference to each item</td></tr>
+<tr><td><code>xs.find(f)</code></td><td><code>xs.iter().find(f)</code></td><td>returns <code>Option</code></td></tr>
+<tr><td><code>xs.reduce((a, x) =&gt; a + x, 0)</code></td><td><code>xs.iter().sum()</code></td><td>annotate: <code>let t: f32 = ...</code></td></tr>
+<tr><td><code>xs.slice(0, n)</code></td><td><code>.take(n)</code> on an iterator; <code>v.truncate(n)</code> on a <code>Vec</code></td><td></td></tr>
+<tr><td>(no built-in)</td><td><code>a.iter().zip(b)</code></td><td>pairs; stops at the shorter</td></tr>
+<tr><td><code>xs.entries()</code></td><td><code>xs.iter().enumerate()</code></td><td><code>(index, item)</code></td></tr>
+<tr><td><code>xs.sort((a, b) =&gt; b - a)</code></td><td><code>xs.sort_by(|a, b| b.total_cmp(a))</code></td><td>floats are not <code>Ord</code> (NaN); <code>sort()</code> will not compile</td></tr>
+</table>
+<p><code>.iter()</code> lends each item (<code>&amp;T</code>); <code>.iter_mut()</code> lends each mutably; <code>.into_iter()</code> on a <code>Vec</code> consumes it and gives owned items. Sources: <a href="https://doc.rust-lang.org/book/ch13-02-iterators.html">Book 13.2</a>, <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html">std Iterator</a>, <a href="https://doc.rust-lang.org/std/primitive.f32.html#method.total_cmp">f32::total_cmp</a>.</p>
+
+<h2 id="traits">Traits and generics <small>(lesson 6)</small></h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>Interface</td>
+  <td><code>interface Metric { score(a, b): number }</code></td>
+  <td><code>trait Metric { fn score(&amp;self, a: &amp;[f32], b: &amp;[f32]) -&gt; f32; }</code></td></tr>
+<tr><td>Implement it</td>
+  <td>have the right shape (structural)</td>
+  <td><code>impl Metric for Cosine { ... }</code> (by name, explicit)</td></tr>
+<tr><td>Bounded generic</td>
+  <td><code>&lt;M extends Metric&gt;(metric: M)</code></td>
+  <td><code>&lt;M: Metric&gt;(metric: &amp;M)</code>; compiled once per type used</td></tr>
+<tr><td>Generated impl</td>
+  <td>(none)</td>
+  <td><code>#[derive(Debug, Clone, Deserialize)]</code></td></tr>
+<tr><td>Any implementer, chosen at run time</td>
+  <td>a value typed as the interface</td>
+  <td><code>Box&lt;dyn Trait&gt;</code>, e.g. <code>Box&lt;dyn Error&gt;</code></td></tr>
+</table>
+<p>Sources: <a href="https://doc.rust-lang.org/book/ch10-01-syntax.html">Book 10.1</a>, <a href="https://doc.rust-lang.org/book/ch10-02-traits.html">Book 10.2</a>.</p>
+
+<h2 id="modules">Modules and tests <small>(lesson 6)</small></h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>A file is a module</td>
+  <td>automatically</td>
+  <td>only once the crate root says <code>mod math;</code> (file <code>src/math.rs</code>)</td></tr>
+<tr><td>Export</td>
+  <td><code>export function dot</code></td>
+  <td><code>pub fn dot</code>; struct fields need their own <code>pub</code></td></tr>
+<tr><td>Import</td>
+  <td><code>import { dot } from "./math"</code></td>
+  <td><code>use crate::math::dot;</code> or <code>use crate::math;</code> then <code>math::dot</code></td></tr>
+<tr><td>Unit test</td>
+  <td><code>test("...", () =&gt; expect(x).toBe(y))</code></td>
+  <td><code>#[test] fn name() { assert_eq!(x, y); }</code></td></tr>
+<tr><td>Where tests live</td>
+  <td><code>math.test.ts</code></td>
+  <td><code>#[cfg(test)] mod tests { use super::*; ... }</code> at the bottom of the same file</td></tr>
+<tr><td>Compare floats</td>
+  <td><code>toBeCloseTo</code></td>
+  <td><code>assert!((a - b).abs() &lt; 1e-6, "got {a}")</code></td></tr>
+</table>
+<p>Sources: <a href="https://doc.rust-lang.org/book/ch07-02-defining-modules-to-control-scope-and-privacy.html">Book 7.2</a>, <a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html">Book 11.1</a>.</p>
+
+<h2 id="vecsearch">The core of vecsearch</h2>
+<pre><code>pub fn dot(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+pub fn norm(a: &amp;[f32]) -&gt; f32 {
+    dot(a, a).sqrt()
+}
+
+pub fn cosine(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    dot(a, b) / (norm(a) * norm(b))
+}
+
+pub fn load(path: &amp;Path) -&gt; Result&lt;Vec&lt;Record&gt;, Box&lt;dyn Error&gt;&gt; {
+    let text = fs::read_to_string(path)?;
+    let records: Vec&lt;Record&gt; = serde_json::from_str(&amp;text)?;
+    Ok(records)
+}
+
+pub fn top_k_by&lt;'a, M: Metric&gt;(
+    metric: &amp;M,
+    query: &amp;[f32],
+    records: &amp;'a [Record],
+    k: usize,
+) -&gt; Vec&lt;(f32, &amp;'a Record)&gt; {
+    let mut scored: Vec&lt;(f32, &amp;Record)&gt; = records
+        .iter()
+        .map(|record| (metric.score(query, &amp;record.vector), record))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&amp;a.0));
+    scored.truncate(k);
+    scored
+}</code></pre>
+
+<h2 id="codes">Error codes met so far</h2>
+<table>
+<tr><th>Code</th><th>Compiler says</th><th>Usual cause</th><th>Usual fix</th></tr>
+<tr><td>E0382</td><td>use (or borrow) of moved value</td><td>used a value after assigning it away or passing it by value</td><td>borrow with <code>&amp;</code>; make the function take <code>&amp;[T]</code></td></tr>
+<tr><td>E0502</td><td>cannot borrow as mutable because it is also borrowed as immutable</td><td>changing a collection while a reference into it is still used</td><td>finish using the reference first</td></tr>
+<tr><td>E0308</td><td>mismatched types</td><td>often a missing <code>?</code>: you have a <code>Result</code>, not the value</td><td>add <code>?</code> or <code>match</code></td></tr>
+<tr><td>E0277</td><td>trait bound not satisfied</td><td><code>?</code> in a function that does not return <code>Result</code>; <code>sort()</code> on floats; a type without the needed <code>impl</code></td><td>read which trait and which type; the message names both</td></tr>
+<tr><td>E0106</td><td>missing lifetime specifier</td><td>returning a reference with two or more reference inputs</td><td>name a lifetime on the input the result borrows from</td></tr>
+<tr><td>E0603</td><td>function is private</td><td>forgot <code>pub</code> after moving code into a module</td><td>add <code>pub</code></td></tr>
+<tr><td>E0004</td><td>non-exhaustive patterns</td><td>a <code>match</code> missing a variant</td><td>add the arm</td></tr>
+</table>
+<p><code>rustc --explain E0382</code> prints the long explanation of any code.</p>
+
+<h2 id="cargo">Cargo</h2>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>cargo new name</code></td><td>Create a project (and a git repository)</td></tr>
+<tr><td><code>cargo build</code></td><td>Compile only; fastest way to see errors</td></tr>
+<tr><td><code>cargo run -- --file x.json -k 3</code></td><td>Compile and run; your program's arguments go after <code>--</code></td></tr>
+<tr><td><code>cargo build --release</code></td><td>Optimised binary in <code>target/release/</code></td></tr>
+<tr><td><code>cargo add serde --features derive</code></td><td>Add a crate at its current version to <code>Cargo.toml</code></td></tr>
+<tr><td><code>cargo test</code>, <code>cargo test cosine</code></td><td>Run all tests, or those whose name contains a word</td></tr>
+<tr><td><code>cargo fmt</code>, <code>cargo clippy</code></td><td>Format; lint</td></tr>
+</table>
+<p>Crate versions used in week 1: serde 1.0.229, serde_json 1.0.154, clap 4.6.10, on Rust 1.97 (edition 2024).</p>
+
+<footer class="lesson-foot">
+  <p>Sources: <a href="https://doc.rust-lang.org/book/">The Rust Programming Language</a>, chapters 4, 6, 7, 9, 10, 11 and 13. From lessons <a href="../lessons/0003-borrow-dont-take.html">3</a>, <a href="../lessons/0004-load-json-or-fail-well.html">4</a>, <a href="../lessons/0005-top-k-from-the-command-line.html">5</a> and <a href="../lessons/0006-test-it-and-make-it-generic.html">6</a>. Rust for services (async, <code>String</code> vs <code>&amp;str</code>, PyO3, axum) continues in the <a href="rust-services-cheatsheet.html">Rust services cheat sheet</a> from week 4. · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+</body>
+</html>

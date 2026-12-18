@@ -1,0 +1,261 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 1 · Set up the toolbox</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 1 · Week 1, day 1 · about 45 minutes</div>
+  <h1>Set up the toolbox</h1>
+  <p class="lede">Ninety days of building start with one day of installing. Every step today ends in a command that proves the tool works, so nothing surprises you in week 2.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span class="now">Toolbox</span><i>→</i>
+  <span>embed.py (Python)</span><i>→</i>
+  <span>embeddings.json</span><i>→</i>
+  <span>vecsearch (Rust)</span>
+</div>
+
+<p>This week you build <code>vecsearch</code>: a Python script turns a hundred sentences into vectors, and a Rust command-line tool finds the most similar ones. That needs Python and Rust toolchains today. Docker and AWS are not used until week 2, but an AWS account takes time to settle (emails, verification, a first bill cycle for alerts), so you open it now and make it safe on day one.</p>
+
+<p><strong>Your win today:</strong> eight proof commands that all print what they should, ending with a sentence written by a model on Amazon Bedrock in your own terminal, in an account that has MFA on the root user and a $10 budget alert.</p>
+
+<h2>1. The tools, in npm terms</h2>
+
+<table>
+<tr><th>You know</th><th>Here</th><th>What it does</th></tr>
+<tr><td><code>nvm</code> + <code>npm</code> + <code>npx</code></td><td><code>uv</code></td><td>Installs Python itself, creates the project, adds packages, runs scripts (<a href="https://docs.astral.sh/uv/guides/projects/">uv: Working on projects</a>)</td></tr>
+<tr><td><code>nvm</code></td><td><code>rustup</code></td><td>Installs and updates the Rust toolchain (<a href="https://www.rust-lang.org/tools/install">Install Rust</a>)</td></tr>
+<tr><td><code>npm</code> + <code>tsc</code></td><td><code>cargo</code></td><td>Builds, runs, tests, adds crates. You have used it already.</td></tr>
+<tr><td>a second machine</td><td>Docker</td><td>Runs Qdrant in week 2 and ships your services in week 5</td></tr>
+<tr><td>a cloud dashboard</td><td>AWS CLI</td><td>Talks to your AWS account from the terminal</td></tr>
+</table>
+
+<p>One difference from Node matters straight away: with <code>uv</code> there is no global <code>pip install</code>. Every project has its own environment in <code>.venv</code>, the way every Node project has its own <code>node_modules</code>.</p>
+
+<h2>2. Three AWS safety rules</h2>
+
+<p>An AWS account is a credit card with an API. Three habits keep it boring.</p>
+
+<ul>
+  <li><strong>The root user is for emergencies.</strong> The email and password you sign up with are the root user. AWS's own setup guide says not to use it for daily tasks and to turn on MFA for it (<a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/getting-started-account-iam.html">IAM: Setting up your AWS account</a>). You do both today.</li>
+  <li><strong>A budget warns; it does not stop anything.</strong> AWS Budgets sends email when spend passes, or is forecast to pass, your amount. Its data is refreshed a few times a day, so charges can run past the threshold before the email arrives (<a href="https://docs.aws.amazon.com/cost-management/latest/userguide/budgets-managing-costs.html">Managing your costs with AWS Budgets</a>). The alert is a smoke detector, not a sprinkler.</li>
+  <li><strong>No long-lived keys on disk.</strong> You will sign the CLI in with <code>aws login</code>, which uses your console sign-in and hands out temporary credentials (<a href="https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-sign-in.html">AWS CLI: Login using console credentials</a>). There is then no secret access key to leak into a git repo.</li>
+</ul>
+
+<p class="note udemy"><strong>Udemy:</strong> this lesson gives you the steps, not the theory. For why they matter (the shared responsibility model, IAM users, roles and policies, how AWS pricing and budgets work), watch the sections on security, identity and governance and on billing and pricing in your AI Practitioner course when you start it on Dec 14.</p>
+
+<h2>3. How Bedrock model access works now</h2>
+
+<p>Amazon Bedrock is the AWS service that serves foundation models behind one API. Older tutorials show a "Model access" page where you tick boxes and wait. That step is gone for most models: access is on by default, and the first call to a third-party model starts its subscription in the background. Three things can still block you: the account needs a valid payment method, your user needs AWS Marketplace permissions the first time, and Anthropic models released before Claude Opus 4.7 need a one-time use-case form (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html">Bedrock: Access foundation models</a>). You will not pick a model from a tutorial. You will list the ones your account can call and choose from that list.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> what a foundation model is, and how to choose between the models on Bedrock, is covered in the sections on foundation model basics and Amazon Bedrock in your AI Practitioner course.</p>
+
+<h2>Build it</h2>
+
+<p>Work top to bottom. Do not move on until the proof command for a step prints something sensible. The outputs marked "from my machine" are from the Linux box these lessons were tested on; your Mac will show a different platform and possibly newer versions.</p>
+
+<ol class="steps">
+
+<li>
+<p><strong>uv.</strong> Install it with the command on <a href="https://docs.astral.sh/uv/getting-started/installation/">uv's installation page</a>, open a new terminal, then let uv install Python 3.13 and prove both.</p>
+<pre><code>uv --version
+uv python install 3.13
+uv run --no-project python --version</code></pre>
+<span class="cap">From my machine</span>
+<pre class="out"><code>uv 0.11.32 (x86_64-unknown-linux-gnu)
+Python 3.13.18</code></pre>
+</li>
+
+<li>
+<p><strong>Rust.</strong> You already have <code>rustup</code> from your Rust workspace. Update it: this course uses the 2024 edition, which needs Rust 1.85 or later.</p>
+<pre><code>rustup update stable
+rustc --version
+cargo --version
+cargo clippy --version
+cargo fmt --version</code></pre>
+<span class="cap">From my machine</span>
+<pre class="out"><code>rustc 1.97.0 (2d8144b78 2026-07-07)
+cargo 1.97.0 (c980f4866 2026-06-30)
+clippy 0.1.97 (2d8144b788 2026-07-07)
+rustfmt 1.9.0-stable (2d8144b788 2026-07-07)</code></pre>
+</li>
+
+<li>
+<p><strong>Docker.</strong> Install Docker Desktop (<a href="https://docs.docker.com/desktop/setup/install/mac-install/">Install Docker Desktop on Mac</a>), start it, then run the smallest container there is.</p>
+<pre><code>docker --version
+docker run --rm hello-world</code></pre>
+<p>The second command downloads a tiny image and prints a short greeting that begins with "Hello from Docker!". If it says it cannot connect to the Docker daemon, Docker Desktop is not running yet.</p>
+</li>
+
+<li>
+<p><strong>AWS account, root MFA.</strong> Create the account at <a href="https://aws.amazon.com/">aws.amazon.com</a> with an email address you will keep. Then, still signed in as root: account name (top right) → <em>Security credentials</em> → <em>Multi-factor authentication</em> → <em>Assign MFA device</em>. Use an authenticator app or a passkey. Official steps: <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/enable-virt-mfa-for-root.html">Enable a virtual MFA device for the root user</a>.</p>
+<p><em>Proof:</em> sign out, sign in as root again, and you are asked for the MFA code.</p>
+</li>
+
+<li>
+<p><strong>The $10 budget alert.</strong> Still as root, open <em>Billing and Cost Management</em> → <em>Budgets</em> → <em>Create budget</em> → <em>Use a template (simplified)</em> → <em>Monthly cost budget</em>. Set the amount to 10 USD and enter your email address. Official steps: <a href="https://docs.aws.amazon.com/cost-management/latest/userguide/budget-templates.html">Creating a budget from a template</a>.</p>
+<p><em>Proof:</em> the budget appears in the Budgets list with your amount. You will prove it from the terminal in step 7.</p>
+</li>
+
+<li>
+<p><strong>A user for daily work.</strong> In the IAM console create one IAM user for yourself with console access, attach the <code>AdministratorAccess</code> policy, and turn on MFA for it too (<a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/id_users_create.html">Create an IAM user</a>). Sign out of root. From now on you sign in as this user, and root stays in the drawer.</p>
+<p class="note">AWS recommends IAM Identity Center over IAM users for people, and its console keeps nudging that way. For a one-person learning account, one IAM user with MFA and no access keys is a reasonable start. If the console will not give a new IAM user a console password, stop and tell me: we will set up Identity Center together instead.</p>
+</li>
+
+<li>
+<p><strong>AWS CLI.</strong> Install version 2 (<a href="https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html">Installing the AWS CLI</a>). <code>aws login</code> needs 2.32.0 or later. It opens your browser; sign in as the IAM user from step 6 and choose a region when asked (<code>us-east-1</code> has the widest model catalogue; <code>ap-south-1</code> is Mumbai).</p>
+<pre><code>aws --version
+aws login
+aws sts get-caller-identity
+aws budgets describe-budgets --account-id $(aws sts get-caller-identity --query Account --output text)</code></pre>
+<p>I could not run these: the test machine has no AWS account. <code>get-caller-identity</code> should print a small JSON object with your twelve-digit <code>Account</code> and an <code>Arn</code> that ends in your IAM user name, not <code>:root</code>. <code>describe-budgets</code> should list your monthly budget with a limit of 10 USD. If <code>aws login</code> is refused for your user, attach the <code>SignInLocalDevelopmentAccess</code> policy that the login page in the docs names.</p>
+</li>
+
+<li>
+<p><strong>Bedrock.</strong> List the text models your account can call on demand, pick a small cheap one from <em>your</em> list, and ask it for one sentence. Replace <code>MODEL_ID</code> with the id you picked.</p>
+<pre><code>aws bedrock list-foundation-models \
+  --by-output-modality TEXT --by-inference-type ON_DEMAND \
+  --query 'modelSummaries[].{id:modelId,provider:providerName}' --output table
+
+aws bedrock-runtime converse --model-id MODEL_ID \
+  --messages '[{"role":"user","content":[{"text":"Say hello in five words."}]}]'</code></pre>
+<p>Not run here either. The first command prints a table of ids and providers (<a href="https://docs.aws.amazon.com/cli/latest/reference/bedrock/list-foundation-models.html">CLI reference</a>). The second should print JSON containing an <code>output</code> message with the model's text and a <code>usage</code> block with token counts. An <code>AccessDeniedException</code> on the first try usually means the subscription is still being set up or the use-case form is missing: section 3 lists the causes. If the error mentions an inference profile, run <code>aws bedrock list-inference-profiles</code> and use the profile id for that model instead. Write the id that worked into your notes: it becomes <code>BEDROCK_MODEL_ID</code> in week 2.</p>
+</li>
+
+<li>
+<p><strong>Repo template.</strong> Your turn, from requirements only. Create a public GitHub repository called <code>project-template</code> and mark it as a template (<a href="https://docs.github.com/en/repositories/creating-and-managing-repositories/creating-a-template-repository">GitHub: Creating a template repository</a>). All three projects start from it. It needs:</p>
+<ul>
+  <li>a <code>README.md</code> skeleton with the headings a hiring manager scans for,</li>
+  <li>a <code>.gitignore</code> that covers Rust builds, Python environments, secrets and downloaded data,</li>
+  <li>a <code>.env.example</code> naming the two variables from step 8, with no real values,</li>
+  <li>a licence.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>gh repo create project-template --public --clone --license mit --add-readme
+cd project-template
+# write the three files below, commit, push, then:
+gh repo edit --template</code></pre>
+<span class="cap">.gitignore</span>
+<pre><code>target/
+.venv/
+__pycache__/
+.env
+data/raw/
+.DS_Store</code></pre>
+<span class="cap">.env.example</span>
+<pre><code>AWS_REGION=
+BEDROCK_MODEL_ID=</code></pre>
+<span class="cap">README.md headings</span>
+<pre><code># Project name
+One sentence: what it does and for whom.
+
+## Demo
+## Architecture
+## Results (numbers, not adjectives)
+## Run it
+## What I would do next</code></pre>
+<p>I checked the <code>gh</code> flags against <code>gh</code> 2.89 but did not create a repository.</p>
+</details>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Later this week you will add the <code>fastembed</code> package to one project. Suppose that is done. From some <em>other</em> folder you run:</p>
+
+<pre><code>uv run --no-project python -c "import fastembed"</code></pre>
+
+<p><strong>Before you run it:</strong> does the import work, the way a globally installed npm package would?</p>
+
+<details>
+<summary>Run it now and compare (the answer is the same today)</summary>
+<pre class="err"><code>Traceback (most recent call last):
+  File "&lt;string&gt;", line 1, in &lt;module&gt;
+    import fastembed
+ModuleNotFoundError: No module named 'fastembed'</code></pre>
+<p>Packages added with <code>uv add</code> live in that project's <code>.venv</code> and nowhere else. It is <code>require("express")</code> outside the project that installed it. When Python cannot find a module you know you added, the first question is always: which environment am I in?</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Answer from memory, without scrolling up.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>Your month-to-date AWS spend passes the $10 budget. What does AWS do?</p>
+    <button>Stops every running service</button>
+    <button>Sends you an email</button>
+    <button>Blocks all new requests</button>
+    <button>Closes the whole account</button>
+    <p class="explain">A budget notifies. It caps nothing, and its data lags by hours, so you still have to switch things off yourself.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>What should the <code>Arn</code> from <code>aws sts get-caller-identity</code> end with on a normal working day?</p>
+    <button>The word <code>root</code></button>
+    <button>Your email address</button>
+    <button>The region name</button>
+    <button>Your IAM user</button>
+    <p class="explain">Daily work happens as the IAM user. If you see <code>:root</code>, you signed in with the account email; sign out and use the IAM user.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Which Node tools does <code>uv</code> replace for Python?</p>
+    <button><code>nvm</code>, <code>npm</code> and <code>npx</code></button>
+    <button><code>tsc</code>, <code>eslint</code> and <code>jest</code></button>
+    <button><code>express</code>, <code>zod</code> and <code>axios</code></button>
+    <button><code>webpack</code>, <code>vite</code> and <code>babel</code></button>
+    <p class="explain">It installs the interpreter, manages the project's packages and lockfile, and runs scripts inside the project's environment.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From your Rust workspace: a <code>match</code> on an enum leaves out one variant. What happens?</p>
+    <button>It panics when run</button>
+    <button>It returns unit silently</button>
+    <button>It fails to compile</button>
+    <button>It picks the first</button>
+    <p class="explain">This reaches back to the lesson on modelling an event in your Rust workspace: matches are exhaustive, so a missing variant is compile error E0004. You will lean on that again in lesson 4.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Finish any step above that is waiting on an email or a verification. AWS account activation and the first Bedrock subscription can each take a while; start them early and come back.</li>
+  <li>Confirm the budget: the Budgets page shows 10 USD and your email as the alert recipient. Budget emails come from AWS, so check that the first one does not land in spam.</li>
+  <li>Push <code>project-template</code> and check that the green "Use this template" button shows on its GitHub page.</li>
+  <li>Make a note called <code>toolbox.md</code> in your own notes with the version each proof command printed, your AWS region, and the Bedrock model id that answered. You will copy from it for weeks.</li>
+  <li>If time is left, skim chapters 1 to 3 of the <a href="https://doc.rust-lang.org/book/">Rust Book</a> as revision. Tomorrow's reading is chapter 4, and it is the one that matters.</li>
+</ul>
+
+<p><strong>Done when:</strong> all eight proof commands pass, root sign-in asks for MFA, the budget exists, and a Bedrock model has answered you in the terminal. If Bedrock access is still pending tonight, that is fine; write down the exact error and carry on tomorrow, because nothing needs it before week 2.</p>
+
+<h2>Read next</h2>
+
+<p>The one page worth reading end to end today is <a href="https://docs.astral.sh/uv/guides/projects/">Working on projects</a> in the uv docs: it is short, and tomorrow starts with <code>uv init</code>.</p>
+
+<p>Two sheets to keep open from tomorrow: <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> and <a href="../reference/rust-for-ts-developers.html">Rust for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If an installer fails, an AWS screen looks different from what I describe (consoles change often), or a proof command prints something odd, paste it into the chat. When the checklist is green, tell me which Bedrock model answered, and go on to <a href="0002-embed-a-hundred-sentences.html">lesson 2: embed a hundred sentences</a>.</p>
+  <p><button class="mark-done" data-lesson="0001">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

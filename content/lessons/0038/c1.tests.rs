@@ -1,76 +1,98 @@
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
-    /// A new Metrics renders every counter as zero and a rate of 0.0, with no division by zero.
+    /// A new Metrics renders every counter as zero, and the mean is 0.0 with no division by zero.
     #[test]
     fn fresh_metrics_are_all_zero() {
         let m = Metrics::default();
-        let rate = m.tokens_per_second();
-        assert!(rate == 0.0, "with no time recorded the rate must be 0.0, got {rate} (NaN or inf means you divided by zero)");
+        let mean = m.mean_predict_micros();
+        assert!(mean == 0.0, "with no predictions the mean must be 0.0, got {mean} (NaN means you divided by zero)");
         let text = m.render();
-        assert!(text.contains("tinyserve_requests_total 0\n"), "expected a zero request counter, got:\n{text}");
-        assert!(text.contains("tinyserve_tokens_per_second 0.0\n"), "expected a rate of 0.0, got:\n{text}");
+        assert!(text.contains("mirror_frames_total 0\n"), "expected a zero frame counter, got:\n{text}");
+        assert!(text.contains("mirror_predict_seconds_sum 0.000000\n"), "expected a sum of 0.000000, got:\n{text}");
+        assert!(text.contains("mirror_connections 0\n"), "expected no connections, got:\n{text}");
     }
 
-    /// The lesson's test: two good requests and one error give 3 requests, 1 error, 50 tokens and 50.0 tokens per second.
+    /// frame adds one, dropped adds n, predicted adds one prediction.
     #[test]
-    fn tokens_per_second_is_tokens_over_generation_time() {
+    fn the_three_recorders_count() {
         let m = Metrics::default();
-        m.record_ok(10, 30, Duration::from_millis(500));
-        m.record_ok(10, 20, Duration::from_millis(500));
-        m.record_error();
+        for _ in 0..7 {
+            m.frame();
+        }
+        m.dropped(3);
+        m.dropped(1);
+        m.predicted(Duration::from_micros(2));
+        m.predicted(Duration::from_micros(4));
+        m.predicted(Duration::from_micros(6));
         let text = m.render();
-        assert!(text.contains("tinyserve_requests_total 3\n"), "an error is a request too, got:\n{text}");
-        assert!(text.contains("tinyserve_errors_total 1\n"), "got:\n{text}");
-        assert!(text.contains("tinyserve_completion_tokens_total 50\n"), "got:\n{text}");
-        assert!(text.contains("tinyserve_tokens_per_second 50.0\n"), "50 tokens in 1.0 s is 50.0, got:\n{text}");
+        assert!(text.contains("mirror_frames_total 7\n"), "7 frames, got:\n{text}");
+        assert!(text.contains("mirror_dropped_total 4\n"), "3 + 1 dropped, got:\n{text}");
+        assert!(text.contains("mirror_predict_seconds_count 3\n"), "3 predictions, got:\n{text}");
+        let mean = m.mean_predict_micros();
+        assert!((mean - 4.0).abs() < 1e-9, "2, 4 and 6 microseconds average 4.0, got {mean}");
     }
 
-    /// The rate is completion tokens over generation time: prompt tokens and failed requests do not change it.
+    /// Time is kept in nanoseconds, so a prediction of 300 ns is not rounded down to nothing.
     #[test]
-    fn rate_ignores_prompt_tokens_and_errors() {
+    fn short_predictions_are_not_lost() {
         let m = Metrics::default();
-        m.record_ok(5000, 13, Duration::from_millis(130));
-        m.record_error();
-        m.record_error();
-        let rate = m.tokens_per_second();
-        assert!((rate - 100.0).abs() < 1e-6, "13 tokens in 0.130 s is 100 per second, got {rate}");
+        for _ in 0..1000 {
+            m.predicted(Duration::from_nanos(300));
+        }
+        let mean = m.mean_predict_micros();
+        assert!((mean - 0.3).abs() < 1e-9, "1000 predictions of 300 ns average 0.3 microseconds, got {mean}. Did you use as_micros or as_millis?");
+        let text = m.render();
+        assert!(text.contains("mirror_predict_seconds_sum 0.000300\n"), "300,000 ns is 0.000300 s, got:\n{text}");
     }
 
-    /// Durations are kept in microseconds, so a 1.5 ms generation is not rounded down to zero.
-    #[test]
-    fn short_generations_are_not_lost() {
-        let m = Metrics::default();
-        m.record_ok(1, 3, Duration::from_micros(1500));
-        let rate = m.tokens_per_second();
-        assert!((rate - 2000.0).abs() < 1e-6, "3 tokens in 1500 microseconds is 2000 per second, got {rate}. Did you use as_millis or as_secs?");
-    }
-
-    /// render gives exactly twelve lines: a TYPE line before each of the six metrics, in the lesson's order.
+    /// render gives exactly the nine lines of the brief, in order.
     #[test]
     fn render_is_the_exact_prometheus_text() {
-        let m = Metrics::default();
-        m.record_ok(61, 13, Duration::from_micros(131_519));
-        m.record_ok(61, 13, Duration::from_micros(131_519));
-        let want = "# TYPE tinyserve_requests_total counter\n\
-                    tinyserve_requests_total 2\n\
-                    # TYPE tinyserve_errors_total counter\n\
-                    tinyserve_errors_total 0\n\
-                    # TYPE tinyserve_prompt_tokens_total counter\n\
-                    tinyserve_prompt_tokens_total 122\n\
-                    # TYPE tinyserve_completion_tokens_total counter\n\
-                    tinyserve_completion_tokens_total 26\n\
-                    # TYPE tinyserve_generation_seconds_total counter\n\
-                    tinyserve_generation_seconds_total 0.263\n\
-                    # TYPE tinyserve_tokens_per_second gauge\n\
-                    tinyserve_tokens_per_second 98.8\n";
+        let m = Arc::new(Metrics::default());
+        for _ in 0..5 {
+            m.frame();
+        }
+        m.dropped(2);
+        m.predicted(Duration::from_nanos(1_500));
+        m.predicted(Duration::from_nanos(2_500));
+        m.predicted(Duration::from_nanos(996_000));
+        let _open = ConnectionGuard::new(m.clone());
+        let want = "# TYPE mirror_frames_total counter\n\
+                    mirror_frames_total 5\n\
+                    # TYPE mirror_dropped_total counter\n\
+                    mirror_dropped_total 2\n\
+                    # TYPE mirror_predict_seconds summary\n\
+                    mirror_predict_seconds_sum 0.001000\n\
+                    mirror_predict_seconds_count 3\n\
+                    # TYPE mirror_connections gauge\n\
+                    mirror_connections 1\n";
         let got = m.render();
-        assert_eq!(got, want, "seconds need three decimals, the rate one decimal, and only the rate is a gauge");
+        assert_eq!(got, want, "the sum needs six decimals, the summary has one TYPE line, and only connections is a gauge");
     }
 
-    /// Eight threads recording at once lose no updates: every one of the 8,000 requests is counted.
+    /// A guard counts a connection up when made and down when dropped, even on an early return.
+    #[test]
+    fn the_guard_counts_up_and_down() {
+        fn serve(metrics: Arc<Metrics>, fail_early: bool) -> Result<(), String> {
+            let _open = ConnectionGuard::new(metrics.clone());
+            if !metrics.render().contains("mirror_connections 1\n") {
+                return Err("the gauge should read 1 while the guard is held".to_string());
+            }
+            if fail_early {
+                return Err("the browser went away".to_string()); // the guard is dropped here too
+            }
+            Ok(())
+        }
+        let m = Arc::new(Metrics::default());
+        assert_eq!(serve(m.clone(), false), Ok(()));
+        assert!(m.render().contains("mirror_connections 0\n"), "after a normal return the gauge should be back at 0, got:\n{}", m.render());
+        assert_eq!(serve(m.clone(), true), Err("the browser went away".to_string()));
+        assert!(m.render().contains("mirror_connections 0\n"), "after an early return the gauge should be back at 0, got:\n{}", m.render());
+    }
+
+    /// Eight threads recording at once lose no updates: all 8,000 frames and predictions are counted.
     #[test]
     fn many_threads_lose_no_updates() {
         let m = Arc::new(Metrics::default());
@@ -78,20 +100,22 @@ mod tests {
             for _ in 0..8 {
                 let m = Arc::clone(&m);
                 scope.spawn(move || {
+                    let _open = ConnectionGuard::new(m.clone());
                     for i in 0..1000 {
+                        m.frame();
                         if i % 10 == 0 {
-                            m.record_error();
-                        } else {
-                            m.record_ok(2, 3, Duration::from_micros(10));
+                            m.dropped(2);
                         }
+                        m.predicted(Duration::from_nanos(500));
                     }
                 });
             }
         });
         let text = m.render();
-        assert!(text.contains("tinyserve_requests_total 8000\n"), "expected 8000 requests, got:\n{text}");
-        assert!(text.contains("tinyserve_errors_total 800\n"), "expected 800 errors, got:\n{text}");
-        assert!(text.contains("tinyserve_prompt_tokens_total 14400\n"), "expected 7200 x 2 prompt tokens, got:\n{text}");
-        assert!(text.contains("tinyserve_completion_tokens_total 21600\n"), "expected 7200 x 3 completion tokens, got:\n{text}");
+        assert!(text.contains("mirror_frames_total 8000\n"), "expected 8000 frames, got:\n{text}");
+        assert!(text.contains("mirror_dropped_total 1600\n"), "expected 800 x 2 dropped, got:\n{text}");
+        assert!(text.contains("mirror_predict_seconds_count 8000\n"), "expected 8000 predictions, got:\n{text}");
+        assert!(text.contains("mirror_predict_seconds_sum 0.004000\n"), "8000 x 500 ns is 0.004 s, got:\n{text}");
+        assert!(text.contains("mirror_connections 0\n"), "all eight guards were dropped, got:\n{text}");
     }
 }

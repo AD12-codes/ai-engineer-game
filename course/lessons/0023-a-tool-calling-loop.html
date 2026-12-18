@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 23 · A tool-calling loop</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 23 · Week 6, day 36 · about 40 minutes</div>
+  <h1>A tool-calling loop</h1>
+  <p class="lede">A model cannot run code. It can only ask you to. Today you write the thirty lines that listen for the request, run the function and hand the result back.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Voice in (week 8)</span><i>→</i>
+  <span class="now">Loop: model ⇄ tool</span><i>→</i>
+  <span>Tool registry</span><i>→</i>
+  <span>Limits and confirmation</span><i>→</i>
+  <span>MCP server (Rust)</span><i>→</i>
+  <span>Voice out (week 8)</span><i>→</i>
+  <span>Thumbs-up and evals (week 8)</span>
+</div>
+
+<p>Project 2, <code>nod</code>, is a desk assistant for one person: you. It answers by looking things up: in your <code>ragdocs</code> service, in a small database of your tasks, notes and study log, on the web. In week 8 you will speak to it, it will answer aloud, and it will wait for a thumbs-up on camera before it changes anything. Until then you type the task, because the loop underneath is the same and typed text is easier to test. In <a href="0011-ask-with-bedrock.html">lesson 11</a> your code searched and then called the model once. From today the model decides when to search, and your code obeys inside a loop.</p>
+
+<p><strong>Your win today:</strong> a script where the model asks for <code>rag_search</code>, your loop runs it against ragdocs, and the model answers from what came back. You will see every message of that exchange printed.</p>
+
+<h2>1. Tool use is a request, not an action</h2>
+
+<p>You send the model a list of tools: a name, a description and a JSON Schema for the arguments. If the model wants one, it does not answer in prose. It returns a <code>toolUse</code> block with the tool's name and arguments, and the response's <code>stopReason</code> is <code>tool_use</code>. Nothing has been run. Your program runs the function and sends the output back in a <code>toolResult</code> block, and the model continues (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html">Bedrock user guide: tool use</a>).</p>
+
+<p>A message's <code>content</code> is a list of blocks, and each block has exactly one key that says what it is. You know this shape from TypeScript as a union that you narrow with <code>in</code>. Python has the same test, without the compiler checking it for you.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>type Block =
+  | { text: string }
+  | { toolUse: { toolUseId: string;
+        name: string; input: unknown } }
+  | { toolResult: { toolUseId: string;
+        content: Block[] } };
+
+if ("toolUse" in block) {
+  run(block.toolUse.name);
+}</code></pre>
+</div>
+<div><span class="cap">Python</span>
+<pre><code># plain dicts, as boto3 returns them
+block = {"toolUse": {
+    "toolUseId": "tu_1",
+    "name": "rag_search",
+    "input": {"query": "KYC"},
+}}
+
+if "toolUse" in block:
+    run(block["toolUse"]["name"])</code></pre>
+</div>
+</div>
+
+<p class="note udemy"><strong>Udemy:</strong> the exam covers <em>Amazon Bedrock Agents</em>, the managed service that runs a loop like this for you. Watch the section on Bedrock Agents and action groups in your AI Practitioner course; here you build the loop by hand.</p>
+
+<h2>2. One round trip is four messages</h2>
+
+<table>
+<tr><th>#</th><th>Role</th><th>Content</th><th>stopReason</th></tr>
+<tr><td>1</td><td><code>user</code></td><td><code>text</code>: the task</td><td></td></tr>
+<tr><td>2</td><td><code>assistant</code></td><td><code>toolUse</code>: name, input, an id</td><td><code>tool_use</code></td></tr>
+<tr><td>3</td><td><code>user</code></td><td><code>toolResult</code>: the same id, your output</td><td></td></tr>
+<tr><td>4</td><td><code>assistant</code></td><td><code>text</code>: the answer</td><td><code>end_turn</code></td></tr>
+</table>
+
+<p>Two things surprise people. The tool result travels in a <code>user</code> message, because there are only two roles and the result comes from your side. And the model keeps no memory between calls: every call sends the whole list again, so the loop's job is to keep appending to one <code>messages</code> list (<a href="https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html">Converse API reference</a>).</p>
+
+<h2>3. Put the model behind one function</h2>
+
+<p>Everything that talks to AWS goes into one function, <code>call_model(messages, tools)</code>, which returns the raw Converse response. The loop takes that function as a parameter, so a test can pass a different one that returns prepared responses. Rust needed a trait for this in <a href="0006-test-it-and-make-it-generic.html">lesson 6</a>; in Python a function type is enough.</p>
+
+<p>The type is one line: <code>Model = Callable[[list[dict], list[dict]], dict]</code>, which in TypeScript would be <code>type Model = (messages: Message[], tools: ToolSpec[]) =&gt; ConverseResponse</code>.</p>
+
+<h2>Build it</h2>
+
+<p>Versions used when this lesson was written: Python 3.13, boto3 1.44.12, httpx 0.29.0, pytest 9.2.0. Start ragdocs first (<code>docker compose up</code> in <code>ragdocs/</code>), because the tool calls its <code>/search</code>.</p>
+
+<ol class="steps">
+
+<li>
+<p>In the <code>nod</code> repo you created yesterday, set up the project and the package folder. This is the same layout as ragdocs.</p>
+<pre><code>uv init --python 3.13
+uv add boto3 httpx
+uv add --dev pytest
+mkdir nod scripts tests
+touch nod/__init__.py</code></pre>
+<p>Add this to the end of <code>pyproject.toml</code> so tests can import the package:</p>
+<pre><code>[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]</code></pre>
+</li>
+
+<li>
+<p>Create <code>nod/llm.py</code>. This is the only file that imports boto3.</p>
+<pre><code>import os
+from collections.abc import Callable
+
+import boto3
+
+# (messages, tools) -&gt; a Converse response dict
+Model = Callable[[list[dict], list[dict]], dict]
+
+SYSTEM_PROMPT = (
+    "You are Nod, a desk assistant for one person. "
+    "Use the tools to look things up; do not guess. "
+    "When you have what you need, answer briefly and name your sources."
+)
+
+_client = None
+
+
+def call_model(messages: list[dict], tools: list[dict]) -&gt; dict:
+    global _client
+    if _client is None:
+        _client = boto3.client("bedrock-runtime", region_name=os.environ["AWS_REGION"])
+    request = {
+        "modelId": os.environ["BEDROCK_MODEL_ID"],
+        "system": [{"text": SYSTEM_PROMPT}],
+        "messages": messages,
+        "inferenceConfig": {"maxTokens": 1024, "temperature": 0},
+    }
+    if tools:
+        request["toolConfig"] = {"tools": tools}
+    return _client.converse(**request)</code></pre>
+</li>
+
+<li>
+<p>Create <code>nod/fake_model.py</code>: two helpers that build responses in the Converse shape, and a class that replays them. An object with a <code>__call__</code> method can be called like a function, so a <code>ScriptedModel</code> fits the <code>Model</code> type.</p>
+<pre><code>import copy
+import itertools
+
+_ids = itertools.count(1)
+
+
+def tool_use(name: str, **input) -&gt; dict:
+    return {
+        "output": {"message": {"role": "assistant", "content": [
+            {"toolUse": {"toolUseId": f"tu_{next(_ids)}", "name": name, "input": input}},
+        ]}},
+        "stopReason": "tool_use",
+        "usage": {"inputTokens": 100, "outputTokens": 20, "totalTokens": 120},
+    }
+
+
+def final_text(text: str) -&gt; dict:
+    return {
+        "output": {"message": {"role": "assistant", "content": [{"text": text}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 100, "outputTokens": 20, "totalTokens": 120},
+    }
+
+
+class ScriptedModel:
+    """Returns the given responses in order and records what it was sent."""
+
+    def __init__(self, turns: list[dict]):
+        self.turns = list(turns)
+        self.seen: list[list[dict]] = []
+
+    def __call__(self, messages: list[dict], tools: list[dict]) -&gt; dict:
+        self.seen.append(copy.deepcopy(messages))
+        if not self.turns:
+            raise AssertionError("ScriptedModel ran out of turns")
+        return self.turns.pop(0)</code></pre>
+</li>
+
+<li>
+<p>Create <code>nod/agent.py</code> with the tool's description for the model. The description is a prompt: the model chooses tools by reading it.</p>
+<pre><code>import os
+
+import httpx
+
+from nod.llm import Model, call_model
+
+RAGDOCS_URL = os.environ.get("RAGDOCS_URL", "http://localhost:8000")
+
+RAG_SEARCH_SPEC = {
+    "toolSpec": {
+        "name": "rag_search",
+        "description": "Search the document corpus. Returns passages with a title and source URL.",
+        "inputSchema": {"json": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "What to look for, in plain words."},
+                "k": {"type": "integer", "description": "How many passages (default 5)."},
+            },
+            "required": ["query"],
+        }},
+    }
+}</code></pre>
+<p>Now write the function yourself, below the spec. Signature: <code>def rag_search(query: str, k: int = 5) -> str</code>. Requirements: POST <code>{"query", "k", "mode": "hybrid"}</code> to <code>{RAGDOCS_URL}/search</code> with a 10 second timeout; raise on a non-2xx status; return <code>"No results."</code> for an empty list; otherwise one block of text per hit with the chunk id in square brackets, the title, the source URL and the text, separated by blank lines. It returns text because a model reads text.</p>
+<details><summary>Compare with my version</summary>
+<pre><code>def rag_search(query: str, k: int = 5) -&gt; str:
+    response = httpx.post(f"{RAGDOCS_URL}/search", json={"query": query, "k": k, "mode": "hybrid"}, timeout=10)
+    response.raise_for_status()
+    hits = response.json()["results"]
+    if not hits:
+        return "No results."
+    return "\n\n".join(f"[{h['chunk_id']}] {h['title']}\nsource: {h['source']}\n{h['text']}" for h in hits)</code></pre>
+</details>
+</li>
+
+<li>
+<p>Add the loop to <code>agent.py</code>. Read it against the table in section 2.</p>
+<pre><code>def run_loop(task: str, model: Model = call_model) -&gt; str:
+    messages = [{"role": "user", "content": [{"text": task}]}]
+    while True:
+        response = model(messages, [RAG_SEARCH_SPEC])
+        message = response["output"]["message"]
+        messages.append(message)
+
+        if response["stopReason"] != "tool_use":
+            return "".join(block.get("text", "") for block in message["content"])
+
+        results = []
+        for block in message["content"]:
+            if "toolUse" not in block:
+                continue
+            use = block["toolUse"]
+            print(f"model wants: {use['name']}({use['input']})")
+            text = rag_search(**use["input"])
+            print(f"tool gave:   {text[:70]}...")
+            results.append({"toolResult": {
+                "toolUseId": use["toolUseId"],
+                "content": [{"text": text}],
+                "status": "success",
+            }})
+        messages.append({"role": "user", "content": results})</code></pre>
+<p><code>**use["input"]</code> spreads a dict into keyword arguments.</p>
+</li>
+
+<li>
+<p>Create <code>scripts/try_loop.py</code> and run it with <code>uv run python -m scripts.try_loop</code>. Change the query to something your corpus contains.</p>
+<pre><code>from nod.agent import run_loop
+from nod.fake_model import ScriptedModel, final_text, tool_use
+
+model = ScriptedModel([
+    tool_use("rag_search", query="KYC periodic updation high risk", k=2),
+    final_text("High risk customers: KYC is updated at least once every two years [kyc-2016#3]."),
+])
+print("answer:     ", run_loop("How often do banks have to update KYC for high risk customers?", model))
+print("model calls:", len(model.seen))
+print("roles sent on call 2:", [m["role"] for m in model.seen[1]])</code></pre>
+<span class="cap">Expected (scripted model; my ragdocs was a stand-in with canned passages, so your "tool gave" line will differ)</span>
+<pre class="out"><code>model wants: rag_search({'query': 'KYC periodic updation high risk', 'k': 2})
+tool gave:   [kyc-2016#3] Master Direction - Know Your Customer (KYC) Direction, 20...
+answer:      High risk customers: KYC is updated at least once every two years [kyc-2016#3].
+model calls: 2
+roles sent on call 2: ['user', 'assistant', 'user']</code></pre>
+</li>
+
+<li>
+<p>Now the real model. Export <code>AWS_REGION</code> and <code>BEDROCK_MODEL_ID</code> as you did for ragdocs (use a model that supports tool use; the Bedrock console's model catalog says which do), then in <code>uv run python</code>:</p>
+<pre><code>from nod.agent import run_loop
+print(run_loop("How often do banks have to update KYC for high risk customers?"))</code></pre>
+<p>I could not run this step (no AWS access where these lessons were written); the request and response shapes were checked against botocore's description of the API only. You should see "model wants" lines with a query the model wrote itself, then an answer citing your documents. A <code>ValidationException</code> names the field that is wrong.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Replace the scripted model with one that never stops asking:</p>
+
+<pre><code>def again(messages, tools):
+    return tool_use("rag_search", query="KYC")
+
+run_loop("anything", again)</code></pre>
+
+<p><strong>Before you run it:</strong> how many times will <code>again</code> be called, and what stops it?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<p>Nothing stops it. <code>while True</code> ends only when the model stops asking, and this one never does. My run reached 200 model calls before I interrupted it, each with a longer <code>messages</code> list than the last. With a real model every call costs money. Press Ctrl-C. Lesson 25 gives the loop a step limit.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>The response has <code>stopReason: "tool_use"</code>. What has happened to the tool so far?</p>
+    <button>Bedrock already ran it remotely</button>
+    <button>Nothing; the model only asked</button>
+    <button>boto3 ran it for you</button>
+    <button>It ran inside the model</button>
+    <p class="explain">The model returns a request: a name and arguments. Your code is the only thing that executes anything.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Which role carries a <code>toolResult</code> block back to the model?</p>
+    <button>A <code>tool</code> role message</button>
+    <button>A <code>system</code> role message</button>
+    <button>An <code>assistant</code> role message</button>
+    <button>A <code>user</code> role message</button>
+    <p class="explain">Converse has two roles. The result comes from your side of the conversation, so it goes in a <code>user</code> message, matched to the request by <code>toolUseId</code>.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why does the loop take <code>model</code> as a parameter?</p>
+    <button>So tests pass a fake</button>
+    <button>So boto3 can retry calls</button>
+    <button>So the model runs faster</button>
+    <button>So Bedrock can stream tokens</button>
+    <p class="explain">The loop only needs something callable with <code>(messages, tools)</code>. A scripted fake makes the loop testable with no AWS account and no cost.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 11: where does a Converse response report how many tokens the call used?</p>
+    <button>In the <code>metrics</code> latency field</button>
+    <button>In the <code>stopReason</code> string field</button>
+    <button>In the <code>usage</code> dictionary field</button>
+    <button>In the <code>output</code> message field</button>
+    <p class="explain">This is retrieval from <a href="0011-ask-with-bedrock.html">lesson 11</a>, where <code>generate</code> read <code>inputTokens</code> and <code>outputTokens</code> from <code>usage</code>. The loop will need them again in lesson 25, summed over every call.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Run the loop against Bedrock with five real questions about your corpus. Word them the way you would say them aloud ("what does the KYC direction say about high risk customers"), because from <a href="0029-ears-and-a-voice.html">lesson 29</a> the task arrives as speech. For each, write down the query the model chose. Was it better or worse than your own words?</li>
+<li>Write <code>tests/test_loop.py</code>: with a <code>ScriptedModel</code> and <code>rag_search</code> monkeypatched to return a fixed string, assert the answer, that the model was called twice, and that the second call's last message contains a <code>toolResult</code> with the right <code>toolUseId</code>.</li>
+<li>Ask one question your corpus cannot answer. Does the model say so, or invent something? Keep the transcript for Friday's eval tasks.</li>
+<li><strong>Done when:</strong> <code>uv run pytest</code> passes, the five real transcripts are saved in <code>notes/day36.md</code>, and the repo is pushed.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source is the Bedrock user guide page <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use-inference-call.html">Call a tool with the Converse API</a>, which walks through the same four messages. Keep the <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> open for the message shapes, and <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> for <code>**kwargs</code> and <code>Callable</code>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a line here is unclear, an error makes no sense, or you want to know why the API is shaped this way, ask in the chat. When you finish, tell me your prediction, your quiz score and one query the model wrote that surprised you. Next is <a href="0024-sql-and-search-tools.html">lesson 24: SQL and search tools</a>, where one tool becomes a registry of three.</p>
+  <p><button class="mark-done" data-lesson="0023">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

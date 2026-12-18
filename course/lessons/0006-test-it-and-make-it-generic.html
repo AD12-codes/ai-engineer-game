@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 6 · Test it and make it generic</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 6 · Week 1, days 4 and 5 · about 45 minutes</div>
+  <h1>Test it and make it generic</h1>
+  <p class="lede"><code>vecsearch</code> works. Now make it something you would show an interviewer: tested, split into modules, and open to a second way of scoring without copying a line of search code.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>embeddings.json</span><i>→</i>
+  <span>store: load</span><i>→</i>
+  <span class="now">math + Metric</span><i>→</i>
+  <span class="now">search: top_k</span><i>→</i>
+  <span>CLI</span><i>→</i>
+  <span class="now">tests</span>
+</div>
+
+<p>This is the last lesson of week 1, and it covers two days. The code does not get new features so much as a shape: three modules with tests beside them, and a <code>Metric</code> trait so that cosine and dot product are two answers to one question. Traits are also the idea behind three things you have typed without explanation: <code>#[derive(Debug)]</code>, <code>Box&lt;dyn Error&gt;</code>, and "<code>f32</code> is not <code>Ord</code>".</p>
+
+<p><strong>Your win:</strong> <code>cargo test</code> prints <code>10 passed</code>, and <code>--metric dot</code> changes the ranking from the command line.</p>
+
+<h2>1. Tests live next to the code</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript (Jest)</span>
+<pre><code>// math.test.ts
+import { dot } from "./math";
+
+test("dot multiplies and adds", () =&gt; {
+  expect(dot([1, 2], [3, 4])).toBe(11);
+});</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_multiplies_and_adds() {
+        assert_eq!(dot(&amp;[1.0, 2.0], &amp;[3.0, 4.0]), 11.0);
+    }
+}</code></pre></div>
+</div>
+
+<p>No test framework to install. A test is a function marked <code>#[test]</code>; it fails if it panics, and <code>assert_eq!</code> and <code>assert!</code> panic when their claim is false. By convention unit tests sit at the bottom of the file they test, in a module marked <code>#[cfg(test)]</code> so it is compiled only for <code>cargo test</code>. <code>use super::*;</code> brings in everything from the enclosing file, private functions included (<a href="https://doc.rust-lang.org/book/ch11-01-writing-tests.html">Book 11.1</a>).</p>
+
+<h2>2. Modules: private unless you say pub</h2>
+
+<p>In TypeScript every file is a module and you <code>import</code> by path. In Rust the crate root (<code>main.rs</code>) declares the module tree: <code>mod math;</code> means "there is a module <code>math</code>, find it in <code>src/math.rs</code>". Inside a module everything is private until marked <code>pub</code>, which plays the part of <code>export</code>. Other modules reach it by path from the crate root: <code>crate::math::dot</code>, or after <code>use crate::math;</code> just <code>math::dot</code> (<a href="https://doc.rust-lang.org/book/ch07-02-defining-modules-to-control-scope-and-privacy.html">Book 7.2</a>). Struct fields are private separately, so each needs its own <code>pub</code>.</p>
+
+<h2>3. A trait is an interface; a bound is extends</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>interface Metric {
+  score(a: number[], b: number[]): number;
+}
+
+function topKBy&lt;M extends Metric&gt;(
+  metric: M, /* ... */
+) {}</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>trait Metric {
+    fn score(&amp;self, a: &amp;[f32], b: &amp;[f32]) -&gt; f32;
+}
+
+fn top_k_by&lt;M: Metric&gt;(
+    metric: &amp;M, /* ... */
+) {}</code></pre></div>
+</div>
+
+<p>A trait is a set of method signatures (<a href="https://doc.rust-lang.org/book/ch10-02-traits.html">Book 10.2</a>). <code>&lt;M: Metric&gt;</code> is a generic parameter with a <em>bound</em>: any type <code>M</code>, as long as it implements <code>Metric</code> (<a href="https://doc.rust-lang.org/book/ch10-01-syntax.html">Book 10.1</a>). Two differences from TypeScript:</p>
+
+<ul>
+  <li><strong>You opt in by name.</strong> A TypeScript object satisfies an interface by having the right shape. A Rust type implements a trait only where an <code>impl Metric for Cosine</code> block says so.</li>
+  <li><strong>Generics are compiled, not erased.</strong> Rust builds a separate copy of <code>top_k_by</code> for each <code>M</code> you use, so calling through the trait costs the same as calling <code>cosine</code> directly.</li>
+</ul>
+
+<p>Now the three loose ends. <code>#[derive(Debug)]</code> asks the compiler to write <code>impl Debug for Record</code> for you. <code>f32</code> "is not <code>Ord</code>" means there is no <code>impl Ord for f32</code>, and <code>sort</code> has the bound <code>T: Ord</code>. And in <code>Box&lt;dyn Error&gt;</code>, <code>Error</code> is a trait: <code>dyn Error</code> means "a value of some type that implements <code>Error</code>, chosen at run time", which is how <code>load</code> can return either a file error or a JSON error.</p>
+
+<h2>Build it</h2>
+
+<p>Start from the end of <a href="0005-top-k-from-the-command-line.html">lesson 5</a>. Commit before you begin; you are about to move a lot of code.</p>
+
+<ol class="steps">
+
+<li>
+<p>A first test module, at the very bottom of <code>src/main.rs</code>. Then run <code>cargo test</code>.</p>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dot_multiplies_pairs_and_adds() {
+        assert_eq!(dot(&amp;[1.0, 2.0, 3.0], &amp;[4.0, 5.0, 6.0]), 32.0);
+    }
+
+    #[test]
+    fn norm_of_3_4_is_5() {
+        assert_eq!(norm(&amp;[3.0, 4.0]), 5.0);
+    }
+}</code></pre>
+<p>Both should pass. Do "Break it on purpose" below now, before step 2: it gives you the third test and a helper called <code>close</code>.</p>
+</li>
+
+<li>
+<p>Split the file into modules. Create <code>src/math.rs</code> and move <code>dot</code>, <code>norm</code>, <code>cosine</code> and the whole test module into it. Mark the three functions <code>pub fn</code>. Create <code>src/store.rs</code> and move <code>Record</code>, <code>load</code> and <code>dimensions</code> there with the imports they need, all <code>pub</code>, including the three fields:</p>
+<pre><code>#[derive(Debug, Deserialize)]
+pub struct Record {
+    pub id: u32,
+    pub text: String,
+    pub vector: Vec&lt;f32&gt;,
+}</code></pre>
+<p>Create <code>src/search.rs</code> with these two lines at the top, and move <code>top_k</code> into it as a <code>pub fn</code>:</p>
+<pre><code>use crate::math;
+use crate::store::Record;</code></pre>
+<p>What stays in <code>main.rs</code> is <code>Args</code> and <code>main</code>, under the module declarations. Fix the call sites the compiler points at: <code>store::load</code>, <code>store::dimensions</code>, and <code>math::cosine</code> inside <code>top_k</code>.</p>
+<pre><code>mod math;
+mod search;
+mod store;
+
+use std::error::Error;
+use std::path::PathBuf;
+
+use clap::Parser;
+
+use search::top_k;</code></pre>
+<p>If you forget a <code>pub</code>, the compiler names the item, for example <code>error[E0603]: function `norm` is private</code>. Work until <code>cargo test</code> and <code>cargo run -- --file tiny.json --like 0 -k 3</code> both behave as before.</p>
+</li>
+
+<li>
+<p>The trait, in <code>search.rs</code>. <code>Cosine</code> is a struct with no fields: it exists only to carry an implementation.</p>
+<pre><code>pub trait Metric {
+    fn score(&amp;self, a: &amp;[f32], b: &amp;[f32]) -&gt; f32;
+}
+
+pub struct Cosine;
+pub struct Dot;
+
+impl Metric for Cosine {
+    fn score(&amp;self, a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+        math::cosine(a, b)
+    }
+}</code></pre>
+<p>Your turn: write <code>impl Metric for Dot</code>. It is four lines.</p>
+</li>
+
+<li>
+<p>Make the search generic. Rename your <code>top_k</code> to <code>top_k_by</code>, give it the metric as its first parameter, and use it where <code>cosine</code> was called. Then <code>top_k</code> becomes a one-line wrapper, so its signature from lesson 5 stays exactly as it was.</p>
+<pre><code>pub fn top_k_by&lt;'a, M: Metric&gt;(
+    metric: &amp;M,
+    query: &amp;[f32],
+    records: &amp;'a [Record],
+    k: usize,
+) -&gt; Vec&lt;(f32, &amp;'a Record)&gt; {
+    let mut scored: Vec&lt;(f32, &amp;Record)&gt; = records
+        .iter()
+        .map(|record| (metric.score(query, &amp;record.vector), record))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&amp;a.0));
+    scored.truncate(k);
+    scored
+}
+
+pub fn top_k&lt;'a&gt;(query: &amp;[f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt; {
+    top_k_by(&amp;Cosine, query, records, k)
+}</code></pre>
+<p>Lifetimes and type parameters share the angle brackets, lifetimes first.</p>
+</li>
+
+<li>
+<p>Your turn: prove the two metrics differ. Add a test module to <code>search.rs</code> with three records in two dimensions: id 0 is <code>[1.0, 0.0]</code>, id 1 is <code>[9.0, 1.0]</code> (long, slightly off), id 2 is <code>[0.0, 1.0]</code>. With the query <code>[1.0, 0.0]</code>:</p>
+<ul>
+  <li><code>cosine_ranks_by_direction</code>: <code>top_k</code> returns ids <code>[0, 1, 2]</code>.</li>
+  <li><code>dot_rewards_long_vectors</code>: <code>top_k_by(&amp;Dot, ...)</code> returns ids <code>[1, 0, 2]</code>.</li>
+  <li><code>k_limits_the_result</code>: asking for 2 gives 2; asking for 10 gives 3.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(id: u32, vector: Vec&lt;f32&gt;) -&gt; Record {
+        Record {
+            id,
+            text: format!("record {id}"),
+            vector,
+        }
+    }
+
+    fn records() -&gt; Vec&lt;Record&gt; {
+        vec![
+            record(0, vec![1.0, 0.0]),
+            record(1, vec![9.0, 1.0]),
+            record(2, vec![0.0, 1.0]),
+        ]
+    }
+
+    fn ids(hits: &amp;[(f32, &amp;Record)]) -&gt; Vec&lt;u32&gt; {
+        hits.iter().map(|(_, record)| record.id).collect()
+    }
+
+    #[test]
+    fn cosine_ranks_by_direction() {
+        let records = records();
+        let hits = top_k(&amp;[1.0, 0.0], &amp;records, 3);
+        assert_eq!(ids(&amp;hits), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn dot_rewards_long_vectors() {
+        let records = records();
+        let hits = top_k_by(&amp;Dot, &amp;[1.0, 0.0], &amp;records, 3);
+        assert_eq!(ids(&amp;hits), vec![1, 0, 2]);
+    }
+
+    #[test]
+    fn k_limits_the_result() {
+        let records = records();
+        assert_eq!(top_k(&amp;[1.0, 0.0], &amp;records, 2).len(), 2);
+        assert_eq!(top_k(&amp;[1.0, 0.0], &amp;records, 10).len(), 3);
+    }
+}</code></pre>
+<p>And the four lines from step 3:</p>
+<pre><code>impl Metric for Dot {
+    fn score(&amp;self, a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+        math::dot(a, b)
+    }
+}</code></pre>
+</details>
+</li>
+
+<li>
+<p>Expose the choice on the command line. In <code>main.rs</code> change the imports to <code>use clap::{Parser, ValueEnum};</code> and <code>use search::{Dot, top_k, top_k_by};</code>, then add an enum and a field:</p>
+<pre><code>#[derive(Clone, ValueEnum)]
+enum MetricName {
+    Cosine,
+    Dot,
+}</code></pre>
+<pre><code>    /// how to score two vectors
+    #[arg(long, value_enum, default_value = "cosine")]
+    metric: MetricName,</code></pre>
+<p>In <code>main</code>, a <code>match</code> picks the implementation, and your filter chain from lesson 5 runs on the result:</p>
+<pre><code>    let found = match args.metric {
+        MetricName::Cosine =&gt; top_k(&amp;query.vector, &amp;records, args.k + 1),
+        MetricName::Dot =&gt; top_k_by(&amp;Dot, &amp;query.vector, &amp;records, args.k + 1),
+    };
+    let hits = found
+        .into_iter()
+        .filter(|(_, record)| record.id != query.id)
+        .take(args.k);</code></pre>
+<pre><code>cargo run -- --file tiny.json --like 0 -k 3 --metric dot</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>like 0: cricket bat
+0.9000    1  cricket ball
+0.1000    3  rice recipe
+0.0000    2  dal recipe</code></pre>
+<p>Same order as cosine here, but different scores: the dot product does not divide by the vectors' lengths. Your step 5 tests show a case where the order changes too. <code>--metric euclid</code> is rejected by clap with the list of possible values, and adding a third metric later makes this <code>match</code> stop compiling until you handle it. With my three tests for <code>dimensions</code> added (see below), the full run ends:</p>
+<pre class="out"><code>test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s</code></pre>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Add a third test to the module from step 1. In <a href="0003-borrow-dont-take.html">lesson 3</a> you computed this exact cosine.</p>
+
+<pre><code>    #[test]
+    fn cosine_ignores_length() {
+        assert_eq!(cosine(&amp;[1.0, 2.0, 3.0], &amp;[2.0, 4.0, 6.0]), 1.0);
+    }</code></pre>
+
+<p><strong>Before you run <code>cargo test</code>:</strong> the vectors point in exactly the same direction. Pass or fail? If you remember what lesson 3 printed, you know.</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="err"><code>running 3 tests
+test tests::cosine_ignores_length ... FAILED
+test tests::norm_of_3_4_is_5 ... ok
+test tests::dot_multiplies_pairs_and_adds ... ok
+
+failures:
+
+---- tests::cosine_ignores_length stdout ----
+
+thread 'tests::cosine_ignores_length' (1450) panicked at src/main.rs:115:9:
+assertion `left == right` failed
+  left: 0.99999994
+ right: 1.0</code></pre>
+<p>The maths says 1; <code>f32</code> says <code>0.99999994</code>. Never compare computed floats with <code>==</code>, in any language (<code>0.1 + 0.2 === 0.3</code> is <code>false</code> in JavaScript for the same reason). Compare within a tolerance. Add a helper inside the test module and rewrite the test:</p>
+<pre><code>    fn close(a: f32, b: f32) -&gt; bool {
+        (a - b).abs() &lt; 1e-6
+    }
+
+    #[test]
+    fn cosine_ignores_length() {
+        let score = cosine(&amp;[1.0, 2.0, 3.0], &amp;[2.0, 4.0, 6.0]);
+        assert!(close(score, 1.0), "got {score}");
+    }</code></pre>
+<p>The second argument to <code>assert!</code> is the message shown on failure. Add a fourth test yourself: the cosine of a right angle is close to 0.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor. Answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>What does <code>#[cfg(test)]</code> on a module do?</p>
+    <button>Runs it before every build</button>
+    <button>Compiles it only for tests</button>
+    <button>Hides it from other tests</button>
+    <button>Marks each function as test</button>
+    <p class="explain">The test module is left out of normal builds entirely. <code>#[test]</code> is the attribute that marks an individual test function.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>How does a Rust type come to implement a trait?</p>
+    <button>By having methods that match</button>
+    <button>By being declared <code>pub</code> first</button>
+    <button>By an explicit <code>impl</code> block</button>
+    <button>By the compiler inferring it</button>
+    <p class="explain">Matching shape is enough in TypeScript. In Rust there must be an <code>impl Trait for Type</code>, written by hand or generated by <code>derive</code>.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>What does <code>M: Metric</code> mean in <code>fn top_k_by&lt;'a, M: Metric&gt;</code>?</p>
+    <button><code>M</code> must implement trait <code>Metric</code></button>
+    <button><code>M</code> is renamed to <code>Metric</code></button>
+    <button><code>M</code> defaults to type <code>Metric</code></button>
+    <button><code>M</code> must outlive type <code>Metric</code></button>
+    <p class="explain">It is a trait bound, the counterpart of <code>M extends Metric</code>. Passing a type without that impl is error E0277.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>From lesson 5: why does <code>top_k</code> need <code>'a</code> but <code>dot</code> does not?</p>
+    <button><code>dot</code> takes slices, not vectors</button>
+    <button><code>dot</code> is shorter and simpler</button>
+    <button><code>top_k</code> sorts floats with closures</button>
+    <button><code>top_k</code> returns references, <code>dot</code> doesn't</button>
+    <p class="explain">This reaches back to lesson 5: a lifetime links a returned reference to the input it borrows from. <code>dot</code> returns a plain <code>f32</code>, so there is nothing to link.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today (and day 5)</h2>
+
+<ul>
+  <li><strong>Day 4.</strong> Read Rust Book chapters 5 to 8; chapter 7 is today's modules in full. Add tests for <code>dimensions</code> in <code>store.rs</code>: matching records give <code>Ok(2)</code>, an empty slice is an error, and the message for a ragged file names the record (<code>unwrap_err()</code> gets the error out of a <code>Result</code> in a test).</li>
+  <li><strong>Day 4.</strong> Write the README from your <a href="0001-set-up-the-toolbox.html">template</a>: one sentence on what it is, how to run both halves, a real example with output from your own sentences, your debug and release timings, and what you would do next. Then write your GitHub profile README.</li>
+  <li><strong>Day 4.</strong> Run <code>cargo fmt</code> and <code>cargo clippy</code> and fix what clippy says. Both came back clean on my version.</li>
+  <li><strong>Day 5.</strong> Read chapters 9 and 10, which are lessons 4 to 6 from the source. Then run the real file with <code>--metric cosine</code> and <code>--metric dot</code> and compare. Explain the result to me using what you found about the norms in lesson 4.</li>
+  <li><strong>Day 5.</strong> Predict, then run: call <code>top_k_by(&amp;"dot", ...)</code>. Read the E0277 message to the end; it lists the types that do implement <code>Metric</code>.</li>
+  <li><strong>Day 5.</strong> Publish: push <code>vecsearch</code> to GitHub as a public repository and pin it on your profile.</li>
+</ul>
+
+<p><strong>Done when:</strong> the public repository shows a README with real output, <code>cargo test</code> passes ten or more tests on a fresh clone, and <code>cargo clippy</code> is silent. That is project zero shipped.</p>
+
+<h2>Read next</h2>
+
+<p>The primary source is <a href="https://doc.rust-lang.org/book/ch10-02-traits.html">Book 10.2: Traits</a>. It adds default methods and <code>impl Trait</code> in parameter position, a shorter spelling of the bound you wrote today. Both come back in week 4.</p>
+
+<p>The full week is on one page in <a href="../reference/rust-for-ts-developers.html">Rust for TypeScript developers</a>; the Python half is in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me the repository link when it is public and I will review the code and the README the way an interviewer would read them. Sunday is a review day with no lesson. Week 2 starts <code>ragdocs</code>, your first portfolio project, with <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7: skeleton, FastAPI and Qdrant</a>.</p>
+  <p><button class="mark-done" data-lesson="0006">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

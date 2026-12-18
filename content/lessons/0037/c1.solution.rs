@@ -1,57 +1,51 @@
-/// GIVEN. One chat.completion.chunk body, with the keys in the same
-/// (alphabetical) order serde_json prints them in the lesson.
-/// `delta` must already be JSON text, for example `{}` or `{"content":"hi"}`.
-/// `finish` is None while text is still coming.
-fn chunk(id: &str, created: u64, model: &str, delta: &str, finish: Option<&str>) -> String {
-    let finish = match finish {
-        Some(reason) => json_string(reason),
-        None => "null".to_string(),
-    };
-    format!(
-        "{{\"choices\":[{{\"delta\":{},\"finish_reason\":{},\"index\":0}}],\"created\":{},\"id\":{},\"model\":{},\"object\":\"chat.completion.chunk\"}}",
-        delta,
-        finish,
-        created,
-        json_string(id),
-        json_string(model),
-    )
+use std::collections::VecDeque;
+
+/// Remembers the last `window` labels and reports a stable one.
+pub struct Smoother {
+    window: usize,
+    recent: VecDeque<String>,
+    stable: String,
 }
 
-/// `s` as a JSON string literal, quotes included.
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
+impl Smoother {
+    /// An empty smoother; the stable label starts as "".
+    pub fn new(window: usize) -> Self {
+        Self { window, recent: VecDeque::with_capacity(window), stable: String::new() }
+    }
+
+    /// Record one frame's label and return the stable label after it.
+    pub fn push(&mut self, label: &str) -> &str {
+        if self.recent.len() == self.window {
+            self.recent.pop_front(); // forget the oldest
         }
+        self.recent.push_back(label.to_string());
+
+        // Only the label that just arrived can have gained a majority.
+        let count = self.recent.iter().filter(|l| l.as_str() == label).count();
+        if count * 2 > self.recent.len() && self.stable != label {
+            self.stable = label.to_string();
+        }
+        &self.stable
     }
-    out.push('"');
-    out
 }
 
-/// One server-sent event: `data: `, the payload, then a blank line.
-fn sse_event(data: &str) -> String {
-    format!("data: {data}\n\n")
-}
-
-/// Every event of one streamed answer, in order:
-/// the role chunk, one chunk per piece, the finish chunk, then [DONE].
-fn stream_events(id: &str, created: u64, model: &str, pieces: &[&str], finish: &str) -> Vec<String> {
-    let mut events = Vec::with_capacity(pieces.len() + 3);
-    let role = "{\"content\":\"\",\"role\":\"assistant\"}";
-    events.push(sse_event(&chunk(id, created, model, role, None)));
-    for piece in pieces {
-        let delta = format!("{{\"content\":{}}}", json_string(piece));
-        events.push(sse_event(&chunk(id, created, model, &delta, None)));
+/// (how often the raw label changed, how often the stable label changed).
+pub fn flicker(labels: &[&str], window: usize) -> (usize, usize) {
+    let mut smoother = Smoother::new(window);
+    let mut raw_changes = 0;
+    let mut stable_changes = 0;
+    let mut last_stable = String::new();
+    for (i, label) in labels.iter().enumerate() {
+        let stable = smoother.push(label).to_string();
+        if i > 0 {
+            if labels[i - 1] != *label {
+                raw_changes += 1;
+            }
+            if stable != last_stable {
+                stable_changes += 1;
+            }
+        }
+        last_stable = stable;
     }
-    events.push(sse_event(&chunk(id, created, model, "{}", Some(finish))));
-    events.push(sse_event("[DONE]"));
-    events
+    (raw_changes, stable_changes)
 }

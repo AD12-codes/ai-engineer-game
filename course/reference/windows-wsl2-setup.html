@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · A Windows PC with WSL2 for this course</title>
+<link rel="stylesheet" href="../assets/course.css">
+<style>td code, td { overflow-wrap: anywhere; } .flow span { overflow-wrap: anywhere; }</style>
+</head>
+<body>
+<main class="wide">
+
+<header class="lesson-head">
+  <div class="kicker">Reference · machine setup · about 2 hours, most of it downloads</div>
+  <h1>A Windows PC with WSL2 for this course</h1>
+  <p class="lede">The lessons were written for your Mac. This page sets up a Windows PC so that every lesson works on it too: Windows runs the apps (terminal, VS Code, Docker Desktop, browser, Claude Desktop), and a real Ubuntu inside WSL2 runs all the code. Sections: <a href="#model">the mental model</a>, <a href="#windows">Windows side</a>, <a href="#ubuntu">Ubuntu side</a>, <a href="#toolchains">toolchains</a>, <a href="#docker">Docker</a>, <a href="#git">git and GitHub</a>, <a href="#aws">AWS CLI</a>, <a href="#gpu">NVIDIA GPU</a>, <a href="#mac">Mac commands translated</a>, <a href="#check">the checklist</a>, <a href="#trouble">trouble</a>, <a href="#terminal">a nicer terminal</a>.</p>
+</header>
+
+<h2 id="model">1. The mental model</h2>
+<div class="flow">
+  <span>Windows apps: Terminal, VS Code, Docker Desktop, browser</span><i>→</i>
+  <span class="now">Ubuntu in WSL2: your code, uv, cargo, git, aws</span><i>→</i>
+  <span>localhost:8000, 8001, 8002, 6333</span>
+</div>
+<p>WSL2 is a lightweight Linux virtual machine that Windows manages for you (<a href="https://learn.microsoft.com/windows/wsl/about">Microsoft: What is WSL</a>). Think of it the way you think of a Docker container you never stop: a Linux box with its own filesystem, its own <code>apt</code> packages and its own <code>PATH</code>, sharing the network with Windows so a server on port 8000 inside it opens at <code>http://localhost:8000</code> in your Windows browser.</p>
+
+<div class="pair">
+<div><p><strong>On your Mac</strong></p>
+<pre><code>Terminal → zsh → ~/learnings/ai-engineer
+brew install …
+code .</code></pre></div>
+<div><p><strong>On the PC</strong></p>
+<pre><code>Windows Terminal → Ubuntu → ~/learnings/ai-engineer
+sudo apt install …   (or brew, see section 4)
+code .   (VS Code on Windows, attached to WSL)</code></pre></div>
+</div>
+
+<p class="note"><strong>Three rules that prevent most WSL pain.</strong> (1) Install every developer tool inside Ubuntu, never the Windows version of Python, Rust, git or the AWS CLI. (2) Keep code in the Linux filesystem (<code>~/…</code>), never under <code>/mnt/c/…</code>: file access across the boundary is much slower, and file watchers miss changes (<a href="https://learn.microsoft.com/windows/wsl/filesystems">Microsoft: Working across file systems</a>). (3) Install the NVIDIA driver on Windows only, never inside Ubuntu.</p>
+
+<h2 id="windows">2. The Windows side</h2>
+<ol class="steps">
+
+<li>
+<p><strong>Check Windows.</strong> Press <kbd>Win</kbd>+<kbd>R</kbd>, type <code>winver</code>. Windows 11 is best. Windows 10 needs version 2004 (build 19041) or later for WSL (<a href="https://learn.microsoft.com/windows/wsl/install">Microsoft: Install WSL</a>), and 21H2 or later if you want the GPU in section 8. Run Windows Update until it is clean, and check that virtualisation is on: Task Manager → Performance → CPU shows <em>Virtualization: Enabled</em>. If it says disabled, turn on Intel VT-x or AMD SVM in the BIOS.</p>
+</li>
+
+<li>
+<p><strong>Install WSL and Ubuntu.</strong> Open PowerShell <em>as administrator</em>:</p>
+<pre><code>wsl --list --online          # names you can install
+wsl --install -d Ubuntu      # current Ubuntu LTS; or a pinned name from the list, e.g. Ubuntu-24.04</code></pre>
+<p>Restart when asked. Ubuntu opens and asks for a Linux user name and password. This password is for <code>sudo</code> inside Ubuntu; it is unrelated to your Windows login. Then, back in PowerShell:</p>
+<pre><code>wsl --update
+wsl --version
+wsl -l -v        # VERSION column must say 2</code></pre>
+<p>If the install sits at 0.0%, use <code>wsl --install --web-download -d Ubuntu</code> (same Microsoft page).</p>
+</li>
+
+<li>
+<p><strong>Give WSL enough memory.</strong> fastembed, Qdrant and Rust release builds all at once are heavy. Create <code>C:\Users\&lt;you&gt;\.wslconfig</code> (in Notepad, saved without a <code>.txt</code> ending):</p>
+<pre><code>[wsl2]
+memory=24GB
+processors=12
+swap=8GB</code></pre>
+<p>These values are for your PC: 32 GB of RAM and a Ryzen 7 9800X3D (8 cores, 16 threads). WSL gets 24 GB and 12 threads. Windows keeps 8 GB and 4 threads for the browser, VS Code's window and Docker Desktop's UI. Docker containers run inside WSL's share, so Qdrant and your services count against the 24 GB. On a 16 GB machine you would use <code>memory=12GB</code> and <code>processors=6</code>. If you add comments to this file, put them on their own lines.</p>
+<p>Then <code>wsl --shutdown</code> in PowerShell and open Ubuntu again. Settings are documented in <a href="https://learn.microsoft.com/windows/wsl/wsl-config">Microsoft: Advanced settings configuration in WSL</a>.</p>
+</li>
+
+<li>
+<p><strong>Windows Terminal.</strong> It ships with Windows 11; on Windows 10 install it from the Microsoft Store. Settings → Startup → Default profile: <em>Ubuntu</em>. Now every new tab is a Linux shell that starts in <code>~</code>. This is your Terminal.app.</p>
+</li>
+
+<li>
+<p><strong>VS Code.</strong> Install it <em>on Windows</em> from <a href="https://code.visualstudio.com/">code.visualstudio.com</a>, then install the <strong>WSL</strong> extension (<a href="https://code.visualstudio.com/docs/remote/wsl">VS Code: Developing in WSL</a>). VS Code's window runs on Windows while its server, terminal and extensions run inside Ubuntu, like a remote dev container. From an Ubuntu tab, <code>code .</code> opens the folder; the bottom-left corner reads <em>WSL: Ubuntu</em>. Then install these extensions <em>in WSL</em> (the Extensions panel shows an "Install in WSL" button): rust-analyzer, Python (it brings Pylance), Even Better TOML, and Container Tools for Docker.</p>
+</li>
+
+<li>
+<p><strong>Docker Desktop.</strong> Install it on Windows (<a href="https://docs.docker.com/desktop/setup/install/windows-install/">Docker: Install on Windows</a>). In Settings → General keep <em>Use the WSL 2 based engine</em> on, and in Settings → Resources → WSL Integration switch on <em>Ubuntu</em>, then Apply (<a href="https://docs.docker.com/desktop/features/wsl/">Docker: WSL 2 backend</a>). Do not also install Docker Engine inside Ubuntu: one daemon, owned by Desktop. Docker needs WSL 2.1.5 or later, which step 2's <code>wsl --update</code> took care of. If Settings offers a choice of virtual machine manager, stay on WSL 2, not Docker VMM: with Docker VMM, bind mounts from your Linux home do not work, and that is where your code lives.</p>
+</li>
+
+<li>
+<p><strong>A Windows browser and Claude Desktop</strong> you already know. Claude Desktop matters in <a href="../lessons/0028-connect-the-agent-to-mcp.html">lesson 28</a>; section 9 shows its config on Windows.</p>
+</li>
+</ol>
+
+<h2 id="ubuntu">3. The Ubuntu side: system packages</h2>
+<p>Everything from here is typed in an Ubuntu tab. <code>apt</code> is Ubuntu's package manager: closer to <code>brew</code> than to <code>npm</code>, because it installs system-wide tools and libraries.</p>
+<pre><code>sudo apt update &amp;&amp; sudo apt upgrade -y
+sudo apt install -y build-essential pkg-config libssl-dev \
+  cmake clang libclang-dev \
+  git curl wget unzip jq sqlite3 ca-certificates wslu</code></pre>
+<table>
+<tr><th>Package</th><th>Why the course needs it</th></tr>
+<tr><td><code>build-essential</code></td><td>The C compiler and linker every Rust build calls at the end; Ubuntu's <code>xcode-select --install</code></td></tr>
+<tr><td><code>pkg-config</code>, <code>libssl-dev</code></td><td>Crates that link OpenSSL, if a dependency pulls in native TLS</td></tr>
+<tr><td><code>cmake</code>, <code>clang</code>, <code>libclang-dev</code></td><td>some Rust crates build C or C++ code and generate bindings with libclang; fastembed-rs's ONNX runtime can need them</td></tr>
+<tr><td><code>sqlite3</code></td><td>Poking at <code>data/desk.db</code> in <a href="../lessons/0024-sql-and-search-tools.html">lesson 24</a></td></tr>
+<tr><td><code>jq</code></td><td>Reading JSON from <code>curl</code> and the AWS CLI</td></tr>
+<tr><td><code>wslu</code></td><td><code>wslview</code>, which opens URLs and files in your Windows browser</td></tr>
+</table>
+<p>So that <code>aws login</code>, <code>gh auth login</code> and Python's <code>webbrowser</code> open your Windows browser, add one line to <code>~/.bashrc</code>:</p>
+<pre><code>echo 'export BROWSER=wslview' &gt;&gt; ~/.bashrc &amp;&amp; source ~/.bashrc</code></pre>
+
+<h2 id="toolchains">4. Toolchains: uv, Rust, Homebrew</h2>
+<ol class="steps">
+<li>
+<p><strong>uv and Python 3.13</strong> (<a href="https://docs.astral.sh/uv/getting-started/installation/">uv: Installation</a>). Do not use Ubuntu's own <code>python3</code> for course work: uv installs and pins its own interpreter, as nvm does for Node.</p>
+<pre><code>curl -LsSf https://astral.sh/uv/install.sh | sh
+source ~/.bashrc
+uv python install 3.13
+uv tool install maturin        # lesson 17: builds Rust crates as Python modules</code></pre>
+</li>
+<li>
+<p><strong>Rust</strong> (<a href="https://www.rust-lang.org/tools/install">Install Rust</a>). Take the default install; it includes clippy and rustfmt.</p>
+<pre><code>curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+source ~/.cargo/env
+rustc --version     # 1.85 or later for edition 2024; lessons used 1.97</code></pre>
+</li>
+<li>
+<p><strong>Homebrew on Linux, optional but handy.</strong> Some lessons say <code>brew install</code> for a tool such as <code>gh</code>, <code>hf</code> or <code>cmake</code>. Homebrew runs on Linux too (<a href="https://docs.brew.sh/Homebrew-on-Linux">Homebrew on Linux</a>), so those lines then work unchanged. Install it from <a href="https://brew.sh/">brew.sh</a>, run the two "Next steps" lines it prints (they add <code>brew</code> to your <code>PATH</code>), then:</p>
+<pre><code>brew install gh hf</code></pre>
+<p>If you would rather not have Homebrew, install <code>gh</code> from GitHub's apt repository (<a href="https://github.com/cli/cli/blob/trunk/docs/install_linux.md">GitHub CLI: Linux install</a>) and leave <code>hf</code> (the Hugging Face command line, for publishing the model) until week 10.</p>
+</li>
+</ol>
+
+<h2 id="docker">5. Docker from inside Ubuntu</h2>
+<p>With WSL Integration on, the <code>docker</code> command inside Ubuntu talks to Docker Desktop's daemon. Docker Desktop has to be running on Windows (whale icon in the tray) or you get "cannot connect to the Docker daemon".</p>
+<pre><code>docker --version
+docker compose version
+docker run --rm hello-world
+docker run --rm -d --name qdrant-test -p 6333:6333 qdrant/qdrant
+curl -s localhost:6333 | jq .version     # Qdrant answers; also try http://localhost:6333/dashboard in the Windows browser
+docker rm -f qdrant-test</code></pre>
+<p>If you see "permission denied" on the Docker socket, quit and restart Docker Desktop, then close and reopen the Ubuntu tab.</p>
+
+<h2 id="git">6. git, SSH and GitHub</h2>
+<p>Use the git inside Ubuntu. Windows git and Linux git disagree on line endings and file permissions, and a repo touched by both gets noisy diffs.</p>
+<pre><code>git config --global user.name  "Your Name"
+git config --global user.email "the email on your GitHub account"
+git config --global init.defaultBranch main
+git config --global core.autocrlf input    # store LF; never convert to CRLF
+git config --global pull.rebase false
+
+ssh-keygen -t ed25519 -C "windows-pc"      # press Enter for the default path; set a passphrase
+gh auth login                              # GitHub.com → SSH → pick ~/.ssh/id_ed25519.pub → log in with a web browser
+ssh -T git@github.com                      # "Hi AD12-codes! You've successfully authenticated…"</code></pre>
+<p>A key per machine is normal: your Mac keeps its own key, this PC gets its own, and you can revoke either one alone (<a href="https://docs.github.com/authentication/connecting-to-github-with-ssh/generating-a-new-ssh-key-and-adding-it-to-the-ssh-agent">GitHub: Generating a new SSH key</a>). <code>gh auth login</code> uploads the public key for you.</p>
+
+<h3>Bring the course over</h3>
+<p>Lessons and your project repos should live at the same path as on the Mac, so every relative link and command in the lessons works:</p>
+<pre><code>mkdir -p ~/learnings &amp;&amp; cd ~/learnings
+# Copy the course: on the Mac run  tar czf ai-engineer.tgz -C ~/learnings ai-engineer
+# move the file to the PC (cloud drive, USB), e.g. into Windows Downloads, then:
+tar xzf /mnt/c/Users/&lt;windows-user&gt;/Downloads/ai-engineer.tgz -C ~/learnings
+cd ai-engineer &amp;&amp; explorer.exe .          # opens this Linux folder in Windows Explorer
+wslview index.html                         # the course home in your Windows browser</code></pre>
+<p>Reading a file <em>once</em> from <code>/mnt/c</code> is fine; working there is not. From then on, your project folders (<code>vecsearch</code>, <code>ragdocs</code>, …) sync between Mac and PC by <code>git push</code> and <code>git pull</code>. Lesson progress ticks are stored in the browser, so they do not move between machines.</p>
+
+<h2 id="aws">7. AWS CLI v2</h2>
+<p>Install the Linux build inside Ubuntu (<a href="https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-linux.html">AWS: Installing the AWS CLI on Linux</a>). Check <code>uname -m</code> first: <code>x86_64</code> is most PCs; on a Snapdragon (Arm) laptop it says <code>aarch64</code>, so use the <code>awscli-exe-linux-aarch64.zip</code> file instead.</p>
+<pre><code>cd /tmp
+curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
+unzip -q awscliv2.zip &amp;&amp; sudo ./aws/install
+aws --version                       # lesson 1 needs 2.32.0 or later for aws login
+aws login                           # opens the Windows browser through wslview; sign in as your IAM user
+aws sts get-caller-identity</code></pre>
+<p>If you already did lesson 1 on the Mac, nothing about the account changes: you only sign this machine in. If no browser opens, copy the URL that <code>aws login</code> prints into your browser. Your credentials live in <code>~/.aws</code> inside Ubuntu, separate from anything on Windows.</p>
+<p class="note udemy"><strong>Udemy:</strong> why you sign in with short-lived credentials instead of storing access keys is in the sections on IAM, security and governance in your AI Practitioner course.</p>
+
+<h2 id="devices">8. Camera and microphone (weeks 8 to 12)</h2>
+<p><code>nod</code> listens and watches for a thumbs-up, and <code>mirror</code> reads your posture from the webcam. Both capture in a <strong>browser page on Windows</strong> and send the data to your Python or Rust server inside Ubuntu. That is a design choice forced by WSL2: a USB webcam or a microphone is not visible to Linux programs in WSL2 without extra kernel work, and a browser on Windows reaches them with one permission click.</p>
+<ol class="steps">
+<li>
+<p><strong>Always open the page as <code>http://localhost:PORT</code>.</strong> Browsers hand out the camera and microphone only to a secure context, and <code>localhost</code> counts as one over plain HTTP (<a href="https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia">MDN: getUserMedia</a>). WSL2 forwards <code>localhost</code> from Windows to Ubuntu, so the server you started in Ubuntu answers there. The Ubuntu IP address (<code>http://172...</code>) loads the page but is not a secure context, so <code>navigator.mediaDevices</code> is missing and nothing asks for permission.</p>
+</li>
+<li>
+<p><strong>Let Windows share the devices.</strong> Settings → Privacy &amp; security → Camera, and again → Microphone: access on, and "Let desktop apps access" on. A browser is a desktop app.</p>
+</li>
+<li>
+<p><strong>Allow it in the browser.</strong> The first time a page asks, choose Allow. If you blocked it by mistake, click the icon at the left of the address bar and reset the permission for <code>localhost</code>. A camera can be used by one program at a time on most machines: close the video call first.</p>
+</li>
+<li>
+<p><strong>Try it before week 8.</strong> The game (<code>~/learnings/ai-engineer-game</code>, <code>npm start</code>, then <code>http://localhost:4173</code>) has live labs from lesson 29 on. Switch on free roam under "How it works", open lesson 29's first challenge, and start its lab once the tests pass: you should see the level meter move when you speak.</p>
+</li>
+</ol>
+<p>I could not test this on a Windows machine. If a page shows no permission prompt at all, check the address first (it must say <code>localhost</code>), then the Windows privacy switches.</p>
+<p class="note">No GPU is needed any more. The fine-tuning lessons that used one were retired on 2026-12-18; Mirror's classifier trains on the CPU in seconds. Your RTX card is still there if you later want to try LoRA on your own (the old lessons are kept in <code>_retired/</code>).</p>
+
+<h2 id="mac">9. Mac lines in the lessons, translated</h2>
+<table>
+<tr><th>The lesson says (Mac)</th><th>On the PC, inside Ubuntu</th></tr>
+<tr><td><code>xcode-select --install</code></td><td><code>sudo apt install build-essential</code> (done in section 3)</td></tr>
+<tr><td><code>brew install cmake</code> / <code>hf</code></td><td>Same, with Homebrew on Linux; or <code>sudo apt install cmake</code></td></tr>
+<tr><td><code>open index.html</code></td><td><code>wslview index.html</code>, or <code>explorer.exe .</code> for the folder</td></tr>
+<tr><td>Install Docker Desktop on Mac</td><td>Docker Desktop on Windows with WSL Integration (section 2, step 6)</td></tr>
+<tr><td><code>~/Library/Application Support/Claude/claude_desktop_config.json</code></td><td><code>%APPDATA%\Claude\claude_desktop_config.json</code> on Windows (Settings → Developer → Edit Config opens it)</td></tr>
+<tr><td><code>"command": "/path/to/docs-mcp"</code> in that file</td><td>Claude Desktop is a Windows app and your server is a Linux binary, so start it through <code>wsl.exe</code>, shown below</td></tr>
+</table>
+<p>Lesson 28's Claude Desktop entry on Windows. Use the absolute Linux path to your release build; <code>wsl.exe --exec</code> runs it directly, without a shell, and stdio passes through unchanged:</p>
+<pre><code>{
+  "mcpServers": {
+    "docs": {
+      "command": "wsl.exe",
+      "args": ["--exec", "/home/&lt;linux-user&gt;/learnings/ai-engineer/nod/rust/docs-mcp/target/release/docs-mcp"]
+    }
+  }
+}</code></pre>
+<p>I could not test this from a Windows machine. If the server does not show up, check Claude Desktop's MCP log first; the usual cause is a wrong path or a binary that was not built with <code>--release</code>. Environment variables such as the ragdocs URL go in an <code>"env"</code> block only if your server reads them; <code>localhost</code> inside WSL reaches ragdocs running in WSL.</p>
+
+<h2 id="check">10. The checklist</h2>
+<p>Save this as <code>~/learnings/check-toolbox.sh</code>, run <code>bash ~/learnings/check-toolbox.sh</code>, and copy the output into your <code>toolbox.md</code> notes from lesson 1. Every line should show a version, not "MISSING".</p>
+<pre><code>#!/usr/bin/env bash
+check() {
+  printf '%-14s ' "$1"; shift
+  if out=$("$@" 2&gt;&amp;1); then printf '%s\n' "$out" | grep -m1 .
+  else echo "MISSING ($(printf '%s\n' "$out" | grep -m1 .))"; fi
+}
+check wsl-kernel   uname -r
+check ubuntu       lsb_release -ds
+check cc           cc --version
+check cmake        cmake --version
+check clang        clang --version
+check git          git --version
+check uv           uv --version
+check python3.13   uv run --no-project --python 3.13 python --version
+check maturin      maturin --version
+check rustc        rustc --version
+check cargo        cargo --version
+check clippy       cargo clippy --version
+check rustfmt      cargo fmt --version
+check docker       docker --version
+check compose      docker compose version
+check docker-run   docker run --rm hello-world
+check gh           gh --version
+check github-ssh   bash -c 'ssh -T git@github.com 2&gt;&amp;1 | grep -q successfully &amp;&amp; echo ok'
+check aws          aws --version
+check aws-login    aws sts get-caller-identity --query Arn --output text
+check sqlite3      sqlite3 --version
+check browser      bash -c 'echo ${BROWSER:?not set}'
+check code         bash -c 'command -v code'
+case "$PWD" in /mnt/*) echo "WARNING: you are under /mnt; work in ~ instead";; esac</code></pre>
+<p>Then the real proof, the same as on the Mac: work through <a href="../lessons/0001-set-up-the-toolbox.html">lesson 1</a>'s eight proof commands in an Ubuntu tab, and run <code>cargo build</code> and <code>uv run</code> in <code>vecsearch</code> after cloning it. Finally open <code>~/learnings/ai-engineer</code> with <code>code .</code> and check that rust-analyzer shows types on hover in a <code>.rs</code> file.</p>
+
+<h2 id="trouble">11. When something goes wrong</h2>
+<table>
+<tr><th>Symptom</th><th>Likely cause and fix</th></tr>
+<tr><td><code>cargo build</code> or <code>uv sync</code> is very slow</td><td>The project is under <code>/mnt/c</code>. Move it to <code>~</code>.</td></tr>
+<tr><td>Cannot connect to the Docker daemon</td><td>Docker Desktop is not running, or WSL Integration for Ubuntu is off.</td></tr>
+<tr><td>A build is killed with no error, or Ubuntu freezes</td><td>Out of memory. Raise <code>memory</code> in <code>.wslconfig</code>, then <code>wsl --shutdown</code>.</td></tr>
+<tr><td><code>localhost:8000</code> does not open in the Windows browser</td><td>The server is bound to <code>127.0.0.1</code> inside a container, or a VPN interferes. Run <code>uvicorn</code> with <code>--host 0.0.0.0</code> inside Docker; outside Docker the default works.</td></tr>
+<tr><td>Scripts fail with <code>/bin/bash^M: bad interpreter</code></td><td>The file was saved with Windows line endings. Set VS Code's end of line to LF (bottom bar) and keep <code>core.autocrlf input</code>.</td></tr>
+<tr><td>A page never asks for the camera or microphone</td><td>The address is not <code>localhost</code>, or Windows privacy settings block desktop apps (section 8).</td></tr>
+<tr><td>Clock is wrong after sleep and AWS calls fail with a signature error</td><td><code>wsl --shutdown</code> and reopen; WSL's clock drifts after long sleeps.</td></tr>
+<tr><td>Ubuntu's disk file grows and never shrinks</td><td>Run <code>docker system prune</code> and <code>cargo clean</code> in old projects. The disk lives in one virtual file on Windows; see <a href="https://learn.microsoft.com/windows/wsl/disk-space">Microsoft: How to manage WSL disk space</a>.</td></tr>
+</table>
+
+<h2 id="terminal">12. A nicer terminal: zsh, Starship, tmux and Node</h2>
+<p>Ubuntu starts in bash. Your Mac uses zsh, so this section makes the PC feel the same, and adds Node for your TypeScript work. One script does it all and is safe to run twice: <code>setup/wsl-terminal-setup.sh</code> in the course folder (a copy sits in <code>C:\Users\&lt;you&gt;\Downloads</code>). From an Ubuntu tab:</p>
+<pre><code>bash /mnt/c/Users/&lt;you&gt;/Downloads/wsl-terminal-setup.sh   # asks for your Ubuntu sudo password once</code></pre>
+<table>
+<tr><th>Piece</th><th>What you get</th></tr>
+<tr><td>zsh</td><td>Default login shell (<code>chsh</code>), with zsh-autosuggestions, zsh-syntax-highlighting, zsh-completions, fzf (<code>ctrl+r</code> history search) and zoxide (<code>z proj</code> jumps to a folder you visited). No oh-my-zsh, so startup stays fast. Your own lines go in <code>~/.zshrc.local</code>.</td></tr>
+<tr><td>Starship</td><td>The prompt, with the <code>catppuccin-powerline</code> preset: folder, git branch and state, and the Rust, Python or Node version of the project you are in. Change it with <code>starship preset --list</code>.</td></tr>
+<tr><td>tmux</td><td>Prefix <code>ctrl+a</code>; <code>ctrl+a |</code> and <code>ctrl+a -</code> split; <code>ctrl+a h/j/k/l</code> move; mouse on; Catppuccin status bar at the top. <code>ta</code> attaches to (or creates) a session called <code>main</code>, handy for keeping the API, Qdrant logs and a shell side by side.</td></tr>
+<tr><td>Node</td><td>Current LTS through <a href="https://github.com/Schniz/fnm">fnm</a>, the Rust-written nvm. It switches version when you <code>cd</code> into a folder with <code>.nvmrc</code> or <code>.node-version</code>.</td></tr>
+<tr><td>Nerd Font</td><td>JetBrainsMono Nerd Font installed for your Windows user, and Windows Terminal set to it with a Catppuccin Mocha colour scheme (<code>settings.json</code> is backed up first). Without a Nerd Font the prompt shows empty boxes.</td></tr>
+<tr><td>Extras</td><td><code>eza</code> (<code>ls</code>, <code>ll</code>, <code>tree</code> with icons and git state), <code>bat</code>, <code>ripgrep</code>, <code>fd</code>.</td></tr>
+</table>
+<p><strong>Part 2, dev plugins.</strong> <code>setup/zsh-dev-plugins.sh</code> swaps the hand-sourced plugins for <a href="https://github.com/mattmc3/antidote">antidote</a> with Oh My Zsh's plugins loaded on their own (git, docker, docker-compose, kubectl, helm, rust, python, uv, node, npm, gh, aws, tmux, direnv, sudo, extract), plus fzf-tab (Tab opens an fzf menu with previews), history-substring-search, you-should-use and fast-syntax-highlighting. It installs kubectl, helm, k9s, kubectx, lazygit, lazydocker, direnv, delta, btop, tldr and pnpm, writes completions for rustup, cargo, uv, gh, kubectl and helm, adds tmux-resurrect, tmux-continuum and tmux-yank, and makes delta git's pager. The plugin list lives in <code>~/.zsh_plugins.txt</code>: type <code>plugins</code> to edit it, then <code>reload</code>.</p>
+<p>The new <code>~/.zshrc</code> keeps everything earlier sections added to <code>~/.bashrc</code>: <code>~/.local/bin</code> (uv), <code>~/.cargo/env</code> (Rust), Homebrew and <code>BROWSER=wslview</code>. After the script, close every Windows Terminal window and open it again so it finds the font. If the prompt still shows boxes, set Settings → Profiles → Defaults → Appearance → Font face to <em>JetBrainsMono Nerd Font</em> by hand.</p>
+
+<footer class="lesson-foot">
+  <p>Sources: <a href="https://learn.microsoft.com/windows/wsl/install">Microsoft: Install WSL</a>, <a href="https://docs.docker.com/desktop/features/wsl/">Docker Desktop WSL 2 backend</a>, <a href="https://docs.nvidia.com/cuda/wsl-user-guide/index.html">NVIDIA CUDA on WSL User Guide</a>, <a href="https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-linux.html">AWS CLI on Linux</a>, <a href="https://code.visualstudio.com/docs/remote/wsl">VS Code: Developing in WSL</a>, <a href="https://starship.rs/presets/">Starship presets</a>, <a href="https://github.com/catppuccin/tmux">catppuccin/tmux</a>, <a href="https://github.com/Schniz/fnm">fnm</a>. Written 3 December 2026 from those pages. I could not run any of it on a Windows machine, so if a screen or command differs from this page, paste what you see into the chat and I will fix the page.</p>
+  <p><a href="../index.html">Course home</a> · <a href="../lessons/0001-set-up-the-toolbox.html">Lesson 1: set up the toolbox</a></p>
+</footer>
+
+</main>
+</body>
+</html>

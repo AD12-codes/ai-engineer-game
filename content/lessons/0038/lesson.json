@@ -1,13 +1,13 @@
 {
   "title": "Load test and metrics",
-  "summary": "Give tinyserve lock-free counters and a /metrics endpoint, limit concurrent generations with a semaphore, and read what a load test says about queueing.",
+  "summary": "Give the Mirror server lock-free counters and a /metrics endpoint, drive it at 30, 300 and 3,000 frames a second, and read from the numbers where the time goes and how the server behaves under overload.",
   "concepts": [
-    "time to first token",
-    "tokens per second against throughput",
     "atomics through &self",
-    "Prometheus text format",
-    "semaphore and queueing",
-    "p50 and p95"
+    "Prometheus text format: counter, gauge, summary",
+    "a Drop guard for open connections",
+    "p50 and p95 of the round trip",
+    "drop rate against latency under overload",
+    "where the time goes: model against plumbing"
   ],
   "challenges": [
     {
@@ -15,88 +15,88 @@
       "kind": "rust",
       "title": "Count from many threads, render /metrics",
       "hints": [
-        "Every change is `self.<field>.fetch_add(<amount>, Ordering::Relaxed);` and every read is `self.<field>.load(Ordering::Relaxed)`. The amounts must be `u64`: `prompt_tokens as u64`, `took.as_micros() as u64`.",
-        "`tokens_per_second`: `let seconds = self.generation_micros.load(Ordering::Relaxed) as f64 / 1e6;` then `if seconds > 0.0 { tokens as f64 / seconds } else { 0.0 }` as the last expression.",
-        "`render` is one `format!`. End each source line of the literal with `\\n` and then a single backslash, so the next line is joined without its indentation. Use `{}` for the four integers, `{:.3}` for the seconds and `{:.1}` for the rate; only `tinyserve_tokens_per_second` has the kind `gauge`."
+        "Every change is `self.<field>.fetch_add(<amount>, Ordering::Relaxed);` and every read is `self.<field>.load(Ordering::Relaxed)`. The time goes in as `took.as_nanos() as u64`.",
+        "`mean_predict_micros`: load `predictions` first and `return 0.0` if it is 0. Otherwise `self.predict_nanos.load(Ordering::Relaxed) as f64 / 1e3 / count as f64`. For the guard: `new` does `metrics.connections.fetch_add(1, Ordering::Relaxed);` and then `Self { metrics }`; `drop` does the matching `fetch_sub` on `self.metrics.connections`.",
+        "`render` is one `format!`. End each source line of the literal with `\\n` and then a single backslash, so the next line joins on without its indentation. Use `{}` for the four integers and `{:.6}` for the seconds, which are `predict_nanos as f64 / 1e9`. The kinds are counter, counter, summary, gauge."
       ]
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Predict the load test",
+      "title": "Make a load-test row and read it",
       "hints": [
-        "Keep two lists of times: `lanes = [0.0] * concurrency` (when each client lane can send again) and `free = [0.0] * slots` (when each server slot is free again). Handle the requests one by one in a `for` loop.",
-        "For each request: `lane = lanes.index(min(lanes))`, `sent = lanes[lane]`, `slot = free.index(min(free))`, then `started = max(sent, free[slot])` and `finished = started + answer_s`. Write `finished` back into both lists.",
-        "The tuple is `(started + first_token_s - sent, finished - sent, finished)`. In `summarise`, `wall = max(r[2] for r in results)` and `tokens_per_s = len(results) * tokens_per_answer / wall`; the percentiles are `percentile([r[0] for r in results], 50)` and so on."
+        "`percentile`: `ordered = sorted(values)`, `rank = max(1, round(p / 100 * len(ordered)))`, return `ordered[rank - 1]`.",
+        "In `summarise`, build the round trips first: `trips = [arrived - sent_ms[seq - 1] for seq, arrived in replies]`. The reply's `seq` tells you which send time to use; its position in the list does not.",
+        "Guard the empty cases: `dropped / sent if sent else 0.0` and `percentile(trips, 50) if trips else 0.0`. `diagnose` is two `if`s in this order: `loaded[\"p95_ms\"] > 3 * camera[\"p95_ms\"]` gives `\"queueing\"`, then `loaded[\"drop_rate\"] > 0.01` gives `\"dropping\"`, else `\"healthy\"`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "This type is shared between request threads as an `Arc<Metrics>`, and it does not compile:\n\n```rust\nstruct Metrics { requests: u64 }\n\nimpl Metrics {\n    fn record(&self) {\n        self.requests += 1;\n    }\n}\n```\n\nWhich change makes it compile **and** count correctly from many threads?",
+      "q": "This type is shared by every connection as an `Arc<Metrics>`, and it does not compile:\n\n```rust\nstruct Metrics { frames: u64 }\n\nimpl Metrics {\n    fn frame(&self) {\n        self.frames += 1;\n    }\n}\n```\n\nWhich change makes it compile **and** count correctly from many threads?",
       "options": [
-        "Change the signature to `fn record(&mut self)`; `Arc` gives each thread its own `&mut`",
-        "Make the field an `AtomicU64` and call `self.requests.fetch_add(1, Ordering::Relaxed)`",
-        "Wrap the field in `Rc<RefCell<u64>>` and call `borrow_mut()` inside `record`",
-        "Mark the field `pub` so that other threads are allowed to write to it"
-      ],
-      "answer": 1,
-      "explain": "A plain `u64` cannot be changed through a shared `&self`, and an `Arc` only hands out shared references, so `&mut self` could never be called. `fetch_add` on an atomic takes `&self` because the CPU performs the read, add and write as one indivisible step. `Rc` and `RefCell` are single-thread tools and the compiler refuses to send them across threads. Visibility (`pub`) has nothing to do with mutation."
-    },
-    {
-      "q": "The server allows one generation at a time. An answer takes 200 ms to generate and its first token appears 20 ms after generation starts. Six clients each send a new request as soon as their last one finishes. Once the test has settled, roughly how long does a client wait for its first token?",
-      "options": [
-        "About 20 ms: the semaphore does not delay the first token",
-        "About 220 ms: one answer's time plus the first token",
-        "About 1,020 ms: five answers ahead in the queue, then 20 ms",
-        "About 1,200 ms: six answers, since the client's own answer counts too"
+        "Change the signature to `fn frame(&mut self)`; an `Arc` hands each thread its own `&mut`",
+        "Mark the field `mut frames: u64`, as you would write `let mut` for a variable",
+        "Make the field an `AtomicU64` and call `self.frames.fetch_add(1, Ordering::Relaxed)`",
+        "Clone the `Metrics` into each task, so that every task adds to its own copy"
       ],
       "answer": 2,
-      "explain": "With one slot and six clients, each request waits behind the five others: 5 × 200 ms of queueing, then its own generation starts and the first token follows 20 ms later. That matches the lesson's run, where four clients on 130 ms answers saw about 400 ms. The client's own answer is not part of the wait for the **first** token; it is part of the full-answer latency, which is about 1,200 ms here."
+      "explain": "An `Arc` only gives out shared references, so `&mut self` can never be called through it, and Rust has no `mut` on fields: mutability belongs to the binding, not the struct definition. An atomic is built to be changed through `&self`, and `fetch_add` is indivisible, so no update is lost when two threads count at once. Separate copies would compile and each count only its own task's frames, which is not one total."
     },
     {
-      "q": "During a load test with eight clients and one generation slot, you `curl` the metrics endpoint and see\n\n```\ntinyserve_completion_tokens_total 1599\ntinyserve_generation_seconds_total 16.177\ntinyserve_tokens_per_second 98.8\n```\n\nThe clients, meanwhile, report a full second to first token. Why does `/metrics` look healthy?",
+      "q": "After a load test against a slow classifier, `/metrics` shows:\n\n```\nmirror_frames_total 16650\nmirror_dropped_total 14635\nmirror_predict_seconds_sum 10.259210\nmirror_predict_seconds_count 2015\n```\n\nWhich reading is right?",
       "options": [
-        "Its clock starts after the permit is acquired, so time spent queueing is never counted",
-        "`Ordering::Relaxed` lets the counters fall well behind the true values under heavy load",
-        "Prometheus counters reset on every scrape, so the figures cover only the last request",
-        "The gauge is an average over all the clients, which hides how slow each one of them is"
+        "2,015 frames were classified, at about 5 ms each; the other 14,635 were never classified",
+        "16,650 frames were classified in 10.26 seconds, so each took about 0.6 ms",
+        "14,635 frames failed with an error, and each failure took about 0.7 ms",
+        "2,015 frames are still waiting in a queue, at about 5 ms each"
       ],
       "answer": 0,
-      "explain": "`Instant::now()` is taken inside the blocking closure, after the request holds its permit, so `generation_seconds_total` contains no waiting. Tokens per second is therefore the model's speed, which queueing does not change. To see the queue you need a number measured from the request's arrival, such as the client's time to first token. Relaxed ordering does not lose updates, and counters never reset on a scrape."
+      "explain": "`_sum / _count` is the average: 10.259210 / 2015 is about 0.0051 seconds, 5 ms a prediction. The count says how many predictions were made, and 14,635 + 2,015 = 16,650, so every frame was either dropped or classified. Dividing the sum by all frames spreads the time over work that never happened. A dropped frame is not an error and there is no queue: it was overwritten by a newer frame, by design."
     },
     {
-      "q": "In `stream_chat` the permit is moved into the blocking closure:\n\n```rust\ntokio::task::spawn_blocking(move || {\n    let _permit = permit;\n    // ... generate and send events ...\n});\nSse::new(ReceiverStream::new(rx).map(Ok))\n```\n\nSuppose you deleted that line and the closure no longer mentioned `permit`, so it stayed a local of `stream_chat`. What would go wrong?",
+      "q": "The load generator prints this for a 5 ms classifier under latest-wins:\n\n```\n  rate    sent  answered  dropped            p50 ms    p95 ms\n    30     150       150        0    0.0%      5.62      5.84\n  3000   15000       962    14038   93.6%     10.85     11.22\n```\n\nA teammate says: \"p95 only went from 6 to 11 ms at a hundred times the load, so the server copes easily with 3,000 frames a second.\" What is wrong with that?",
       "options": [
-        "Nothing: a permit goes back to the semaphore only when you call `release()` on it",
-        "The code would deadlock, because the closure could then never acquire a permit itself",
-        "Every request would be generated twice, once for each owner of the permit",
-        "The permit would drop when `stream_chat` returns, at once, so generation would run unlimited"
+        "Nothing: a p95 of 11 ms means 95% of all 15,000 frames were answered within 11 ms",
+        "The p95 should be compared with the p50 of the same row, not with the other row",
+        "The percentiles are wrong, because nearest rank needs at least 1,000 samples per row",
+        "The percentiles cover only the 962 answered frames; the server classified about 190 a second and dropped the rest"
       ],
       "answer": 3,
-      "explain": "A permit is given back when it is **dropped**; there is no call to make. `stream_chat` returns the `Sse` response straight away while the spawned task is still generating, so a permit owned by the function would be released before the first token. Moving it into the closure ties the slot to the work: it frees when the blocking closure ends. This is ownership doing resource management, where TypeScript would need a `finally`."
+      "explain": "A dropped frame has no round trip, so it cannot appear in a percentile. The latency column says the answers that were sent were fresh, which is what latest-wins promises. The drop column says how much was not answered at all: 94%. Whether that is acceptable depends on the use (at camera speed nothing is dropped), but \"copes easily\" reads one column and ignores the other. Nearest rank has no minimum sample size."
     },
     {
-      "q": "A load test collects 20 full-answer latencies: nineteen of 130 ms and one of 2,000 ms. Using the lesson's function,\n\n```python\ndef percentile(values, p):\n    ordered = sorted(values)\n    rank = max(1, round(p / 100 * len(ordered)))\n    return ordered[rank - 1]\n```\n\nwhat are the mean, the p50 and the p95?",
+      "q": "The gauge is kept by a guard:\n\n```rust\nasync fn serve_socket(socket: WebSocket, state: AppState) -> Result<(), String> {\n    let _open = ConnectionGuard::new(state.metrics.clone());\n    let hello = read_hello(&socket).await?;   // may return Err\n    run(socket, hello).await\n}\n```\n\n`read_hello` returns `Err`, so the `?` leaves the function early. What does `mirror_connections` show afterwards?",
       "options": [
-        "Mean 130, p50 130, p95 2,000",
-        "Mean 223.5, p50 130, p95 2,000",
-        "Mean 223.5, p50 130, p95 130",
-        "Mean 223.5, p50 223.5, p95 130"
-      ],
-      "answer": 2,
-      "explain": "The mean is (19 × 130 + 2,000) / 20 = 223.5 ms, a number no request actually took. p50 is rank 10, which is 130. p95 is rank `round(0.95 × 20)` = 19, the last of the fast ones, so it is also 130: one slow request in twenty sits just outside p95. Two things follow: a mean hides the shape, and percentiles of a small sample are coarse, so use more requests (or also report the maximum) before trusting a tail number."
-    },
-    {
-      "q": "With the fake generator, raising `MAX_CONCURRENT` from 1 to 4 took throughput from about 98 to about 390 tokens per second. You now set `MAX_CONCURRENT=2` with your real GGUF model on a laptop CPU. What is the reasonable expectation?",
-      "options": [
-        "Throughput doubles, as with the fake, because the semaphore is the only limit",
-        "Each request generates more slowly, and total throughput rises by much less than double",
-        "Throughput halves, because the two generations must take turns holding the model's lock",
-        "Nothing changes at all, since a real model does its own scheduling and ignores the semaphore"
+        "One too many for ever: the early return skipped the code that counts down",
+        "The right number: `_open` is dropped on every way out of the function, and `drop` counts down",
+        "The right number, but only because `?` calls `drop` on values whose names start with an underscore",
+        "Zero, because an error resets every atomic in the shared state"
       ],
       "answer": 1,
-      "explain": "The fake \"generates\" by sleeping, and four sleeps cost no more CPU than one, so slots multiply its throughput. A real model on a CPU already uses the cores it is given; a second generation shares them, so each one slows down and the total gains little. That is why the lesson tells you not to publish the fake's numbers and to choose `MAX_CONCURRENT` from a table measured on your machine."
+      "explain": "A value is dropped when its scope ends, and it does not matter how: the last line, a `return`, a `?`, or a panic unwinding. So the `fetch_sub` in `Drop` always runs, and there is no count-down line to skip. The leading underscore has no effect on dropping; it only silences the unused-variable warning. The TypeScript habit is `try/finally`, which protects only the code somebody remembered to put inside it."
+    },
+    {
+      "q": "A first version of `predicted` stores milliseconds:\n\n```rust\nself.predict_millis.fetch_add(took.as_millis() as u64, Ordering::Relaxed);\n```\n\nThe real model takes about 1.5 microseconds a frame. After a million predictions, what does the average computed from `/metrics` say?",
+      "options": [
+        "Zero: each `as_millis()` is 0, so the sum never moves",
+        "About 1.5 microseconds: the rounding errors cancel out over a million calls",
+        "About 1 millisecond: each call rounds up to the next whole millisecond",
+        "It overflows, because a million additions do not fit in a `u64`"
+      ],
+      "answer": 0,
+      "explain": "`Duration::as_millis` gives whole milliseconds, rounded down, and 1.5 microseconds is 0 of them. A million zeros add up to zero, so the dashboard reports a model that takes no time. Nothing cancels, because every single error goes the same way. The lesson stores nanoseconds for this reason: the unit of a counter has to be smaller than the thing it measures. A `u64` of nanoseconds still lasts for centuries."
+    },
+    {
+      "q": "With the slot replaced by an unbounded queue and frames arriving at 300 a second against a classifier that serves about 180 a second, a 5-second test showed a p95 round trip of about 2 seconds. What would a 60-second test show?",
+      "options": [
+        "About the same 2 seconds: p95 is a property of the server, not of the test",
+        "A smaller p95, because the queue warms up and catches up after the first seconds",
+        "A p95 of roughly 24 seconds: the queue grows for as long as the test runs",
+        "No answers at all, because an unbounded queue blocks the sender once it passes 1,000 items"
+      ],
+      "answer": 2,
+      "explain": "Every second 120 more frames arrive than are served, so the wait grows in step with the clock: an answer sent at time t is for a frame from about 0.6 t. Near the end of a minute that is over 20 seconds late. The number describes the length of the test, not the server, which is why an overloaded queue has no meaningful latency figure. It never catches up while the input stays faster than the service, and an unbounded queue never blocks: it just keeps growing."
     }
   ]
 }

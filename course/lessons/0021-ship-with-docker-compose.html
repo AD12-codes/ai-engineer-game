@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 21 · Ship with docker compose</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 21 · Week 5, day 28 · about 40 minutes</div>
+  <h1>Ship with docker compose</h1>
+  <p class="lede">ragdocs runs on your laptop because of things only your laptop has: a Rust toolchain, a virtualenv, three terminals. Today you write that knowledge down as two Dockerfiles and one compose file, so a stranger can start the whole stack with one command.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span class="now">docker compose up</span><i>→</i>
+  <span>qdrant :6333</span><i>+</i>
+  <span>fastpath :8001</span><i>+</i>
+  <span>api :8000</span><i>→</i>
+  <span>Demo (day 29)</span>
+</div>
+
+<p>Week 5 is about shipping project 1. Compose already runs Qdrant for you (<a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>). Today the Rust service and the Python API join it as containers. Tomorrow's cost-capped demo deploy and the README's "run it" section both depend on this working.</p>
+
+<p><strong>Your win today:</strong> on a clean clone, <code>cp .env.example .env</code>, fill in credentials, <code>docker compose up --build</code>, and <code>/ask</code> answers on port 8000.</p>
+
+<p class="note"><strong>What I could and could not check.</strong> The machine I prepared this on has the Docker CLI but no Docker daemon, so I have not built or started these images. I did lint both Dockerfiles with hadolint 2.15.1 (clean), validate the compose file with <code>docker compose config</code>, run the <code>uv sync</code> line outside Docker, and test the shutdown code in step 1. Expect to fix one or two things on your machine; the likely ones are listed at the end of "Build it".</p>
+
+<h2>1. Two stages: build big, ship small</h2>
+
+<p>You have probably written a Node Dockerfile that installs dev dependencies, runs <code>tsc</code>, then copies <code>dist/</code> into a slimmer image. Rust makes that pattern more valuable. The compiler image is well over a gigabyte; the result of compiling is one executable that needs only a few system libraries. A <em>multi-stage build</em> has several <code>FROM</code> lines, and a later stage copies files out of an earlier one, which is then thrown away
+(<a href="https://docs.docker.com/build/building/multi-stage/">Docker docs: multi-stage builds</a>).</p>
+
+<div class="pair">
+<div><span class="cap">Node</span>
+<pre><code>FROM node:22 AS build
+RUN npm ci &amp;&amp; npm run build
+
+FROM node:22-slim
+COPY --from=build /app/dist ./dist</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>FROM rust:1-slim-trixie AS build
+RUN cargo build --release
+
+FROM debian:trixie-slim
+COPY --from=build /…/fastpath /usr/local/bin/</code></pre></div>
+</div>
+
+<h2>2. Order the layers so rebuilds are fast</h2>
+
+<p>Each instruction makes a layer, and Docker reuses a layer when its inputs are unchanged. So copy what changes rarely (the lock file) before what changes often (your code). For Python that is the uv pattern: copy <code>pyproject.toml</code> and <code>uv.lock</code>, run <code>uv sync --frozen</code>, then copy the source
+(<a href="https://docs.astral.sh/uv/guides/integration/docker/">uv docs: using uv in Docker</a>). For Rust, a BuildKit <em>cache mount</em> keeps cargo's download and build directories between builds without putting them in the image
+(<a href="https://docs.docker.com/build/cache/optimize/#use-cache-mounts">Docker docs: cache mounts</a>).</p>
+
+<h2>3. Containers find each other by name, and stop when asked</h2>
+
+<p>Inside a container, <code>localhost</code> is that container. Compose puts the services on one network where each service name is a hostname, so the API reaches Rust at <code>http://fastpath:8001</code> and Qdrant at <code>http://qdrant:6333</code>. This is why you read those addresses from the environment (<code>QDRANT_URL</code>, <code>EMBED_URL</code>) and never hard-coded them.</p>
+
+<p>Order matters too. By default Compose waits only until a dependency's container is running, not until it is ready; with a <code>healthcheck</code> and <code>condition: service_healthy</code> it waits for the check to pass
+(<a href="https://docs.docker.com/compose/how-tos/startup-order/">Compose docs: startup order</a>). fastpath downloads two models on its first start, so the API must wait for it.</p>
+
+<p>Stopping is a message as well: <code>docker compose down</code> sends each container SIGTERM and, after a grace period, kills it. A well-behaved server finishes the requests in flight and exits. In Rust you wait for "Ctrl-C or SIGTERM, whichever comes first" with <code>tokio::select!</code>, which is <code>Promise.race</code> for futures
+(<a href="https://tokio.rs/tokio/topics/shutdown">tokio: graceful shutdown</a>).</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>Teach the Rust service to shut down cleanly. In <code>rust/fastpath/src/main.rs</code>, add this function above <code>main</code> and change the last statement of <code>main</code>.</p>
+<pre><code>/// Resolves when the process is asked to stop: Ctrl-C in a terminal, SIGTERM from Docker.
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate()).expect("cannot listen for SIGTERM");
+    // select! waits for whichever future finishes first, like Promise.race.
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() =&gt; {}
+        _ = terminate.recv() =&gt; {}
+    }
+    println!("shutting down");
+}</code></pre>
+<pre><code>    axum::serve(listener, app(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+        .expect("server stopped");</code></pre>
+<p>Try it: <code>FASTPATH_FAKE=1 cargo run</code>, then from another terminal <code>pkill -TERM fastpath</code>.</p>
+<span class="cap">Expected in the server's terminal</span>
+<pre class="out"><code>using the fake models
+fastpath listening on http://localhost:8001
+shutting down</code></pre>
+</li>
+
+<li>
+<p>Create <code>rust/fastpath/Dockerfile</code>.</p>
+<pre><code># syntax=docker/dockerfile:1
+
+# ---- stage 1: compile. Big image (compiler, headers), thrown away afterwards.
+FROM rust:1-slim-trixie AS build
+# hadolint ignore=DL3008
+RUN apt-get update \
+    &amp;&amp; apt-get install -y --no-install-recommends pkg-config libssl-dev g++ \
+    &amp;&amp; rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY Cargo.toml Cargo.lock ./
+COPY src ./src
+# The cache mounts keep downloaded crates and compiled dependencies between builds.
+# They are not part of the image, so the binary is copied out to a normal path.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --release --locked \
+    &amp;&amp; cp target/release/fastpath /usr/local/bin/fastpath
+
+# ---- stage 2: run. Only the binary and the system libraries it links to.
+FROM debian:trixie-slim
+# hadolint ignore=DL3008
+RUN apt-get update \
+    &amp;&amp; apt-get install -y --no-install-recommends ca-certificates libssl3t64 curl \
+    &amp;&amp; rm -rf /var/lib/apt/lists/* \
+    &amp;&amp; useradd --create-home --uid 10001 app \
+    &amp;&amp; mkdir /models &amp;&amp; chown app /models
+COPY --from=build /usr/local/bin/fastpath /usr/local/bin/fastpath
+USER 10001
+# fastembed downloads models here on first start; compose mounts a volume on it.
+ENV FASTEMBED_CACHE_DIR=/models
+EXPOSE 8001
+HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --retries=3 \
+    CMD ["curl", "-fsS", "http://localhost:8001/health"]
+CMD ["fastpath"]</code></pre>
+<p>And <code>rust/fastpath/.dockerignore</code>, so your local build directory is not sent to Docker:</p>
+<pre><code>target
+.fastembed_cache</code></pre>
+<p>The process runs as a normal user, not root. The model cache is a directory a volume can be mounted on, so the download happens once, not on every start.</p>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Write <code>ragdocs/Dockerfile</code> for the Python API. Requirements:</p>
+<ul>
+  <li>Base image <code>python:3.13-slim-trixie</code>; get uv with <code>COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /bin/</code>.</li>
+  <li>Copy <code>pyproject.toml</code>, <code>uv.lock</code> and <code>rust/chunker/pyproject.toml</code> first (the last one because the chunker is a workspace member and uv needs to see it), then <code>uv sync --frozen --no-dev --no-install-workspace</code>.</li>
+  <li>Only then copy the <code>ragdocs/</code> package.</li>
+  <li>Run as a non-root user, put <code>/app/.venv/bin</code> on <code>PATH</code>, and start uvicorn on <code>0.0.0.0:8000</code> without <code>--reload</code>.</li>
+</ul>
+<details><summary>Compare with my version</summary>
+<pre><code># syntax=docker/dockerfile:1
+FROM python:3.13-slim-trixie
+
+# uv itself, copied from its official image.
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /bin/
+
+WORKDIR /app
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+# Dependencies first: this layer is rebuilt only when the lock file changes.
+# --no-install-workspace skips the Rust chunker (no compiler in this image);
+# chunker.py falls back to the Python implementation.
+COPY pyproject.toml uv.lock ./
+COPY rust/chunker/pyproject.toml rust/chunker/pyproject.toml
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --no-install-workspace
+
+COPY ragdocs ./ragdocs
+
+RUN useradd --create-home --uid 10001 app
+USER 10001
+ENV PATH="/app/.venv/bin:$PATH"
+EXPOSE 8000
+CMD ["uvicorn", "ragdocs.api:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
+<p><code>--no-install-workspace</code> means the Rust chunker is not built into this image. That is fine: the <code>try / except ImportError</code> you added to <code>chunker.py</code> in lesson 18 falls back to Python, and the API container only serves queries. Ingestion still runs on your machine with the Rust chunker.</p>
+</details>
+<p>Add a <code>.dockerignore</code> next to it:</p>
+<pre><code>.venv
+.git
+data
+rust/*/target
+**/__pycache__
+.env</code></pre>
+</li>
+
+<li>
+<p>Extend <code>docker-compose.yml</code>. Keep your existing <code>qdrant</code> service with the image tag you pinned; add the other two and the second volume.</p>
+<pre><code>services:
+  qdrant:
+    image: qdrant/qdrant # keep the tag you pinned in lesson 0007
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+  fastpath:
+    build: ./rust/fastpath
+    ports:
+      - "8001:8001"
+    volumes:
+      - models:/models
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    env_file: .env # AWS_REGION, BEDROCK_MODEL_ID and your AWS credentials
+    environment:
+      QDRANT_URL: http://qdrant:6333
+      EMBED_URL: http://fastpath:8001
+      RERANK_URL: http://fastpath:8001
+    depends_on:
+      qdrant:
+        condition: service_started
+      fastpath:
+        condition: service_healthy
+
+volumes:
+  qdrant_data:
+  models:</code></pre>
+<p>Check the file before building anything:</p>
+<pre><code>docker compose config --quiet &amp;&amp; echo valid</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>valid</code></pre>
+</li>
+
+<li>
+<p>Credentials. The API container calls Bedrock, so it needs AWS credentials and has no access to your <code>~/.aws</code>. For a local demo, add <code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code> to <code>.env</code> (which is git-ignored and, through <code>.dockerignore</code>, never copied into an image), next to <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code> and <code>ASK_MODE</code>. List the names, with empty values, in <code>.env.example</code>.</p>
+<p class="note udemy"><strong>Udemy:</strong> use keys for an IAM user that may only invoke Bedrock models, not your admin user. For why, and for what replaces long-lived keys on real infrastructure (roles), watch the section on security, IAM and governance for AI workloads in your AI Practitioner course.</p>
+</li>
+
+<li>
+<p>Build and start.</p>
+<pre><code>docker compose up --build</code></pre>
+<p>I have no transcript for this step. What to expect: the first Rust build takes several minutes (it compiles fastembed and fetches ONNX Runtime); later builds reuse the cache mounts. Then <code>fastpath</code> shows as "starting" in <code>docker compose ps</code> while it downloads its two models, and the <code>api</code> container starts only after it turns "healthy". Check from the host:</p>
+<pre><code>curl -s localhost:8001/health
+curl -s localhost:8000/health
+curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": "one of your golden questions"}'</code></pre>
+<p>The Qdrant volume is the one you have been using, so your indexed chunks are already there.</p>
+</li>
+
+</ol>
+
+<p><strong>If the build fails,</strong> these are the places I would look first, because I could not test them:</p>
+<ul>
+  <li><em>Link errors mentioning glibc symbols in the Rust stage.</em> The prebuilt ONNX Runtime that the build downloads can require a recent C library. That is why both stages use Debian trixie; do not "simplify" the base to an older release.</li>
+  <li><em><code>libssl3t64</code> not found.</em> The package name differs between Debian releases. Run <code>apt-cache search libssl3</code> in the base image and use what it prints.</li>
+  <li><em>fastpath never becomes healthy.</em> Read <code>docker compose logs fastpath</code>. A slow first download can exceed the 120-second start period; raise it.</li>
+</ul>
+
+<h2>Predict, then run</h2>
+
+<p>In <code>docker-compose.yml</code>, change the API's setting to <code>EMBED_URL: http://localhost:8001</code>, the value that works on your laptop. Port 8001 is published to the host, and fastpath is healthy. <strong>Before you restart the stack,</strong> decide: does <code>/search</code> still work?</p>
+
+<details>
+<summary>Then run <code>docker compose up -d</code>, call <code>/search</code>, and compare</summary>
+<p>It fails with a 500, and <code>docker compose logs api</code> shows the same <code>httpx.ConnectError</code> you produced on purpose in lesson 20. Inside the <code>api</code> container, <code>localhost</code> is the <code>api</code> container, and nothing there listens on 8001. Publishing a port (<code>ports:</code>) makes it reachable from the <em>host</em>; containers reach each other by service name. Put <code>http://fastpath:8001</code> back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Why does the Rust Dockerfile have two <code>FROM</code> lines?</p>
+    <button>One per CPU architecture supported</button>
+    <button>One tests, the other lints</button>
+    <button>Compile in one, ship another</button>
+    <button>Debian needs both to boot</button>
+    <p class="explain">The first stage has the compiler; the final image gets only the binary and its runtime libraries.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why copy <code>uv.lock</code> and run <code>uv sync</code> before copying the source code?</p>
+    <button>Dependency layer survives code edits</button>
+    <button>uv refuses to run otherwise</button>
+    <button>Source files would be overwritten</button>
+    <button>Lock files must load first</button>
+    <p class="explain">Layers are reused while their inputs are unchanged. Code changes many times a day, the lock file rarely, so the slow install step stays cached.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>What does <code>condition: service_healthy</code> add over a plain <code>depends_on</code>?</p>
+    <button>It restarts the dependency on failure</button>
+    <button>It builds the dependency image first</button>
+    <button>It shares the dependency's network alias</button>
+    <button>It waits for the health check</button>
+    <p class="explain">Plain <code>depends_on</code> waits only for the container to be running. The condition waits until its <code>healthcheck</code> passes, here until the models are loaded.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 7: what does the named volume <code>qdrant_data</code> do?</p>
+    <button>Speeds up vector search queries</button>
+    <button>Keeps the index across restarts</button>
+    <button>Shares vectors with the API</button>
+    <button>Limits how much disk fills</button>
+    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>: a container's own filesystem is discarded with the container. The volume keeps Qdrant's storage, which is why your chunks are still there today. The <code>models</code> volume does the same for downloaded models.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Get the stack up (step 6) and fix whatever your machine complains about. Tell me what you had to change so I can correct this lesson.</li>
+  <li>Run <code>docker images</code> and note the sizes of the two images you built. Then look at the size of <code>rust:1-slim-trixie</code> and write one sentence in your notes on what the second stage saved.</li>
+  <li>Add a <code>healthcheck</code> for the <code>api</code> service that calls <code>/health</code> (the slim Python image has no curl; <code>python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"</code> works).</li>
+  <li>Prove the clean-clone claim: clone your repo into a temporary folder, copy only <code>.env</code>, run <code>docker compose up --build</code>. The first run will be missing data: decide how a visitor gets some (a small sample corpus committed under <code>data/sample/</code> and a documented ingest command is the usual answer) and remember that the API must restart after indexing so its BM25 index is rebuilt.</li>
+  <li>Write the "Run it" section of the README: prerequisites, the three commands, and how to stop it (<code>docker compose down</code>; add <code>-v</code> only if you mean to delete the data).</li>
+  <li><strong>Done when:</strong> a fresh clone plus <code>.env</code> gives a working <code>/ask</code> with one command, and the README says so.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The <a href="https://docs.astral.sh/uv/guides/integration/docker/">uv guide to Docker</a>, in full. It explains every line of the Python Dockerfile and the trade-offs behind them.</p>
+
+<p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (Docker section).</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Docker errors are long; paste the last thirty lines and the command that produced them. Next is <a href="0022-numbers-for-the-readme.html">lesson 22: numbers for the README</a>, on day 30, after tomorrow's demo deploy.</p>
+  <p><button class="mark-done" data-lesson="0021">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

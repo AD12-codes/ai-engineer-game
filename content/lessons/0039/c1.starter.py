@@ -1,47 +1,59 @@
-"""Lesson 39, challenge 1: the triage_ticket tool, with the network swapped for a function.
+"""Lesson 39, challenge 1: a gate that opens when you look and closes when you leave.
 
-In opsagent the tool calls tinyserve through httpx and validates the reply with
-pydantic. Neither is in the standard library, so here:
-  - `post(body)` stands in for `client.post(...)`, `raise_for_status()` and `.json()`.
-    It returns the parsed response body (a dict) or raises one of the errors below.
-  - you validate the reply by hand in `validate_triage`.
+Write AttentionGate.feed. Everything below the "Given" line is the adapter for the live lab.
 """
-import json
+import math
 
-TINYSERVE_MODEL = "tinyserve-triage"
-
-# Copied from tinyserve/triage/. The model was trained on exactly this prompt and schema.
-SYSTEM_PROMPT = (
-    "You triage customer support tickets. Reply with one JSON object and nothing else. "
-    'Keys: "intent" (one of: billing, refund, shipping, account_access, bug_report, '
-    'cancellation, how_to, other), "priority" (low, medium or high), '
-    '"product" (the product named in the ticket, or null), '
-    '"summary" (one sentence, at most 200 characters).'
-)
-INTENTS = ("billing", "refund", "shipping", "account_access", "bug_report", "cancellation", "how_to", "other")
-PRIORITIES = ("low", "medium", "high")
+NOSE_TIP, RIGHT_EYE_OUTER, LEFT_EYE_OUTER = 1, 33, 263
+MAX_YAW = 0.25
 
 
-class HTTPError(Exception):
-    """Stands in for httpx.HTTPError: anything that went wrong talking to the server."""
+class AttentionGate:
+    """Opens after open_after_ms of "focused" without a break. Closes after close_after_ms of anything else."""
+
+    def __init__(self, open_after_ms: int = 500, close_after_ms: int = 2000):
+        self.open_after_ms = open_after_ms
+        self.close_after_ms = close_after_ms
+        self.is_open = False
+        # add whatever else you need to remember between readings
+
+    def feed(self, t: float, state: str | None) -> str:
+        """t is seconds on a steady clock. state is a label, or None when unknown. Returns "open" or "closed"."""
+        raise NotImplementedError("compare timestamps: when did the run that could flip the gate begin?")
 
 
-class ConnectError(HTTPError):
-    """Nothing is listening on the port."""
+# ---- Given: the adapter for the live lab. You do not need to change it. ----
+
+def yaw(landmarks: list) -> float | None:
+    """How far the nose sits to one side of the midpoint of the eyes, in eye distances. None if unusable."""
+    if len(landmarks) <= LEFT_EYE_OUTER:
+        return None
+    nose, right, left = landmarks[NOSE_TIP], landmarks[RIGHT_EYE_OUTER], landmarks[LEFT_EYE_OUTER]
+    eye = math.hypot(left[0] - right[0], left[1] - right[1])
+    if eye < 1e-6:
+        return None
+    ux, uy = (left[0] - right[0]) / eye, (left[1] - right[1]) / eye
+    nx, ny = nose[0] - (left[0] + right[0]) / 2, nose[1] - (left[1] + right[1]) / 2
+    return (nx * ux + ny * uy) / eye
 
 
-class HTTPStatusError(HTTPError):
-    """The server answered with a 4xx or 5xx status."""
+def looking(frame: dict) -> str | None:
+    """Gives "focused" when the first face points at the camera, "away" when it is turned, None with no face."""
+    faces = frame.get("faces") or []
+    if not faces:
+        return None
+    turn = yaw(faces[0].get("landmarks") or [])
+    if turn is None:
+        return None
+    return "focused" if abs(turn) < MAX_YAW else "away"
 
 
-def validate_triage(raw: str) -> dict:
-    """Parse the model's reply and check it against the triage schema.
-
-    Returns the dict with its four keys. Raises ValueError if anything is wrong.
-    """
-    raise NotImplementedError("json.loads, then check the keys and each field")
+_gate = None
 
 
-def triage_ticket(text: str, post) -> dict:
-    """Call tinyserve through `post`. Always returns a dict: the triage, or {"error": ...}."""
-    raise NotImplementedError("build the request, call post, turn each failure into an error dict")
+def lab_step(frame: dict) -> str:
+    """Called by the live lab for every camera frame. One gate lives for the whole lab."""
+    global _gate
+    if _gate is None:
+        _gate = AttentionGate()
+    return _gate.feed(frame["t"], looking(frame))

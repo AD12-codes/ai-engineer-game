@@ -1,0 +1,332 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 8 · Ingest PDF and HTML</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 8 · Week 2, day 8 · about 40 minutes</div>
+  <h1>Ingest PDF and HTML</h1>
+  <p class="lede">You have a folder of files made for printers and browsers. Today you turn each one into the same plain shape: a <code>Document</code> with clean text and the metadata a citation needs.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Raw files</span><i>→</i>
+  <span class="now">Ingest</span><i>→</i>
+  <span>Chunk</span><i>→</i>
+  <span>Embed</span><i>→</i>
+  <span>Qdrant</span>
+</div>
+
+<p>Everything downstream reads the text you produce here. If a navigation bar or a page footer leaks into it, that noise gets embedded, retrieved and handed to the model. No later step can repair it, so this unglamorous step sets the ceiling for the whole project.</p>
+
+<p><strong>Your win today:</strong> <code>uv run python -m ragdocs.ingest</code> reads <code>data/raw/</code>, writes one JSON file per document into <code>data/clean/</code>, and reports how many it wrote and skipped.</p>
+
+<h2>1. Two formats, one target</h2>
+
+<p>The pypdf documentation is blunt about PDF: "The PDF format is meant for printing. It is not designed to be read by machines" (<a href="https://pypdf.readthedocs.io/en/stable/user/extract-text.html">pypdf: Extract Text from a PDF</a>). A PDF stores where glyphs sit on a page, so you get lines broken where the page was narrow, and nothing at all from a scanned page. HTML has the opposite problem: the text is easy to reach, but so are the menu, the scripts and the footer.</p>
+
+<p>Whatever comes in, one thing must come out: paragraphs separated by a blank line (<code>\n\n</code>). Tomorrow's chunker prefers to cut at blank lines, so keeping them here is what lets it cut between ideas instead of through them.</p>
+
+<h2>2. Paths and files: pathlib and with</h2>
+
+<p>You met <code>Path</code> in lesson 2. Today it does more work, so here is the fuller comparison. Node splits file work between <code>node:path</code> and <code>node:fs</code>; Python's <a href="https://docs.python.org/3/library/pathlib.html">pathlib</a> puts both on one object, and overloads <code>/</code> to join.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (Node)</span>
+<pre><code>const p = join("data", "raw", name);
+extname(p);            // ".pdf"
+basename(p, ".pdf");   // "kyc-2016"
+readFileSync(p, "utf8");</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>p = Path("data/raw") / name
+p.suffix             # ".pdf"
+p.stem               # "kyc-2016"
+p.read_text(encoding="utf-8")</code></pre></div>
+</div>
+
+<p>When you need the file handle itself, open it in a <code>with</code> block. The file is closed when the block ends, including when an exception passes through. It is <code>try { } finally { f.close() }</code> written by the language.</p>
+
+<pre><code>with open(raw / "manifest.jsonl", encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f if line.strip()]</code></pre>
+
+<p>The second line is a list comprehension with a filter, the same as <code>lines.filter(l =&gt; l.trim()).map(l =&gt; JSON.parse(l))</code>. Iterating over a file gives its lines.</p>
+
+<h2>3. One bad file must not stop the run</h2>
+
+<p>Python uses exceptions like JavaScript does: <code>raise</code> for <code>throw</code>, <code>try / except</code> for <code>try / catch</code>.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>try {
+  doc = toDocument(path, meta);
+} catch (err) {
+  console.error(`skip ${name}: ${err}`);
+}</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>try:
+    doc = to_document(path, meta)
+except Exception as exc:
+    print(f"skip {name}: {exc}", file=sys.stderr)</code></pre></div>
+</div>
+
+<p>With 200 files from the public web, some will be missing, encrypted or scanned. A batch job should catch per item, count what it skipped, and say so at the end. Swallowing errors silently is the bug; skipping loudly is the design.</p>
+
+<h2>Build it</h2>
+
+<p>Versions I ran: pypdf 7.2, beautifulsoup4 4.15.</p>
+
+<ol class="steps">
+
+<li>
+<pre><code>uv add pypdf beautifulsoup4</code></pre>
+<p>Create <code>ragdocs/ingest.py</code>, starting with the imports and constants.</p>
+<pre><code>import json
+import re
+import sys
+from pathlib import Path
+
+from bs4 import BeautifulSoup
+from pypdf import PdfReader
+
+from ragdocs.models import Document
+
+RAW = Path("data/raw")
+CLEAN = Path("data/clean")
+BLOCKS = ["h1", "h2", "h3", "h4", "p", "li", "td"]
+MIN_CHARS = 200</code></pre>
+</li>
+
+<li>
+<p>Write <code>clean_text</code> yourself. Regular expressions work as in JavaScript; the function is <code>re.sub(pattern, replacement, text)</code>, and patterns are written as raw strings, <code>r"..."</code>, so backslashes stay literal.</p>
+<pre><code>def clean_text(text: str) -&gt; str:</code></pre>
+<ul>
+  <li>Turn Windows line endings (<code>\r\n</code>) into <code>\n</code>, and non-breaking spaces (<code> </code>) into normal spaces.</li>
+  <li>Collapse runs of spaces and tabs into one space.</li>
+  <li>Remove spaces that sit directly before or after a newline.</li>
+  <li>Collapse three or more newlines into exactly two.</li>
+  <li>Strip leading and trailing whitespace.</li>
+  <li>Check: <code>clean_text("a  b\t c \n\n\n\n d\r\n")</code> returns <code>"a b c\n\nd"</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def clean_text(text: str) -&gt; str:
+    text = text.replace("\r\n", "\n").replace(" ", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" ?\n ?", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()</code></pre>
+</details>
+</li>
+
+<li>
+<p>Add the two extractors.</p>
+<pre><code>def extract_pdf(path: Path) -&gt; str:
+    reader = PdfReader(path)
+    return "\n\n".join(page.extract_text() or "" for page in reader.pages)
+
+
+def extract_html(path: Path) -&gt; str:
+    html = path.read_text(encoding="utf-8", errors="replace")
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "nav", "header", "footer"]):
+        tag.decompose()
+    blocks = [
+        tag.get_text(" ", strip=True)
+        for tag in soup.find_all(BLOCKS)
+        if not tag.find(BLOCKS)
+    ]
+    return "\n\n".join(block for block in blocks if block)</code></pre>
+<p><code>page.extract_text() or ""</code> guards against a page with no text. In the HTML version, <code>decompose()</code> deletes a tag and everything in it; then we keep only block tags that contain no other block tag, so a paragraph inside a list item is not counted twice. <code>get_text(" ", strip=True)</code> joins the text of nested inline tags such as <code>&lt;b&gt;</code> with a space (<a href="https://www.crummy.com/software/BeautifulSoup/bs4/doc/">Beautiful Soup documentation</a>).</p>
+</li>
+
+<li>
+<p>Add the rest: an id from the file name, the manifest reader, and the function that builds a <code>Document</code>.</p>
+<pre><code>def slugify(name: str) -&gt; str:
+    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+
+
+def load_manifest(raw: Path) -&gt; dict[str, dict]:
+    with open(raw / "manifest.jsonl", encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    return {row["file"]: row for row in rows}
+
+
+def to_document(path: Path, meta: dict) -&gt; Document:
+    if path.suffix.lower() == ".pdf":
+        text = extract_pdf(path)
+    elif path.suffix.lower() in {".html", ".htm"}:
+        text = extract_html(path)
+    else:
+        raise ValueError(f"unsupported file type: {path.name}")
+    return Document(
+        doc_id=slugify(path.stem),
+        title=meta["title"],
+        source=meta["source"],
+        date=meta.get("date"),
+        text=clean_text(text),
+    )</code></pre>
+<p><code>meta["title"]</code> raises <code>KeyError</code> if the key is missing; <code>meta.get("date")</code> returns <code>None</code> instead. Use the first for required fields and the second for optional ones.</p>
+</li>
+
+<li>
+<p>Add the entry point at the bottom of the file.</p>
+<pre><code>def main() -&gt; None:
+    manifest = load_manifest(RAW)
+    CLEAN.mkdir(parents=True, exist_ok=True)
+    written, skipped = 0, 0
+    for name, meta in manifest.items():
+        try:
+            doc = to_document(RAW / name, meta)
+        except Exception as exc:
+            print(f"skip {name}: {exc}", file=sys.stderr)
+            skipped += 1
+            continue
+        if len(doc.text) &lt; MIN_CHARS:
+            print(f"skip {name}: only {len(doc.text)} characters", file=sys.stderr)
+            skipped += 1
+            continue
+        out = CLEAN / f"{doc.doc_id}.json"
+        out.write_text(doc.model_dump_json(indent=2), encoding="utf-8")
+        written += 1
+    print(f"wrote {written} documents, skipped {skipped}")
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<p>The last two lines mean "run <code>main</code> only when this file is executed, not when it is imported". <code>model_dump_json</code> is pydantic's <code>JSON.stringify</code> for a model.</p>
+</li>
+
+<li>
+<p>Try it on a file small enough to check by eye. Move your real manifest aside for a minute (<code>mv data/raw/manifest.jsonl data/raw/manifest.full.jsonl</code>), then save this as <code>data/raw/sample.html</code>:</p>
+<pre><code>&lt;html&gt;
+&lt;head&gt;&lt;title&gt;Sample&lt;/title&gt;&lt;style&gt;p { color: red }&lt;/style&gt;&lt;/head&gt;
+&lt;body&gt;
+&lt;nav&gt;Home | Notifications | Contact&lt;/nav&gt;
+&lt;h1&gt;Transfer limits&lt;/h1&gt;
+&lt;p&gt;The limit for a single mobile transfer is &lt;b&gt;100000&lt;/b&gt; rupees.&lt;/p&gt;
+&lt;p&gt;Transfers to hospitals and schools have a higher limit of 500000 rupees.
+   This paragraph is padded so the sample passes the minimum length check
+   that guards against scanned PDFs with no text layer.&lt;/p&gt;
+&lt;script&gt;track("pageview")&lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre>
+<p>and this single line as <code>data/raw/manifest.jsonl</code>:</p>
+<pre><code>{"file": "sample.html", "title": "Transfer limits", "source": "https://example.com/transfers", "date": "2026-12-08"}</code></pre>
+<pre><code>uv run python -m ragdocs.ingest
+cat data/clean/sample.json</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>wrote 1 documents, skipped 0
+{
+  "doc_id": "sample",
+  "title": "Transfer limits",
+  "source": "https://example.com/transfers",
+  "date": "2026-12-08",
+  "text": "Transfer limits\n\nThe limit for a single mobile transfer is 100000 rupees.\n\nTransfers to hospitals and schools have a higher limit of 500000 rupees.\nThis paragraph is padded so the sample passes the minimum length check\nthat guards against scanned PDFs with no text layer."
+}</code></pre>
+<p>The menu, the style rule and the script are gone, and the heading and paragraphs are separated by <code>\n\n</code>. I also ran this on a two-page PDF; the shape is the same, with a blank line between pages and line breaks wherever the page wrapped.</p>
+</li>
+
+<li>
+<p>Pin the behaviour with tests. Create <code>tests/test_ingest.py</code>:</p>
+<pre><code>def test_clean_text_collapses_spaces_and_blank_lines():
+    assert clean_text("a  b\t c \n\n\n\n d\r\n") == "a b c\n\nd"
+
+
+def test_slugify():
+    assert slugify("Master Direction (KYC) 2016") == "master-direction-kyc-2016"</code></pre>
+<p>with <code>from ragdocs.ingest import clean_text, slugify</code> at the top. Run <code>uv run pytest -q</code>; you should see <code>3 passed</code> (these two and the health test).</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Append a second line to the sample manifest that points at a file you do not have:</p>
+
+<pre><code>{"file": "missing.pdf", "title": "Not here", "source": "https://example.com/missing"}</code></pre>
+
+<p><strong>Before you run ingest again,</strong> decide: does the run crash on the missing file, and is <code>sample.json</code> still written?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>skip missing.pdf: [Errno 2] No such file or directory: 'data/raw/missing.pdf'
+wrote 1 documents, skipped 1</code></pre>
+<p><code>PdfReader</code> raised <code>FileNotFoundError</code>, the <code>except</code> caught it, the loop moved on, and the summary line counted it. A PDF with no text layer goes the same way through the length check: I ran one and got <code>skip empty.pdf: only 0 characters</code>. Delete the sample files and put your real manifest back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Why does ingest keep paragraph breaks as <code>\n\n</code> instead of flattening the text to one line?</p>
+    <button>JSON cannot store long lines</button>
+    <button>Qdrant indexes text by paragraph</button>
+    <button>The chunker cuts there first</button>
+    <button>Embedding models need blank lines</button>
+    <p class="explain">The chunker in lesson 9 tries separators in order, starting with the blank line, so paragraph breaks become the preferred cut points.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>What does a <code>with open(...) as f:</code> block guarantee?</p>
+    <button>File is closed on exit</button>
+    <button>File is read into memory</button>
+    <button>Errors inside are all ignored</button>
+    <button>File is locked for writing</button>
+    <p class="explain">The context manager closes the file when the block ends, whether it ends normally or by an exception. Errors still propagate.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p><code>meta</code> is a dict without a <code>"date"</code> key. What do <code>meta["date"]</code> and <code>meta.get("date")</code> do?</p>
+    <button>Both return the value None</button>
+    <button>Both raise a KeyError exception</button>
+    <button>First returns None, second raises</button>
+    <button>First raises KeyError, second None</button>
+    <p class="explain">Square brackets insist the key exists. <code>.get</code> returns <code>None</code> (or a default you pass) when it does not. JavaScript objects always behave like <code>.get</code>.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 7: a pydantic field is declared <code>date: str | None</code> with no default. Is it required?</p>
+    <button>No, None types are optional</button>
+    <button>Yes, but null is allowed</button>
+    <button>No, unions are never required</button>
+    <button>Yes, and null is rejected</button>
+    <p class="explain">From <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>: the union says which values are allowed, the default says whether the field may be left out. Only <code>= None</code> makes it optional.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Run ingest on the full corpus. Read the skip lines and sort them into causes: missing file, scanned PDF, unsupported type.</li>
+  <li>Open ten random files from <code>data/clean/</code> next to their originals. Look for repeated page headers and footers, page numbers, words split by a hyphen at a line end, and tables turned into word soup. Fix the two worst problems in <code>extract_pdf</code> or <code>clean_text</code>, and add a test for each fix.</li>
+  <li>Add the two remaining tests from my file: one for <code>extract_html</code> and one for <code>to_document</code>. pytest's built-in <code>tmp_path</code> fixture gives each test a fresh temporary folder; ask for it by adding a parameter named <code>tmp_path</code>.</li>
+  <li>Write down in the README how many files were skipped and why. Scanned PDFs need OCR; leaving them out and saying so is a fine decision for this project.</li>
+  <li><strong>Done when:</strong> at least 200 JSON files are in <code>data/clean/</code>, each has a title and a source URL, the tests pass, and you have read ten outputs with your own eyes.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is the pypdf page <a href="https://pypdf.readthedocs.io/en/stable/user/extract-text.html">Extract Text from a PDF</a>, which explains why extraction is lossy and what you can tune.</p>
+
+<p>The Document and manifest formats are on the <a href="../reference/rag-cheatsheet.html#data">RAG cheat sheet</a>. For files and exceptions, see <a href="../reference/python-for-ts-developers.html#files">files</a> and <a href="../reference/python-for-ts-developers.html#errors">errors</a> in Python for TypeScript developers.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a line here is unclear, an error makes no sense, or your corpus breaks the extractor in a way this lesson did not cover, ask in the chat and paste one bad output. Next is <a href="0009-chunk-with-overlap.html">lesson 9: cut documents into overlapping chunks</a>.</p>
+  <p><button class="mark-done" data-lesson="0008">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 5 · Top-k from the command line</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 5 · Week 1, day 3 · about 45 minutes</div>
+  <h1>Top-k from the command line</h1>
+  <p class="lede">Score every record against a query, sort, keep the best few. That loop is the core of every vector database, and today you write it yourself and put a real CLI on it.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>sentences.txt</span><i>→</i>
+  <span>embed.py</span><i>→</i>
+  <span>embeddings.json</span><i>→</i>
+  <span>load</span><i>→</i>
+  <span>cosine</span><i>→</i>
+  <span class="now">top_k</span><i>→</i>
+  <span class="now">CLI</span>
+</div>
+
+<p>You can load records and compare two vectors. Search is the step that joins them: compare one query vector with <em>all</em> the records and return the <code>k</code> closest. This is exact, brute-force nearest-neighbour search. Qdrant, which you start using next week, exists to avoid scanning everything; knowing the exact version is how you will judge what it trades away.</p>
+
+<p><strong>Your win today:</strong> <code>cargo run -- --file tiny.json --like 0 -k 3</code> prints the three records closest to record 0, best first.</p>
+
+<h2>1. Iterators are array methods that wait</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const doubled =
+  v.map((x) =&gt; x * 2);
+
+const total =
+  v.reduce((a, x) =&gt; a + x, 0);</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>let doubled: Vec&lt;f32&gt; =
+    v.iter().map(|x| x * 2.0).collect();
+
+let total: f32 =
+    v.iter().sum();</code></pre></div>
+</div>
+
+<p>Three differences. You ask for an iterator explicitly with <code>.iter()</code>, which lends out each element as a reference. The chain is <em>lazy</em>: <code>map</code> on its own does nothing until something consumes it (<a href="https://doc.rust-lang.org/book/ch13-02-iterators.html">Book 13.2</a>). And you finish with a consumer: <code>.collect()</code> to build a collection, <code>.sum()</code>, <code>.count()</code>, or a <code>for</code> loop. JavaScript's <code>map</code> allocates a new array at every step; a Rust chain compiles down to one loop.</p>
+
+<h2>2. A closure is an arrow function</h2>
+
+<p><code>|x| x * 2.0</code> is <code>(x) =&gt; x * 2</code>: parameters between bars, then the body. Like an arrow function it can use variables from the surrounding scope, and by default it borrows them (<a href="https://doc.rust-lang.org/book/ch13-01-closures.html">Book 13.1</a>):</p>
+
+<pre><code>let scale = 10.0;
+let scaled: Vec&lt;f32&gt; = v.iter().map(|x| x * scale).collect();</code></pre>
+
+<p>Patterns work in the bars too: <code>|(x, y)| x * y</code> takes a pair apart, like <code>([x, y]) =&gt; x * y</code>.</p>
+
+<h2>3. Floats do not sort by themselves</h2>
+
+<p>JavaScript will sort anything and does not always tell you what it did. I ran these in Node 22:</p>
+
+<pre class="out"><code>[10, 9, 1].sort()                         [ 1, 10, 9 ]
+[0.5, NaN, 0.9].sort((a, b) =&gt; b - a)     [ 0.5, NaN, 0.9 ]</code></pre>
+
+<p>The first compares as strings. The second has a <code>NaN</code> in it, the comparator returns <code>NaN</code>, and the array comes back unsorted with no error. Rust refuses the question instead: <code>scores.sort()</code> does not compile for floats, because <code>NaN</code> is not less than, greater than or equal to anything, so <code>f32</code> has no total order. You say which order you mean with <code>sort_by</code> and a closure. <code>total_cmp</code> is the standard library's total order for floats (<a href="https://doc.rust-lang.org/std/primitive.f32.html#method.total_cmp">std: f32::total_cmp</a>). For highest first, compare <code>b</code> with <code>a</code>:</p>
+
+<pre><code>scores.sort_by(|a, b| b.total_cmp(a));</code></pre>
+
+<h2>4. A lifetime says where a returned reference points</h2>
+
+<p><code>top_k</code> returns references to records. Copying a 384-float vector for each hit would be waste. But it takes two borrowed inputs, the query and the records, and a returned reference must not outlive the thing it points into. The compiler will not guess which input that is, so you name it once:</p>
+
+<pre><code>fn top_k&lt;'a&gt;(query: &amp;[f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt;</code></pre>
+
+<p>Read <code>'a</code> as a label: "the references in the result point into <code>records</code>, and are valid for as long as that borrow is". It changes nothing at run time and makes nothing live longer; it is a fact about your function that the compiler checks at every call (<a href="https://doc.rust-lang.org/book/ch10-03-lifetime-syntax.html">Book 10.3</a>). The <code>query</code> has no label because nothing in the result points at it. <code>(f32, &amp;Record)</code> is a tuple, a score paired with a borrowed record; you reach the parts with <code>.0</code> and <code>.1</code>.</p>
+
+<p class="note"><strong>Parked:</strong> lifetimes on structs, and <code>'static</code>. You will not need them until the services in week 4. Most functions need no annotation at all; this one does only because it has two reference inputs and a reference in its output.</p>
+
+<h2>Build it</h2>
+
+<p>Start from the end of <a href="0004-load-json-or-fail-well.html">lesson 4</a>. Run after each step.</p>
+
+<ol class="steps">
+
+<li>
+<p>Rewrite <code>dot</code> as an iterator chain. Run the program before and after; the output must not change.</p>
+<pre><code>fn dot(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}</code></pre>
+<p><code>zip</code> pairs the two slices up, exactly like Python's <code>zip</code> in <a href="0002-embed-a-hundred-sentences.html">lesson 2</a>, and stops at the shorter one. So the mismatched-lengths panic from lesson 3 is gone; <code>dimensions</code> now guards against that case instead.</p>
+</li>
+
+<li>
+<p>Add <code>top_k</code> below <code>dimensions</code>.</p>
+<pre><code>fn top_k&lt;'a&gt;(query: &amp;[f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt; {
+    let mut scored: Vec&lt;(f32, &amp;Record)&gt; = records
+        .iter()
+        .map(|record| (cosine(query, &amp;record.vector), record))
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&amp;a.0));
+    scored.truncate(k);
+    scored
+}</code></pre>
+<p>Line by line: score every record and keep the score next to a reference to it; sort by the score, highest first; cut the list to <code>k</code>; return it. The closure in <code>map</code> uses <code>query</code> from outside, as in section 2.</p>
+</li>
+
+<li>
+<p>Now the CLI. Add clap (I used 4.6.10):</p>
+<pre><code>cargo add clap --features derive</code></pre>
+<p>Change the path import to <code>use std::path::{Path, PathBuf};</code>, add <code>use clap::Parser;</code>, and describe the arguments as a struct. <code>PathBuf</code> is to <code>Path</code> what <code>Vec&lt;f32&gt;</code> is to <code>[f32]</code>: the owned version.</p>
+<pre><code>/// Find the records most similar to one record in an embeddings file.
+#[derive(Parser)]
+struct Args {
+    /// JSON file written by embed.py
+    #[arg(long)]
+    file: PathBuf,
+
+    /// id of the record to use as the query
+    #[arg(long)]
+    like: u32,
+
+    /// how many results to print
+    #[arg(short, default_value_t = 5)]
+    k: usize,
+}</code></pre>
+<p>This is the serde idea again: a derive macro reads your struct and writes the parser. <code>long</code> makes <code>--file</code>, <code>short</code> makes <code>-k</code>, and the <code>///</code> comments become the help text (<a href="https://docs.rs/clap/latest/clap/_derive/_tutorial/index.html">clap derive tutorial</a>).</p>
+</li>
+
+<li>
+<p>Replace <code>main</code>.</p>
+<pre><code>fn main() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let args = Args::parse();
+    let records = load(&amp;args.file)?;
+    dimensions(&amp;records)?;
+
+    let query = records
+        .iter()
+        .find(|record| record.id == args.like)
+        .ok_or(format!("no record with id {}", args.like))?;
+
+    println!("like {}: {}", query.id, query.text);
+    for (score, record) in top_k(&amp;query.vector, &amp;records, args.k) {
+        println!("{:.4}  {:&gt;3}  {}", score, record.id, record.text);
+    }
+    Ok(())
+}</code></pre>
+<p><code>find</code> returns an <code>Option</code>: there may be no such id. <code>ok_or</code> turns that <code>Option</code> into a <code>Result</code> with your message as the error, so <code>?</code> can pass it up. Arguments for your program go after <code>--</code>:</p>
+<pre><code>cargo run -- --file tiny.json --like 0 -k 3</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>like 0: cricket bat
+1.0000    0  cricket bat
+0.9939    1  cricket ball
+0.1078    3  rice recipe</code></pre>
+<p>Also try <code>cargo run -- --help</code>, and <code>--like 9</code>, which should print <code>Error: "no record with id 9"</code>.</p>
+</li>
+
+<li>
+<p>Your turn. The best match for a record is always itself, which wastes a line. Change <code>main</code> (not <code>top_k</code>) so that the query record is never printed and you still get <code>k</code> results when enough records exist.</p>
+<ul>
+  <li>Ask <code>top_k</code> for one more than you need.</li>
+  <li><code>.into_iter()</code> turns the returned <code>Vec</code> into an iterator that owns its items; <code>.filter(...)</code> and <code>.take(n)</code> are the iterator methods you want.</li>
+  <li>A closure can ignore part of a tuple with <code>_</code>: <code>|(_, record)| ...</code>.</li>
+</ul>
+<span class="cap">Expected for the same command</span>
+<pre class="out"><code>like 0: cricket bat
+0.9939    1  cricket ball
+0.1078    3  rice recipe
+0.0000    2  dal recipe</code></pre>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>    let hits = top_k(&amp;query.vector, &amp;records, args.k + 1)
+        .into_iter()
+        .filter(|(_, record)| record.id != query.id)
+        .take(args.k);
+    for (score, record) in hits {
+        println!("{:.4}  {:&gt;3}  {}", score, record.id, record.text);
+    }</code></pre>
+<p>Nothing runs until the <code>for</code> loop pulls items through the chain: lazy, as in section 1.</p>
+</details>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Delete the lifetime from <code>top_k</code>: remove <code>&lt;'a&gt;</code> and both <code>'a</code>, leaving plain <code>&amp;[Record]</code> and <code>&amp;Record</code>.</p>
+
+<p><strong>Before you build:</strong> the body has not changed and is still correct. Does it compile? If not, what exactly can the compiler not work out?</p>
+
+<details>
+<summary>Then run <code>cargo build</code> and compare</summary>
+<pre class="err"><code>error[E0106]: missing lifetime specifier
+  --&gt; src/main.rs:68:68
+   |
+68 | fn top_k(query: &amp;[f32], records: &amp;[Record], k: usize) -&gt; Vec&lt;(f32, &amp;Record)&gt; {
+   |                 ------           ---------                         ^ expected named lifetime parameter
+   |
+   = help: this function's return type contains a borrowed value, but the signature does not say whether it is borrowed from `query` or `records`
+help: consider introducing a named lifetime parameter
+   |
+68 | fn top_k&lt;'a&gt;(query: &amp;'a [f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt; {
+   |         ++++         ++                  ++                                   ++</code></pre>
+<p>The help line says it plainly: borrowed from <code>query</code> or from <code>records</code>? The compiler checks each function against its signature alone, without reading the body, so the signature has to carry the answer. Its suggestion puts <code>'a</code> on both inputs. That compiles, but it claims more than is true: callers would have to keep the query alive as long as the results. Yours, with <code>'a</code> on <code>records</code> only, is the accurate one. Put it back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor. Answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="3">
+    <p>What does <code>v.iter().map(|x| x * 2.0);</code> do as a statement by itself?</p>
+    <button>Doubles every element in place</button>
+    <button>Returns a new doubled vector</button>
+    <button>Fails to compile with error</button>
+    <button>Nothing until it is consumed</button>
+    <p class="explain">Iterator adapters are lazy. Without <code>collect</code>, <code>sum</code> or a <code>for</code> loop no closure ever runs; the compiler warns you about the unused iterator.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why does <code>scores.sort()</code> not compile for a <code>Vec&lt;f32&gt;</code>?</p>
+    <button><code>NaN</code> breaks total ordering</button>
+    <button>Vectors are immutable here</button>
+    <button>Sorting needs a closure</button>
+    <button>Floats cannot be compared</button>
+    <p class="explain">Floats can be compared, but not every pair: <code>NaN</code> has no place in the order, so <code>f32</code> is not <code>Ord</code>. <code>sort_by</code> with <code>total_cmp</code> supplies one.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>In <code>top_k</code>, what does <code>'a</code> on <code>records</code> and on the result tell the compiler?</p>
+    <button>Records are copied into results</button>
+    <button>Results live for the program</button>
+    <button>Results point into the records</button>
+    <button>Records are freed after sorting</button>
+    <p class="explain">A lifetime is a label linking references. Here it says the returned references borrow from <code>records</code>, so they cannot outlive it.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 4: <code>records.iter().find(...)</code> may find nothing. What type does it return?</p>
+    <button>A <code>Result</code> with an error</button>
+    <button>An <code>Option</code> of a reference</button>
+    <button>A reference that may dangle</button>
+    <button>A <code>Vec</code> that is empty</button>
+    <p class="explain">This reaches back to lesson 4: absence is <code>None</code>, not an error and not <code>null</code>. <code>ok_or</code> is how you turned it into a <code>Result</code> when absence <em>was</em> an error for you.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Run it on the real thing: <code>cargo run -- --file embed/embeddings.json --like 17 -k 5</code>. I could only test this with stand-in random vectors, where the neighbours mean nothing and the scores sat near 0.1. With real embeddings, most of the five should come from sentence 17's own topic block. Try a dozen ids and send me the two results that surprised you most.</li>
+  <li>Predict, then run: change the sort line to <code>scored.sort();</code>. You will get error E0277 twice. Read both and explain the second one to me.</li>
+  <li>Build the optimised binary with <code>cargo build --release</code> and run <code>./target/release/vecsearch</code> directly with the same flags. Time both builds with <code>time</code>. Note the numbers; they go in the README tomorrow.</li>
+  <li>Add a <code>--min-score</code> option (an <code>f32</code> with a default of <code>0.0</code>) that drops weaker hits. One more field in <code>Args</code>, one more <code>filter</code>.</li>
+  <li>Commit. The day-3 goal in the plan is exactly this: load, cosine, top-k, from a clap CLI.</li>
+</ul>
+
+<p><strong>Done when:</strong> <code>vecsearch --file embed/embeddings.json --like 17 -k 5</code> prints five sentences, none of them sentence 17, and you can say why most of them belong together.</p>
+
+<h2>Read next</h2>
+
+<p>The primary source is <a href="https://doc.rust-lang.org/book/ch13-00-functional-features.html">chapter 13 of the Rust Book</a>, on closures and iterators. Section 13.2 is the one to read today. Then browse the method list of <a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html">std::iter::Iterator</a> for five minutes so you know what exists: <code>enumerate</code>, <code>take</code>, <code>skip</code>, <code>any</code>, <code>max_by</code>.</p>
+
+<p>The iterators section of <a href="../reference/rust-for-ts-developers.html#iterators">Rust for TypeScript developers</a> maps each array method you know to its Rust name.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Lifetimes in particular are worth a conversation: if the label idea has not clicked, say so and I will show you the bug it prevents. When you finish, send me your two surprising search results. Next is <a href="0006-test-it-and-make-it-generic.html">lesson 6: test it and make it generic</a>.</p>
+  <p><button class="mark-done" data-lesson="0005">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

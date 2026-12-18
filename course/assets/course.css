@@ -1,0 +1,128 @@
+/* Shared stylesheet for every lesson and reference document in this workspace. */
+:root {
+  --paper: #fffff8;
+  --ink: #1b1b18;
+  --muted: #55544c;
+  --rule: #d9d6c8;
+  --accent: #a4371f;
+  --good: #2f6b3a;
+  --bad: #a4371f;
+  --code-bg: #f4f2e6;
+  --serif: "Iowan Old Style", Palatino, "Palatino Linotype", "Book Antiqua", Georgia, serif;
+  --mono: "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #171714; --ink: #e6e3d6; --muted: #b0ad9f; --rule: #3a3933;
+    --accent: #e08a6f; --good: #86c08f; --bad: #e08a6f; --code-bg: #22221e;
+  }
+}
+* { box-sizing: border-box; }
+html { font-size: 19px; }
+body {
+  margin: 0; background: var(--paper); color: var(--ink);
+  font-family: var(--serif); line-height: 1.55;
+}
+main { max-width: 40rem; margin: 0 auto; padding: 3rem 1.25rem 5rem; }
+main.wide { max-width: 52rem; }
+
+header.lesson-head { border-bottom: 1px solid var(--rule); margin-bottom: 2rem; padding-bottom: 1rem; }
+.kicker { font-variant: small-caps; color: var(--muted); font-size: .9rem; }
+h1 { font-weight: 400; font-size: 2.1rem; line-height: 1.15; margin: .3rem 0 .5rem; }
+h2 { font-weight: 400; font-style: italic; font-size: 1.45rem; margin: 2.6rem 0 .6rem; }
+h3 { font-weight: 600; font-size: 1rem; margin: 1.6rem 0 .3rem; }
+.lede { font-size: 1.1rem; color: var(--muted); margin: 0; }
+p { margin: 0 0 1rem; }
+a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+hr { border: 0; border-top: 1px solid var(--rule); margin: 2.5rem 0; }
+
+code, pre, kbd { font-family: var(--mono); font-size: .82em; }
+code { background: var(--code-bg); padding: .08em .3em; border-radius: 3px; }
+pre {
+  background: var(--code-bg); padding: .9rem 1rem; border-radius: 4px;
+  overflow-x: auto; line-height: 1.45; margin: 0 0 1.2rem; border: 1px solid var(--rule);
+}
+pre code { background: none; padding: 0; font-size: 1em; }
+pre.out { border-color: var(--good); }
+pre.err { border-color: var(--bad); }
+.cap { display: block; font-size: .8rem; color: var(--muted); margin: 0 0 .25rem; font-variant: small-caps; }
+
+/* Two things side by side, e.g. TypeScript vs Rust */
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.pair > div { min-width: 0; }
+@media (max-width: 640px) { .pair { grid-template-columns: 1fr; } }
+
+/* Margin-note style aside */
+.note {
+  border: 1px solid var(--rule); border-radius: 4px; padding: .6rem .9rem;
+  color: var(--muted); font-size: .92rem; margin: 0 0 1.2rem;
+}
+.note strong { color: var(--ink); }
+
+/* Numbered build steps */
+ol.steps { counter-reset: step; list-style: none; padding: 0; margin: 0; }
+ol.steps > li { counter-increment: step; position: relative; padding-left: 2.4rem; margin-bottom: 1.6rem; }
+ol.steps > li::before {
+  content: counter(step); position: absolute; left: 0; top: .05rem;
+  width: 1.6rem; height: 1.6rem; border: 1px solid var(--ink); border-radius: 50%;
+  text-align: center; line-height: 1.5rem; font-size: .85rem;
+}
+
+/* Pipeline diagram: boxes joined by arrows */
+.flow { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: 1.2rem 0 1.4rem; font-size: .85rem; }
+.flow span { border: 1px solid var(--ink); padding: .35rem .6rem; border-radius: 3px; }
+.flow span.now { background: var(--ink); color: var(--paper); }
+.flow i { font-style: normal; color: var(--muted); }
+
+/* Reveal-on-click answers for predict-then-check prompts */
+details { margin: 0 0 1.2rem; }
+summary { cursor: pointer; color: var(--accent); }
+
+table { border-collapse: collapse; width: 100%; margin: 0 0 1.4rem; font-size: .9rem; }
+th, td { text-align: left; vertical-align: top; padding: .45rem .6rem .45rem 0; border-bottom: 1px solid var(--rule); }
+th { font-weight: 600; border-bottom: 1px solid var(--ink); }
+
+/* Quiz component (behaviour in quiz.js) */
+.quiz .q { margin: 0 0 1.8rem; }
+.quiz .q > p { margin-bottom: .5rem; }
+.quiz button {
+  display: block; width: 100%; text-align: left; margin: .35rem 0; padding: .5rem .8rem;
+  font: inherit; font-size: .92rem; color: var(--ink); background: transparent;
+  border: 1px solid var(--rule); border-radius: 4px; cursor: pointer;
+}
+.quiz button:hover:not(:disabled) { border-color: var(--ink); }
+.quiz button.right { border-color: var(--good); color: var(--good); font-weight: 600; }
+.quiz button.wrong { border-color: var(--bad); color: var(--bad); text-decoration: line-through; }
+.quiz .explain { display: none; font-size: .92rem; color: var(--muted); margin-top: .5rem; }
+.quiz .q.done .explain { display: block; }
+.quiz .score { font-variant: small-caps; color: var(--muted); }
+
+footer.lesson-foot { border-top: 1px solid var(--rule); margin-top: 3rem; padding-top: 1rem; font-size: .9rem; color: var(--muted); }
+
+@media print {
+  html { font-size: 11pt; }
+  body { background: #fff; color: #000; }
+  main { max-width: none; padding: 0; }
+  pre, .quiz .q, table { break-inside: avoid; }
+  a { color: inherit; }
+  .quiz button { border-color: #999; }
+}
+
+/* "Go and learn this on Udemy" pointer: the course teaches it, the lesson does not */
+.note.udemy { border-left: 3px solid var(--accent); }
+
+/* Course home: one row per lesson */
+ul.lessons { list-style: none; padding: 0; margin: 0 0 1.4rem; }
+ul.lessons li { display: flex; gap: .6rem; align-items: baseline; padding: .3rem 0; border-bottom: 1px solid var(--rule); }
+ul.lessons .num { font-family: var(--mono); font-size: .75rem; color: var(--muted); min-width: 2.2rem; }
+ul.lessons .day { margin-left: auto; font-size: .8rem; color: var(--muted); white-space: nowrap; }
+ul.lessons li.done a { color: var(--good); }
+ul.lessons li.done .num::after { content: " ✓"; color: var(--good); }
+
+/* Mark-as-done button (behaviour in progress.js) */
+button.mark-done {
+  font: inherit; font-size: .9rem; padding: .4rem .9rem; cursor: pointer;
+  color: var(--ink); background: transparent; border: 1px solid var(--ink); border-radius: 4px;
+}
+button.mark-done.done { border-color: var(--good); color: var(--good); }
+@media print { button.mark-done { display: none; } }

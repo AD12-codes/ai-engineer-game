@@ -1,0 +1,6 @@
+save/
+workspace/
+.ga-tmp/
+node_modules/
+.git/
+.env

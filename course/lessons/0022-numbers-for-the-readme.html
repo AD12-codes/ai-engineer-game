@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 22 · Numbers for the README</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 22 · Week 5, day 30 · about 40 minutes</div>
+  <h1>Numbers for the README</h1>
+  <p class="lede">A reviewer gives your README about a minute. "Fast hybrid RAG with Rust" tells them nothing. Three small tables that they could reproduce tell them you measure things. Today you produce those tables from what you have already logged.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Build</span><i>→</i>
+  <span>Eval results</span><i>→</i>
+  <span>Benchmarks</span><i>→</i>
+  <span>Token logs</span><i>→</i>
+  <span class="now">README tables</span><i>→</i>
+  <span>Demo video</span>
+</div>
+
+<p>You already hold most of the raw material: <code>eval/results/*.json</code> from week 3, the "before" timings you noted in lessons 10 and 15, <code>bench/RESULTS.md</code> from lesson 18, and <code>logs/requests.jsonl</code>, which has recorded tokens and latency for every <code>/ask</code> since <a href="0012-cite-or-say-i-dont-know.html">lesson 12</a>. What is missing is the last step: turning them into numbers someone else can check.</p>
+
+<p><strong>Your win today:</strong> the README has an eval table, a Rust-versus-Python benchmark table and a cost per 1,000 queries, each with the command that regenerates it.</p>
+
+<h2>1. What makes a number believable</h2>
+
+<p>A number in a README is a claim until it carries four things: <strong>what</strong> was measured (recall@5 on which questions), <strong>on what</strong> (corpus size, machine), <strong>how</strong> (the command), and <strong>when</strong> (date, model id, library versions). Leave one out and the reader has to trust you. Put all four in and they do not need to.</p>
+
+<p>For anything that varies from request to request, report percentiles and not the mean. The median (p50) is the typical request. p95 is the value that 95% of requests come in under, so it describes the slow experience one user in twenty gets. A mean hides both. Today's scripts use the nearest-rank definition: sort the values and take the one at position <code>round(p / 100 × n)</code>
+(<a href="https://en.wikipedia.org/wiki/Percentile#The_nearest-rank_method">nearest-rank method</a>).</p>
+
+<h2>2. A benchmark that survives questions</h2>
+
+<p>An interviewer who reads "5x faster in Rust" will ask how you know. The honest version has a few properties, and you have already practised each:</p>
+<ul>
+  <li><strong>Same work.</strong> Check the two sides return the same output before timing them. Your chunker benchmark asserts this first.</li>
+  <li><strong>Warm.</strong> Do one untimed call so model loading and connection set-up are not counted.</li>
+  <li><strong>Repeated.</strong> Take the best or the median of several runs, and say which.</li>
+  <li><strong>Whole table.</strong> Report the rows where Rust did not win.</li>
+</ul>
+
+<p>That last one is your strongest material. This was my chunker run in lesson 18 (cloud Linux, 4 cores; yours will differ):</p>
+
+<pre class="out"><code>shape              chars  python ms  rust ms  speed-up
+paragraphs    13,469,600       11.7     12.2      1.0x
+sentences     13,410,000       48.9     27.6      1.8x
+words         13,230,000      444.0     83.9      5.3x</code></pre>
+
+<p>"Rust ties with Python on clean text, because Python's string methods are already C, and wins 2 to 5 times where Python has to loop over small pieces" is a sentence that gets you a second question. "Rust is faster" does not.</p>
+
+<h2>3. Cost is arithmetic on token counts</h2>
+
+<p>A hosted model bills per token, with input and output priced separately. The Converse API reports both counts for every call in its <code>usage</code> field
+(<a href="https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html">Bedrock API reference: Converse</a>), and your service has been logging them. So:</p>
+
+<pre><code>cost of one query   = (input_tokens × input_price + output_tokens × output_price) ÷ price_unit
+cost per 1,000      = mean cost of one query × 1,000</code></pre>
+
+<p><code>price_unit</code> is the number of tokens the price is quoted for. Read it off the page: when I looked, the <a href="https://aws.amazon.com/bedrock/pricing/">Amazon Bedrock pricing page</a> quoted most text models per million tokens and some examples per thousand, and prices differed by region. I am not going to give you prices here. They change, and a number copied from a lesson is exactly the kind of unverifiable claim this lesson is against. You will look up your model, in your region, and write down the date.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> on-demand, batch and provisioned throughput are different ways to pay for the same model. Watch the section on Amazon Bedrock pricing and cost optimisation in your AI Practitioner course; it is exam material and I will not repeat it here.</p>
+
+<p>Say what the figure leaves out: Qdrant, the machine the API and the Rust service run on, and embedding (free at the margin because it runs locally). It is the model bill, not the total cost.</p>
+
+<h2>Build it</h2>
+
+<p>Work in <code>ragdocs/</code>. The stack from lesson 21 should be running, with real Bedrock credentials.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create a fresh sample of requests. <code>eval/replay_ask.py</code> sends every golden question to <code>/ask</code> once; your service logs each one.</p>
+<pre><code>"""Send every golden question to /ask once, so logs/requests.jsonl holds a fresh sample.
+
+uv run python eval/replay_ask.py
+"""
+
+import json
+from pathlib import Path
+
+import httpx
+
+API = "http://localhost:8000"
+GOLDEN = Path("eval/golden.jsonl")
+
+if __name__ == "__main__":
+    questions = [json.loads(line) for line in GOLDEN.read_text().splitlines() if line.strip()]
+    with httpx.Client(base_url=API, timeout=120.0) as client:
+        for q in questions:
+            client.post("/ask", json={"question": q["question"], "k": 5}).raise_for_status()
+            print(".", end="", flush=True)
+    print(f"\nasked {len(questions)} questions")</code></pre>
+<p>It prints a dot per question and then <code>asked 50 questions</code> (or however many your golden set has). This spends real tokens: 50 questions is small, and your budget alert from lesson 1 is still there.</p>
+</li>
+
+<li>
+<p>Create <code>eval/prices.json</code> and fill it in from the pricing page. Find your model family, your region, and the on-demand prices for input and output tokens.</p>
+<pre><code>{
+  "model_id": "FILL IN: the value of BEDROCK_MODEL_ID",
+  "source": "https://aws.amazon.com/bedrock/pricing/",
+  "checked_on": "FILL IN: the date you read the page, e.g. 2026-12-30",
+  "region": "FILL IN: your AWS_REGION",
+  "per_tokens": 0,
+  "input_usd": 0.0,
+  "output_usd": 0.0
+}</code></pre>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Create <code>eval/cost_report.py</code>. Write the two functions; the rest is below.</p>
+<pre><code>def percentile(values: list[float], p: float) -> float:
+    """Nearest-rank percentile."""
+
+def cost_usd(input_tokens: int, output_tokens: int, prices: dict) -> float:
+    """Dollars for one call. Prices are quoted per `per_tokens` tokens."""</code></pre>
+<ul>
+  <li><code>percentile</code>: sort, compute the rank <code>round(p / 100 * n)</code>, never below 1, return the value at that rank (ranks start at 1).</li>
+  <li><code>cost_usd</code>: the formula from section 3, using <code>prices["input_usd"]</code>, <code>prices["output_usd"]</code> and <code>prices["per_tokens"]</code>.</li>
+  <li>Check by hand: <code>percentile([10, 20, 30, 40], 50)</code> is 20, and 2,000 input plus 100 output tokens at 1 and 5 dollars per million is $0.0025.</li>
+</ul>
+<details><summary>Compare with my version</summary>
+<pre><code>def percentile(values: list[float], p: float) -&gt; float:
+    """Nearest-rank percentile."""
+    ordered = sorted(values)
+    rank = max(1, round(p / 100 * len(ordered)))
+    return ordered[rank - 1]
+
+
+def cost_usd(input_tokens: int, output_tokens: int, prices: dict) -&gt; float:
+    """Dollars for one call. Prices are quoted per `per_tokens` tokens."""
+    return (
+        input_tokens * prices["input_usd"] + output_tokens * prices["output_usd"]
+    ) / prices["per_tokens"]</code></pre>
+</details>
+<p>The rest of the file:</p>
+<pre><code>"""Cost and latency of /ask, worked out from the token counts in logs/requests.jsonl.
+
+uv run python eval/cost_report.py 50      # the last 50 "ask" lines; prices from eval/prices.json
+"""
+
+import json
+import sys
+from pathlib import Path
+
+LOG = Path("logs/requests.jsonl")
+PRICES = Path("eval/prices.json")
+
+
+# percentile() and cost_usd() go here
+
+
+def main() -&gt; None:
+    prices = json.loads(PRICES.read_text())
+    if not (prices["per_tokens"] &gt; 0 and prices["input_usd"] &gt; 0 and prices["output_usd"] &gt; 0):
+        raise SystemExit(f"Fill in {PRICES} from the pricing page first. I will not guess prices.")
+
+    rows = [json.loads(line) for line in LOG.read_text().splitlines() if line.strip()]
+    rows = [r for r in rows if r.get("event") == "ask"]
+    if len(sys.argv) &gt; 1:
+        rows = rows[-int(sys.argv[1]) :]  # only the most recent N
+    n = len(rows)
+    abstained = sum(r["abstained"] for r in rows)
+    tokens_in = [r["input_tokens"] for r in rows]
+    tokens_out = [r["output_tokens"] for r in rows]
+    latency = [r["latency_ms"] for r in rows]
+    costs = [cost_usd(r["input_tokens"], r["output_tokens"], prices) for r in rows]
+    mean_cost = sum(costs) / n
+
+    print(f"queries            {n}")
+    print(f"abstained          {abstained} ({abstained / n:.0%})")
+    print(f"input tokens       mean {sum(tokens_in) / n:.0f}   p95 {percentile(tokens_in, 95):.0f}")
+    print(f"output tokens      mean {sum(tokens_out) / n:.0f}   p95 {percentile(tokens_out, 95):.0f}")
+    print(f"latency ms         p50 {percentile(latency, 50):.0f}   p95 {percentile(latency, 95):.0f}")
+    print(f"cost per query     ${mean_cost:.6f}")
+    print(f"cost per 1,000     ${mean_cost * 1000:.2f}")
+    input_cost = sum(tokens_in) * prices["input_usd"] / prices["per_tokens"]
+    print(f"input share        {input_cost / sum(costs):.0%} of the bill")
+    print(f"prices             {prices['model_id']}, {prices['region']}, read {prices['checked_on']}")
+    print(f"                   ${prices['input_usd']} in / ${prices['output_usd']} out per {prices['per_tokens']:,} tokens")
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<pre><code>uv run python eval/cost_report.py 50</code></pre>
+<p>With prices still at zero it stops with <code>Fill in eval/prices.json from the pricing page first. I will not guess prices.</code> To show you the shape of the report, here is my run on <strong>made-up data</strong>: 50 invented log lines and pretend prices of 1 and 5 dollars per million tokens. None of these numbers describe a real model or your system.</p>
+<span class="cap">Shape of the output (invented log, pretend prices)</span>
+<pre class="out"><code>queries            50
+abstained          4 (8%)
+input tokens       mean 2645   p95 3018
+output tokens      mean 164   p95 247
+latency ms         p50 2651   p95 3696
+cost per query     $0.003463
+cost per 1,000     $3.46
+input share        76% of the bill
+prices             pretend-model, nowhere, read never
+                   $1.0 in / $5.0 out per 1,000,000 tokens</code></pre>
+</li>
+
+<li>
+<p>Fill the "after" column of the benchmark. <code>bench/embed_bench.py</code> times 256 chunk-sized texts through Python fastembed and through the Rust service. Stop the compose stack's fastpath first or point <code>URL</code> at it; either is fine as long as you say which.</p>
+<pre><code>"""Time embedding 256 chunk-sized texts: Python fastembed against the Rust service.
+
+Start the service first (cargo run --release in rust/fastpath), then:
+    uv run python -m bench.embed_bench            # both paths
+    uv run python -m bench.embed_bench remote     # only the Rust service
+"""
+
+import sys
+import time
+
+from ragdocs.embedder import _embed_local, _embed_remote
+
+URL = "http://localhost:8001"
+TEXT = "The bank shall levy a fee of ₹500 per transaction where the limit is exceeded. " * 20
+TEXTS = [f"{i}. {TEXT}" for i in range(256)]
+
+
+def timed(fn) -&gt; float:
+    fn(TEXTS[:8])  # warm-up: loads the model, opens the connection
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        vectors = fn(TEXTS)
+        best = min(best, time.perf_counter() - start)
+    assert len(vectors) == len(TEXTS) and len(vectors[0]) == 384
+    return best
+
+
+if __name__ == "__main__":
+    paths = {"python fastembed": _embed_local, "rust fastpath": lambda t: _embed_remote(URL, t)}
+    if sys.argv[1:] == ["remote"]:
+        del paths["python fastembed"]
+    for name, fn in paths.items():
+        seconds = timed(fn)
+        print(f"{name:&lt;18}{seconds * 1000:&gt;9.0f} ms{len(TEXTS) / seconds:&gt;9.0f} texts/s")</code></pre>
+<p>It prints one line per path: name, milliseconds for the best of three runs, texts per second. I ran only the Rust path, against the fake model, to check the script; I have no real numbers to show you, and the Python path needs a model download I could not do. Whatever your result is, including "about the same", it goes in the table: both sides run the same ONNX model, so a tie would not be surprising, and the HTTP hop costs something.</p>
+</li>
+
+<li>
+<p>Put the tables in the README. Use this skeleton and replace every blank with a number you produced today.</p>
+<pre><code>## Results
+
+Corpus: ___ documents, ___ chunks (2,000 characters, overlap 200). Golden set: ___ questions.
+Measured on ___ (machine, OS), on ___ (date).
+
+### Retrieval and answer quality
+Reproduce: `uv run python -m eval.run_eval --mode MODE --k 5 --judge`
+
+| Mode           | Recall@5 | MRR | Faithfulness | Answer relevance |
+|----------------|----------|-----|--------------|------------------|
+| vector         |          |     |              |                  |
+| hybrid         |          |     |              |                  |
+| hybrid_rerank  |          |     |              |                  |
+
+### Rust vs Python
+Reproduce: `uv run python -m bench.chunker_bench`, `uv run python -m bench.embed_bench`
+
+| Task                              | Python | Rust | Speed-up |
+|-----------------------------------|--------|------|----------|
+| Chunk, paragraph-shaped text (ms) |        |      |          |
+| Chunk, word-shaped text (ms)      |        |      |          |
+| Embed 256 chunks (texts/s)        |        |      |          |
+| Rerank 20 candidates, median (ms) |        |      |          |
+
+### Cost and latency of /ask
+Reproduce: `uv run python eval/replay_ask.py &amp;&amp; uv run python eval/cost_report.py 50`
+
+Model ___ in ___, prices read from the Bedrock pricing page on ___.
+Cost per 1,000 queries: $___ (model tokens only). Latency p50 ___ ms, p95 ___ ms.</code></pre>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Output tokens usually cost several times more than input tokens. Your answers are a few sentences; your prompts carry five retrieved chunks. <strong>Before you run the cost report on real data,</strong> write down which side you think makes up most of the bill, and roughly what share.</p>
+
+<details>
+<summary>Run it and read the "input share" line</summary>
+<p>In RAG the input side usually dominates, even at a lower price per token, because every question drags along k chunks of about 500 tokens each plus the instructions, while the answer is short. In my invented example above (about 2,600 tokens in, 160 out, output five times the price) input was still 76% of the bill. If your real figure is similar, it tells you where the cost levers are: fewer chunks after reranking, smaller chunks, or a cheaper model, and not shorter answers. Write that sentence under your cost number; it shows you can read your own data.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="3">
+    <p>Your p95 latency for <code>/ask</code> is 3,700 ms. What does that say?</p>
+    <button>The average request takes 3.7 seconds</button>
+    <button>The slowest request took 3.7 seconds</button>
+    <button>Ninety-five requests each took 3.7 seconds</button>
+    <button>One in twenty requests is slower</button>
+    <p class="explain">95% of requests finished within that time, so 5%, one in twenty, took longer. It describes the bad experience, which the mean hides.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>A query used 3,000 input and 200 output tokens. Prices are $2 and $10 per million. What did it cost?</p>
+    <button>$0.0006, a tiny fraction</button>
+    <button>$0.008, under one cent</button>
+    <button>$0.064, about six cents</button>
+    <button>$8.00, exactly eight dollars</button>
+    <p class="explain">(3,000 × 2 + 200 × 10) ÷ 1,000,000 = 8,000 ÷ 1,000,000 = $0.008, so $8 per 1,000 queries. The prices in this question are invented for the arithmetic.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why report the benchmark row where Rust and Python tie?</p>
+    <button>It shows the comparison is honest</button>
+    <button>It makes the table look longer</button>
+    <button>It proves Python is always enough</button>
+    <button>It hides the slower Rust rows</button>
+    <p class="explain">A table with only wins invites doubt. The tie also carries the insight: Python's built-in string operations are already compiled code.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 13: for one question, the first relevant chunk is at rank 4. What is its reciprocal rank?</p>
+    <button>4, the rank it had</button>
+    <button>0.8, four fifths of five</button>
+    <button>0.25, one divided by four</button>
+    <button>0, because it missed first</button>
+    <p class="explain">Retrieval from <a href="0013-golden-set-recall-and-mrr.html">lesson 13</a>: reciprocal rank is 1 ÷ rank of the first relevant result, and MRR is its mean over all questions. It is one of the columns you are pasting into the README today.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Fill every blank in the skeleton. For the eval table, read the numbers out of <code>eval/results/{vector,hybrid,hybrid_rerank}.json</code>; if they predate the switch to Rust, re-run them now so the table describes the system you ship.</li>
+  <li>For the benchmark table, use your "before" numbers from lessons 10 and 15 only if they were taken with the same models and on the same machine as today's. Otherwise re-measure both sides today.</li>
+  <li>Add an architecture diagram above the results: the five boxes from the top of lesson 20 are enough. A Mermaid <code>flowchart LR</code> block renders on GitHub.</li>
+  <li>Write a short "Limits" section: what the eval does not cover (50 questions, one corpus), what the cost figure leaves out, and one thing you would do next. Honest limits read as seniority.</li>
+  <li>Commit <code>eval/prices.json</code> with your real, dated values, and the scripts.</li>
+  <li><strong>Done when:</strong> every number in the README has a command next to it, and running that command on your machine prints that number, give or take noise.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The <a href="https://aws.amazon.com/bedrock/pricing/">Amazon Bedrock pricing page</a>, read slowly, for your model and region: it is the primary source for the one number in your README that you did not measure yourself.</p>
+
+<p>Reference: <a href="../reference/rag-cheatsheet.html">RAG cheat sheet</a> for the metric definitions, <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> for the benchmark commands.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me the three tables when they are filled in and I will read them the way an interviewer would. The demo video and the post finish week 5; next is <a href="0023-a-tool-calling-loop.html">lesson 23: a tool-calling loop</a>, the start of project 2.</p>
+  <p><button class="mark-done" data-lesson="0022">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

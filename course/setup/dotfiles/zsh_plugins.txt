@@ -1,0 +1,45 @@
+# ~/.zsh_plugins.txt — loaded by antidote from ~/.zshrc.
+# Edit, save, then run `reload`. antidote fetches anything new automatically.
+
+# Oh My Zsh plugins without the framework (use-omz wires up their dependencies)
+getantidote/use-omz
+ohmyzsh/ohmyzsh path:lib
+
+# extra completion definitions (100+ tools)
+zsh-users/zsh-completions path:src kind:fpath
+
+# --- languages and runtimes ---
+ohmyzsh/ohmyzsh path:plugins/rust            # rustup + cargo completions
+ohmyzsh/ohmyzsh path:plugins/python          # py, pyfind, pyclean, mkv/vrun venv helpers
+ohmyzsh/ohmyzsh path:plugins/uv              # uv / uvx completions and aliases (uva, uvr, uvs...)
+ohmyzsh/ohmyzsh path:plugins/node            # node-docs
+ohmyzsh/ohmyzsh path:plugins/npm             # npm completions, npmg, npmS, npmD...
+
+# --- containers and k8s ---
+ohmyzsh/ohmyzsh path:plugins/docker          # docker completions + dps, dxc, dlo...
+ohmyzsh/ohmyzsh path:plugins/docker-compose  # dco, dcup, dcdn, dclf...
+ohmyzsh/ohmyzsh path:plugins/kubectl         # k, kgp, kaf, kl, kcuc... + completions
+ohmyzsh/ohmyzsh path:plugins/helm
+
+# --- git, cloud, terminal ---
+ohmyzsh/ohmyzsh path:plugins/git             # gst, gco, gcb, gp, glog... (see `alias | grep git`)
+ohmyzsh/ohmyzsh path:plugins/gh
+ohmyzsh/ohmyzsh path:plugins/aws             # asp <profile>, acp
+ohmyzsh/ohmyzsh path:plugins/tmux            # ta, ts, tl, tksv...
+ohmyzsh/ohmyzsh path:plugins/direnv conditional:has-direnv   # per-project .envrc
+
+# --- everyday productivity ---
+ohmyzsh/ohmyzsh path:plugins/sudo            # Esc Esc puts sudo in front of the last command
+ohmyzsh/ohmyzsh path:plugins/extract         # extract any.tar.gz/.zip/...
+ohmyzsh/ohmyzsh path:plugins/copypath        # copy the current path to the Windows clipboard
+ohmyzsh/ohmyzsh path:plugins/copyfile
+ohmyzsh/ohmyzsh path:plugins/colored-man-pages
+ohmyzsh/ohmyzsh path:plugins/command-not-found
+MichaelAquilina/zsh-you-should-use           # reminds you when an alias exists for what you typed
+hlissner/zsh-autopair                        # auto-close quotes and brackets
+
+# --- fish-like UX (keep these last, in this order) ---
+Aloxaf/fzf-tab                               # Tab completion menu becomes fzf with previews
+zsh-users/zsh-autosuggestions
+zsh-users/zsh-history-substring-search
+zdharma-continuum/fast-syntax-highlighting

@@ -1,28 +1,32 @@
-"""Lesson 39, challenge 2: fall back to the large model, and work out what each backend costs.
+"""Lesson 39, challenge 2: route by confidence, then cost an hour three ways.
 
-`small` and `large` are functions `text -> dict`, such as triage_ticket (tinyserve)
-and triage_with_large_model (Bedrock). Each returns either the triage fields or
-{"error": "..."}. Neither raises.
+Prices are dollars per million tokens. One hour at 2 frames a second is 7,200 frames.
 """
+from dataclasses import dataclass
 
 
-def route_triage(text: str, small, large) -> dict:
-    """Try the small model first; use the large one only if the small one returned an error."""
-    raise NotImplementedError("call small; on an error dict call large; record which backend answered")
+@dataclass
+class Prediction:
+    label: str
+    confidence: float
 
 
-def api_cost_per_1000(input_tokens: int, output_tokens: int,
-                      input_price: float, output_price: float) -> float:
-    """Dollars per 1,000 tickets on a pay-per-token model. Prices are dollars per million tokens."""
-    raise NotImplementedError("tokens times price, per million, times 1000 tickets")
+def route(prediction: Prediction, threshold: float = 0.6) -> str:
+    """Who labels this frame: "student" when it is sure enough, "teacher" when it is not."""
+    raise NotImplementedError("compare the confidence with the threshold; exactly at the threshold is sure enough")
 
 
-def self_hosted_cost_per_1000(machine_price_per_hour: float, seconds_per_ticket: float) -> float:
-    """Dollars per 1,000 tickets on your own machine, if it is busy for the whole hour."""
-    raise NotImplementedError("price per hour divided by tickets per hour, times 1000")
+def call_cost(input_tokens: int, output_tokens: int, input_price: float, output_price: float) -> float:
+    """Dollars for one teacher call. Prices are dollars per million tokens."""
+    raise NotImplementedError("tokens times price for each kind, added, divided by a million")
 
 
-def break_even_tickets_per_hour(api_per_1000: float, machine_price_per_hour: float,
-                                seconds_per_ticket: float) -> float | None:
-    """Tickets per hour at which the machine costs the same as the API, or None if it never does."""
-    raise NotImplementedError("machine price divided by the API cost of one ticket; None if above capacity")
+def compare(rows: list[dict], input_price: float, output_price: float,
+            threshold: float = 0.6, frames_per_hour: int = 7200) -> dict:
+    """One hour, three ways: teacher only, student only, routed.
+
+    Each row: {"hand": str, "student": Prediction, "teacher": str, "input_tokens": int, "output_tokens": int}
+    Returns {"teacher": {...}, "student": {...}, "routed": {...}}, each
+    {"agreement": float, "teacher_calls": float, "cost": float}.
+    """
+    raise NotImplementedError("write one helper that scores a way of choosing who labels each row; call it three times")

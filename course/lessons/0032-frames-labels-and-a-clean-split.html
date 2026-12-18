@@ -1,0 +1,1052 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 32 · Frames, labels and a clean split</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 32 · Week 9, days 56 and 57 · about 60 minutes over two days</div>
+  <h1>Frames, labels and a clean split</h1>
+  <p class="lede">Project three starts with no model. Over two days you record yourself at your desk, pay a large model to label every frame, check its work by hand, and turn the frames into three files that a small model can learn from and be judged on.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span class="now">Capture, label, split</span><i>→</i>
+  <span>Train the student</span><i>→</i>
+  <span>Read the errors</span><i>→</i>
+  <span>Quantise + publish</span><i>→</i>
+  <span>Rust server</span><i>→</i>
+  <span>Nod's attention gate</span>
+</div>
+
+<p><code>mirror</code> looks at one webcam frame and says which of five states you are in. Claude can do that from the picture, but not thirty times a second and not for free. So Claude labels a few hundred frames once, and a model small enough to write out by hand learns to copy it from landmark numbers. In week 11 that small model runs inside a Rust server, and in week 12 <code>nod</code> uses it to decide when to listen. Everything after today trusts two things: the data files and the scorer.</p>
+
+<p><strong>Your win today:</strong> <code>data/train.jsonl</code>, <code>data/val.jsonl</code> and <code>data/test.jsonl</code> made from at least six recorded sessions, split by session with a leak check that passes, and a score table for three baselines.</p>
+
+<p class="note"><strong>Honest label.</strong> I had no camera and no API key while writing this. The receiver, the features, the split, the scorer and the baselines were all run for real, on synthetic landmark data that I generated to behave like the five states. Every output below comes from that stand-in data, so your numbers will differ. The camera page and the Claude call were checked as far as they can be without a camera or a key (the page's script parses; the request body was inspected against a fake transport) and are otherwise unverified. If one of them fails, paste the error to me.</p>
+
+<h2>1. A big model labels, a small model serves</h2>
+
+<p>The name for this is distillation: a large, slow, costly <em>teacher</em> produces the answers, and a small <em>student</em> is trained to give the same answers (<a href="https://arxiv.org/abs/1503.02531">Hinton, Vinyals and Dean, 2015</a>, where the term comes from). Yours is the simplest form. The teacher writes one label per frame and the student learns from the labels.</p>
+
+<pre><code>LABELS = ["focused", "away", "down", "slouch", "absent"]</code></pre>
+
+<table>
+<tr><th>State</th><th>What a camera can see</th></tr>
+<tr><td><code>absent</code></td><td>Nobody is in the frame.</td></tr>
+<tr><td><code>away</code></td><td>The head is turned clearly to one side.</td></tr>
+<tr><td><code>down</code></td><td>The head is tipped down: a phone in the lap, a book.</td></tr>
+<tr><td><code>slouch</code></td><td>Facing the screen but sunk: shoulders up near the ears, or the head pushed forward.</td></tr>
+<tr><td><code>focused</code></td><td>Facing the screen, upright.</td></tr>
+</table>
+
+<p>One label per frame. When two fit, the first one in the table's order wins. Write that order into the prompt, because a label set with overlaps and no tie-break gives you a teacher that disagrees with itself.</p>
+
+<p class="note"><strong>Observable states, not feelings.</strong> Every label above is a position of a head or shoulders. None of them is a mood. <code>focused</code> means "facing the screen, upright" and nothing about what is in your mind. Mirror does not infer emotion, stress, honesty or engagement, and you should not describe it that way in a README or an interview. Two reasons. The science does not support reading inner states from a face: a large review found that faces do not map reliably to emotions (<a href="https://journals.sagepub.com/doi/10.1177/1529100619832930">Barrett et al., 2019</a>). And the EU AI Act lists among its prohibited practices the use of AI systems "to infer emotions of a natural person in the areas of workplace and education institutions", with narrow medical and safety exceptions (<a href="https://artificialintelligenceact.eu/article/5/">Article 5(1)(f)</a>). A posture classifier on your own desk is neither. Keep it that way.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> responsible AI (bias, transparency, which uses of AI are restricted) and how training data is labelled are exam topics. Watch the sections on responsible AI and on data labelling in your AI Practitioner course. This lesson does the hands-on side only.</p>
+
+<h2>2. Landmarks, and twelve numbers made from them</h2>
+
+<p>The student never sees pixels. In the browser, <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker">MediaPipe Face Landmarker</a> finds 478 points on your face and <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker">Pose Landmarker</a> finds 33 on your body. It runs locally and costs nothing. Each point has <code>x</code> and <code>y</code> as fractions of the image (<code>y</code> grows <strong>downward</strong>) and a rough depth <code>z</code>, smaller meaning nearer the camera. Pose points also carry a <code>visibility</code> between 0 and 1. "Left" and "right" in the names are your own, so your left eye is on the right of the picture.</p>
+
+<p>That is 478 × 3 + 33 × 4 = 1,566 numbers per frame, and almost all of them say where you sit, not what you are doing. Move your chair and every one changes. So you reduce them to twelve <em>features</em>, each built so that it ignores position and distance: subtract a centre, divide by a scale. This table is the contract for the rest of the project. Lessons 33 to 39 use it unchanged.</p>
+
+<p>Names: <code>F[i]</code> is face point <code>i</code>, <code>P[i]</code> is pose point <code>i</code>. <code>R = F[33]</code> and <code>L = F[263]</code> are the outer corners of your right and left eye. <code>dist</code> uses <code>x</code> and <code>y</code> only. <code>eye = dist(L, R)</code>. <code>u = (L − R) / eye</code> is a unit vector along the eye line and <code>v = (−u.y, u.x)</code> points down your face. <code>n</code> runs from the midpoint of the eyes to the nose tip <code>F[1]</code>. <code>LS = P[11]</code>, <code>RS = P[12]</code> are the shoulders and <code>width = dist(LS, RS)</code>.</p>
+
+<table>
+<tr><th>#</th><th>Feature</th><th>Formula</th><th>Reads</th></tr>
+<tr><td>0</td><td><code>yaw</code></td><td><code>dot(n, u) / eye</code></td><td>face 1, 33, 263</td></tr>
+<tr><td>1</td><td><code>pitch</code></td><td><code>dot(n, v) / eye</code></td><td>face 1, 33, 263</td></tr>
+<tr><td>2</td><td><code>roll</code></td><td><code>atan2(L.y − R.y, L.x − R.x)</code>, radians</td><td>face 33, 263</td></tr>
+<tr><td>3</td><td><code>eye_open_left</code></td><td><code>dist(F[386], F[374]) / eye</code></td><td>upper and lower lid</td></tr>
+<tr><td>4</td><td><code>eye_open_right</code></td><td><code>dist(F[159], F[145]) / eye</code></td><td>upper and lower lid</td></tr>
+<tr><td>5</td><td><code>mouth_open</code></td><td><code>dist(F[13], F[14]) / eye</code></td><td>inner lips</td></tr>
+<tr><td>6</td><td><code>face_size</code></td><td><code>eye</code></td><td>face 33, 263</td></tr>
+<tr><td>7</td><td><code>shoulder_slope</code></td><td><code>(LS.y − RS.y) / width</code></td><td>pose 11, 12</td></tr>
+<tr><td>8</td><td><code>ear_shoulder_left</code></td><td><code>(LS.y − P[7].y) / width</code></td><td>pose 7, 11, 12</td></tr>
+<tr><td>9</td><td><code>ear_shoulder_right</code></td><td><code>(RS.y − P[8].y) / width</code></td><td>pose 8, 11, 12</td></tr>
+<tr><td>10</td><td><code>head_forward</code></td><td><code>((LS.z + RS.z) / 2 − P[0].z) / width</code></td><td>pose 0, 11, 12</td></tr>
+<tr><td>11</td><td><code>face_seen</code></td><td><code>1.0</code> if a face was found, else <code>0.0</code></td><td></td></tr>
+</table>
+
+<p>Read the first two as a picture. Your nose sticks out in front of your eyes. Turn your head and the nose tip slides along the eye line: that is <code>yaw</code>, positive towards your left. Tip your head down and it slides away from the eye line: <code>pitch</code> grows. Because both are measured along <code>u</code> and <code>v</code>, tilting your head sideways changes <code>roll</code> and leaves them alone. A missing face gives zeros for features 0 to 6 and <code>face_seen = 0.0</code>. A missing pose, or a shoulder with visibility under 0.5, gives zeros for 7 to 10.</p>
+
+<p>The point numbers come from MediaPipe's own files: the pose table lists 0 nose, 7 and 8 the ears, 11 and 12 the shoulders (<a href="https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker">pose landmarker guide</a>), the web guide's sample output marks face point 1 as the nose tip (<a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/web_js">face landmarker web guide</a>), and the eye and lip points are in the mesh's connection lists (<a href="https://github.com/google-ai-edge/mediapipe/blob/master/mediapipe/python/solutions/face_mesh_connections.py">face_mesh_connections.py</a>: 33 and 133 end the right eye, 263 and 362 the left, 13 and 14 sit on the inner lips).</p>
+
+<p class="note"><strong>One limit to know about.</strong> <code>x</code> is a fraction of the width and <code>y</code> a fraction of the height, so on a 4:3 image a vertical distance looks 4/3 larger than the same distance sideways. The features are not corrected for that. It does not matter as long as every frame comes from the same camera shape, which is why the capture page asks for 640 × 480 and why the live page in week 11 must ask for the same.</p>
+
+<h2>3. A session is the unit of everything</h2>
+
+<p>You will record six or more <em>sessions</em>: different days, light, clothes, seat position. Two frames half a second apart in one session are nearly the same picture. Put one in train and the other in test and the student can score well by remembering, and the test number lies to you. So whole sessions go to one file: four to train, one to val, one to test.</p>
+
+<table>
+<tr><th>File</th><th>Used for</th><th>Rule</th></tr>
+<tr><td><code>train</code></td><td>The weights learn from it</td><td>Also the only source of any statistic or threshold</td></tr>
+<tr><td><code>val</code></td><td>Choices: which model, which setting, which errors to fix</td><td>Looked at as often as you like</td></tr>
+<tr><td><code>test</code></td><td>The number in your README</td><td>Never used to make a choice</td></tr>
+</table>
+
+<p>The scikit-learn guide puts the last row in one sentence: "Test data should never be used to make choices about the model" (<a href="https://scikit-learn.org/stable/common_pitfalls.html#data-leakage">common pitfalls, data leakage</a>). Its tool for grouped data, <code>GroupKFold</code>, exists for your exact case: it "ensures that the same group is not represented in both testing and training sets" (<a href="https://scikit-learn.org/stable/modules/cross_validation.html#group-k-fold">cross-validation guide</a>). Your group is the session. Today you write that split yourself, in a dozen lines, with a check that fails loudly.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const a = new Set(train.map(r =&gt; r.session));
+const b = new Set(val.map(r =&gt; r.session));
+const shared = [...a].filter(s =&gt; b.has(s));</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>a = {r["session"] for r in train}
+b = {r["session"] for r in val}
+shared = a &amp; b</code></pre></div>
+</div>
+
+<p>Braces with a <code>for</code> inside build a set, and <code>&amp;</code> on two sets is their intersection (<a href="https://docs.python.org/3/library/stdtypes.html#set-types-set-frozenset">set types</a>).</p>
+
+<h2>4. Baselines and one scorer</h2>
+
+<p>Before you train anything you need three numbers to stand between: the <strong>majority class</strong> (always say the most common label; any model below this has learnt nothing), a <strong>hand-written rule</strong> on <code>yaw</code>, <code>pitch</code> and <code>face_seen</code> (if a trained model cannot beat three <code>if</code> statements, ship the <code>if</code> statements), and the <strong>teacher's agreement with you</strong> on 100 frames you label by hand. The last is the ceiling. A student that copies a teacher cannot be more right than the teacher is.</p>
+
+<p>Accuracy alone hides too much when classes are uneven, so the scorer reports four things, per class where it can:</p>
+
+<ul>
+  <li><strong>Precision</strong> for <code>away</code>: of the frames the model called <code>away</code>, the share that were.</li>
+  <li><strong>Recall</strong> for <code>away</code>: of the frames that were <code>away</code>, the share the model found.</li>
+  <li><strong>F1</strong>: one number that is high only when both are. <strong>Macro-F1</strong> is the plain mean of the per-class F1s, so a small class counts as much as a big one.</li>
+  <li>A <strong>confusion matrix</strong>: rows are the right answer, columns are what the model said. The diagonal is correct. Everything else tells you <em>which</em> mistake.</li>
+</ul>
+
+<p>The definitions are scikit-learn's (<a href="https://scikit-learn.org/stable/modules/model_evaluation.html#precision-recall-f-measure-metrics">model evaluation guide</a>); my test compares your scorer to theirs. You write it by hand once because lesson 34 reads this matrix and lesson 38 quotes these numbers, and because a scorer you wrote is one you can explain.</p>
+
+<h2>Build it, day 56: capture and labels</h2>
+
+<p>Versions I used on 2026-12-18: uv 0.13.15, Python 3.14.4, fastapi 0.168.3, uvicorn 0.58.0, anthropic 2.22.0, scikit-learn 1.10.0, pytest 9.2.0, <code>@mediapipe/tasks-vision</code> 1.4.0. Type the code. Run after every step.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create the project next to <code>ragdocs</code> and <code>nod</code>. <code>--no-package</code> gives you a plain project you run from its own folder, like the earlier ones.</p>
+<pre><code>mkdir mirror &amp;&amp; cd mirror &amp;&amp; git init
+uv init --no-package --python 3.14 . &amp;&amp; rm -f main.py
+uv add fastapi uvicorn anthropic scikit-learn
+uv add --dev pytest httpx
+mkdir -p mirror web data/raw tests preds &amp;&amp; touch mirror/__init__.py
+printf '.venv/\n.env\ndata/\npreds/\n__pycache__/\n' &gt; .gitignore</code></pre>
+<p><code>data/</code> is git-ignored on purpose. It will hold hundreds of pictures of your face. They do not go to GitHub and they do not go to the Hugging Face Hub. Add the pytest setting from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a> to <code>pyproject.toml</code>:</p>
+<pre><code>[tool.pytest.ini_options]
+pythonpath = ["."]</code></pre>
+<p>Then <code>mirror/labels.py</code>:</p>
+<pre><code>"""The five states Mirror can report. The order is part of the contract."""
+
+LABELS = ["focused", "away", "down", "slouch", "absent"]</code></pre>
+</li>
+
+<li>
+<p><code>web/capture.html</code>, in full. It is the easy part for you, so read it for the four decisions in it, not the syntax. The video is mirrored with CSS so it feels like a mirror, but the frames it sends are <strong>not</strong> mirrored. Both landmarkers run in <code>VIDEO</code> mode on the same frame. A script on screen tells you what to act, 8 seconds each. And one frame goes out every half second, not thirty a second: neighbouring frames are near copies, and each one costs money to label.</p>
+<pre><code>&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;meta charset="utf-8"&gt;
+&lt;title&gt;Mirror capture&lt;/title&gt;
+&lt;style&gt;
+  body { font: 16px system-ui; margin: 2rem; }
+  video { width: 640px; height: 480px; background: #000; transform: scaleX(-1); }
+  #act { font-size: 1.6rem; font-weight: 600; }
+&lt;/style&gt;
+&lt;video id="cam" autoplay playsinline muted&gt;&lt;/video&gt;
+&lt;p&gt;Session &lt;input id="session" size="12"&gt; &lt;button id="go"&gt;Start&lt;/button&gt; &lt;span id="status"&gt;loading models…&lt;/span&gt;&lt;/p&gt;
+&lt;p id="act"&gt;&lt;/p&gt;
+&lt;script type="module"&gt;
+import { FilesetResolver, FaceLandmarker, PoseLandmarker }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/vision_bundle.mjs";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm";
+const MODELS = "https://storage.googleapis.com/mediapipe-models";
+// What to act out, 8 seconds each: about 160 frames per session at two frames a second.
+const SCRIPT = ["focused", "away (left)", "focused", "down", "slouch", "absent (leave the frame)",
+                "away (right)", "slouch", "down", "focused"];
+const SECONDS_EACH = 8;
+
+const $ = (id) =&gt; document.getElementById(id);
+const video = $("cam");
+const canvas = document.createElement("canvas");
+canvas.width = 640;
+canvas.height = 480;
+$("session").value = "s" + new Date().toISOString().slice(0, 10).replaceAll("-", "");
+
+video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+const vision = await FilesetResolver.forVisionTasks(WASM);
+const face = await FaceLandmarker.createFromOptions(vision, {
+  baseOptions: { modelAssetPath: `${MODELS}/face_landmarker/face_landmarker/float16/1/face_landmarker.task` },
+  runningMode: "VIDEO",
+  numFaces: 1,
+});
+const pose = await PoseLandmarker.createFromOptions(vision, {
+  baseOptions: { modelAssetPath: `${MODELS}/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` },
+  runningMode: "VIDEO",
+  numPoses: 1,
+});
+$("status").textContent = "ready";
+
+const r5 = (v) =&gt; Math.round(v * 1e5) / 1e5;
+let timer = null;
+let started = 0;
+let sent = 0;
+
+async function tick() {
+  const t = (performance.now() - started) / 1000;
+  const step = Math.floor(t / SECONDS_EACH);
+  if (step &gt;= SCRIPT.length) return stop();
+  $("act").textContent = `Now: ${SCRIPT[step]}`;
+
+  const now = performance.now();
+  const f = face.detectForVideo(video, now).faceLandmarks[0];
+  const p = pose.detectForVideo(video, now).landmarks[0];
+  canvas.getContext("2d").drawImage(video, 0, 0, 640, 480); // the canvas is not mirrored
+  const body = {
+    session: $("session").value,
+    t: r5(t),
+    jpeg_b64: canvas.toDataURL("image/jpeg", 0.8).split(",")[1],
+    face: f ? f.map((q) =&gt; [r5(q.x), r5(q.y), r5(q.z)]) : null,
+    pose: p ? p.map((q) =&gt; [r5(q.x), r5(q.y), r5(q.z), r5(q.visibility)]) : null,
+  };
+  const res = await fetch("/capture", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  sent += res.ok ? 1 : 0;
+  $("status").textContent = res.ok ? `${sent} frames sent` : `server said ${res.status}`;
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = null;
+  $("go").textContent = "Start";
+  $("act").textContent = "Done. Change the session name before you record again.";
+}
+
+$("go").onclick = () =&gt; {
+  if (timer) return stop();
+  started = performance.now();
+  sent = 0;
+  timer = setInterval(tick, 500);
+  $("go").textContent = "Stop";
+};
+&lt;/script&gt;
+&lt;/html&gt;</code></pre>
+<p>The import address, the <code>wasm</code> folder and both model files answered when I fetched them on 2026-12-18, and the calls follow the <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/web_js">face</a> and <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/pose_landmarker/web_js">pose</a> web guides (<code>FilesetResolver.forVisionTasks</code>, <code>createFromOptions</code>, <code>detectForVideo(video, timestamp)</code>, results in <code>faceLandmarks</code> and <code>landmarks</code>). I could not open a camera, so the page itself has not been run.</p>
+</li>
+
+<li>
+<p><code>mirror/capture.py</code>, the receiver. It also serves the audit page you add in step 6, so you write the file once.</p>
+<pre><code>"""Receives frames from the browser page and writes them to data/raw/&lt;session&gt;/."""
+import base64
+import json
+import re
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from mirror import audit
+from mirror.labels import LABELS
+
+RAW = Path("data/raw")
+SESSION_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
+
+app = FastAPI()
+
+
+class Frame(BaseModel):
+    session: str
+    t: float
+    jpeg_b64: str
+    face: list[list[float]] | None
+    pose: list[list[float]] | None
+
+
+def save_frame(raw: Path, frame: Frame) -&gt; int:
+    """Write one frame and return its number within the session."""
+    if not SESSION_NAME.match(frame.session):
+        raise ValueError("session may only contain letters, digits, - and _")
+    folder = raw / frame.session
+    folder.mkdir(parents=True, exist_ok=True)
+    n = len(list(folder.glob("*.jpg")))
+    (folder / f"{n:04d}.jpg").write_bytes(base64.b64decode(frame.jpeg_b64))
+    line = {"n": n, "t": frame.t, "face": frame.face, "pose": frame.pose}
+    with (folder / "frames.jsonl").open("a") as f:
+        f.write(json.dumps(line) + "\n")
+    return n
+
+
+@app.get("/")
+def page() -&gt; FileResponse:
+    return FileResponse("web/capture.html")
+
+
+@app.post("/capture")
+def capture(frame: Frame) -&gt; dict:
+    try:
+        return {"n": save_frame(RAW, frame)}
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err))
+
+
+class Hand(BaseModel):
+    id: str
+    state: str
+
+
+@app.get("/audit")
+def audit_page() -&gt; FileResponse:
+    return FileResponse("web/audit.html")
+
+
+@app.get("/audit/next")
+def audit_next() -&gt; dict:
+    return audit.next_id()
+
+
+@app.post("/audit/hand")
+def audit_hand(hand: Hand) -&gt; dict:
+    if hand.state not in LABELS:
+        raise HTTPException(status_code=400, detail=f"state must be one of {LABELS}")
+    audit.save_hand(hand.id, hand.state)
+    return audit.next_id()
+
+
+RAW.mkdir(parents=True, exist_ok=True)
+app.mount("/raw", StaticFiles(directory=RAW), name="raw")</code></pre>
+<p>Three things to notice. <code>Frame</code> is a pydantic model, so a body with a missing key never reaches your code (lesson 7). The session name is checked against a pattern before it becomes part of a path: a browser can send <code>../../somewhere</code>, and a server that writes files must not follow it. And <code>data/raw</code> is mounted as static files so the audit page can show a picture (<a href="https://fastapi.tiangolo.com/tutorial/static-files/">FastAPI static files</a>).</p>
+<p>This file imports <code>mirror/audit.py</code>, which does not exist yet. Create it now with the content from step 6, or the server will not start.</p>
+</li>
+
+<li>
+<p>Record. Start the server inside WSL, then open <code>http://localhost:8020</code> in a browser on Windows. A page on <code>localhost</code> is allowed to ask for the camera; a plain <code>http://</code> page on any other host is not (<a href="https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia">MDN: getUserMedia needs a secure context</a>).</p>
+<pre><code>uv run uvicorn mirror.capture:app --port 8020</code></pre>
+<p>Name the session <code>s01</code>, press Start, and act out what the page says for a minute and twenty seconds. Exaggerate nothing: sit the way you really sit. Afterwards <code>data/raw/s01/</code> should hold about 160 <code>.jpg</code> files and one <code>frames.jsonl</code>. Open two or three pictures and check that they are not mirrored: text behind you should read the right way round. Six sessions is the minimum, on different days or at least with different light, clothes and seat position. Do two today, as differently as you can, and the rest over the week.</p>
+</li>
+
+<li>
+<p><code>mirror/label.py</code>, the teacher. One function spends money, and it is small enough to read in one look.</p>
+<pre><code>"""The teacher: Claude looks at one frame and names the state."""
+import argparse
+import base64
+import json
+import os
+from collections import Counter
+from pathlib import Path
+from typing import Callable, Literal
+
+import anthropic
+from pydantic import BaseModel
+
+MODEL = os.environ.get("TEACHER_MODEL", "claude-opus-5-5")
+PRICE_IN, PRICE_OUT = 4.00, 20.00  # USD per million tokens for claude-opus-5-5 on 2026-12-18
+RAW = Path("data/raw")
+OUT = Path("data/labels.jsonl")
+USAGE: Counter = Counter()
+
+PROMPT = """This is one webcam frame of a desk. Say which state the person is in.
+
+Check the states in this order and pick the first that applies:
+1. absent: nobody is in the frame.
+2. away: the head is turned clearly to one side, away from the screen.
+3. down: the head is tipped down, towards the lap or the desk.
+4. slouch: facing the screen, but sunk: shoulders up near the ears, or the head pushed forward.
+5. focused: facing the screen and upright.
+
+Describe only what is visible. Do not guess mood, tiredness or interest.
+confidence: how sure you are of the state. reason: one short sentence naming what you saw."""
+
+
+class Label(BaseModel):
+    state: Literal["focused", "away", "down", "slouch", "absent"]
+    confidence: Literal["low", "medium", "high"]
+    reason: str
+
+
+def label_frame(jpeg: bytes, client: anthropic.Anthropic | None = None) -&gt; Label:
+    """The only function in this project that spends money."""
+    client = client or anthropic.Anthropic()
+    response = client.messages.parse(
+        model=MODEL,
+        max_tokens=2000,
+        output_config={"effort": "low"},
+        output_format=Label,
+        messages=[{
+            "role": "user",
+            "content": [
+                {"type": "image", "source": {
+                    "type": "base64", "media_type": "image/jpeg",
+                    "data": base64.standard_b64encode(jpeg).decode("ascii")}},
+                {"type": "text", "text": PROMPT},
+            ],
+        }],
+    )
+    USAGE["input_tokens"] += response.usage.input_tokens
+    USAGE["output_tokens"] += response.usage.output_tokens
+    if response.stop_reason != "end_turn" or response.parsed_output is None:
+        raise ValueError(f"no label, stop_reason={response.stop_reason}")
+    return response.parsed_output
+
+
+def cost(usage: Counter) -&gt; float:
+    return (usage["input_tokens"] * PRICE_IN + usage["output_tokens"] * PRICE_OUT) / 1_000_000
+
+
+def label_all(limit: int, label: Callable[[bytes], Label] = label_frame) -&gt; int:
+    """Label up to `limit` frames that have no label yet. Safe to stop and run again."""
+    done = set()
+    if OUT.exists():
+        done = {json.loads(line)["id"] for line in OUT.read_text().splitlines()}
+    todo = [p for p in sorted(RAW.glob("*/*.jpg")) if f"{p.parent.name}/{p.stem}" not in done]
+    with OUT.open("a") as out:
+        for path in todo[:limit]:
+            frame_id = f"{path.parent.name}/{path.stem}"
+            try:
+                got = label(path.read_bytes())
+            except (ValueError, anthropic.APIError) as err:
+                print(f"skipped {frame_id}: {err}")
+                continue
+            out.write(json.dumps({"id": frame_id, **got.model_dump()}) + "\n")
+            out.flush()
+    return min(limit, len(todo))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--limit", type=int, default=20)
+    args = parser.parse_args()
+    n = label_all(args.limit)
+    print(f"asked about {n} frames with {MODEL}")
+    print(f"tokens in {USAGE['input_tokens']}, out {USAGE['output_tokens']}, about ${cost(USAGE):.2f}")</code></pre>
+<p>What each part is, with the page I checked it on:</p>
+<ul>
+  <li><strong>The image</strong> is a content block of type <code>image</code> with a base64 source and <code>media_type</code> <code>image/jpeg</code>, placed before the text (<a href="https://platform.claude.com/docs/en/build-with-claude/vision">vision guide</a>). A 640 × 480 frame costs ⌈640 / 28⌉ × ⌈480 / 28⌉ = 23 × 18 = 414 input tokens by the formula on that page.</li>
+  <li><strong>The structured output.</strong> <code>messages.parse(..., output_format=Label)</code> sends the class as a JSON schema and gives you back a validated <code>Label</code> in <code>parsed_output</code>, so <code>state</code> can only be one of the five strings (<a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">structured outputs guide</a>). <code>Literal</code> is Python's union of string literals; the pair below shows it next to zod.</li>
+  <li><strong>The model id</strong> comes from <code>TEACHER_MODEL</code>. On 2026-12-18 I set it to <code>claude-opus-5-5</code>, listed at 4 dollars per million input tokens and 20 per million output tokens. Ids and prices change: check the <a href="https://platform.claude.com/docs/en/about-claude/pricing">pricing page</a> and update the two constants. That model always thinks before it answers, and thinking is billed as output, so the call asks for <code>effort: "low"</code>.</li>
+  <li><strong>The token counts</strong> are in <code>response.usage.input_tokens</code> and <code>output_tokens</code>. They add up in <code>USAGE</code>, and the script prints a dollar figure when it stops.</li>
+  <li><strong>No usable answer</strong> (the model declined, or ran out of tokens) raises <code>ValueError</code>, and the loop skips the frame and says so.</li>
+</ul>
+<div class="pair">
+<div><span class="cap">TypeScript (zod)</span>
+<pre><code>const Label = z.object({
+  state: z.enum(["focused", "away"]),
+  confidence: z.enum(["low", "high"]),
+  reason: z.string(),
+});</code></pre></div>
+<div><span class="cap">Python (pydantic)</span>
+<pre><code>class Label(BaseModel):
+    state: Literal["focused", "away"]
+    confidence: Literal["low", "high"]
+    reason: str</code></pre></div>
+</div>
+<p>Put your key in <code>.env</code> (already git-ignored) and label twenty frames first:</p>
+<pre><code>ANTHROPIC_API_KEY=sk-ant-...
+TEACHER_MODEL=claude-opus-5-5</code></pre>
+<pre><code>uv run --env-file .env python -m mirror.label --limit 20</code></pre>
+<p>What to expect, in prose because I could not run it: twenty lines appear in <code>data/labels.jsonl</code>, each with an <code>id</code> like <code>s01/0007</code>, a <code>state</code>, a <code>confidence</code> and a one-sentence <code>reason</code>. Then two summary lines: the frame count with the model id, and the tokens in and out with a cost. Read all twenty reasons next to their pictures. If the reasons mention mood, or the tie-break order is being ignored, fix <code>PROMPT</code> now, delete <code>data/labels.jsonl</code> and run again. Then multiply the printed cost by your frame count divided by twenty, decide whether you are happy with it, and raise <code>--limit</code>. The script skips frames that already have a label, so you can stop and resume.</p>
+<p>I checked what I could without a key: with a fake HTTP transport in place of the network, the request carried the model id, <code>max_tokens</code>, an <code>output_config</code> holding the effort and the JSON schema of <code>Label</code>, and one <code>image/jpeg</code> block followed by one text block, and a canned reply came back as a <code>Label</code>. Whether the labels are any good is the next step's job.</p>
+</li>
+
+<li>
+<p>The audit. <code>mirror/audit.py</code> picks the same 100 frames every time and compares your labels to the teacher's with the scorer you write tomorrow.</p>
+<pre><code>"""Check the teacher: label a sample by hand, blind, then measure agreement."""
+import json
+import random
+from pathlib import Path
+
+LABELS_FILE = Path("data/labels.jsonl")
+HAND_FILE = Path("data/hand.jsonl")
+REVIEW_FILE = Path("data/review.json")  # lesson 34: a list of ids to label instead of the sample
+
+
+def sample_ids(ids: list[str], n: int = 100, seed: int = 7) -&gt; list[str]:
+    """The same n frames every time, spread over all sessions."""
+    ids = sorted(ids)
+    return sorted(random.Random(seed).sample(ids, min(n, len(ids))))
+
+
+def load_states(path: Path) -&gt; dict[str, str]:
+    if not path.exists():
+        return {}
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    return {row["id"]: row["state"] for row in rows}
+
+
+def next_id() -&gt; dict:
+    """The next frame of the sample that has no hand label yet."""
+    if REVIEW_FILE.exists():
+        sample = json.loads(REVIEW_FILE.read_text())
+    else:
+        sample = sample_ids(list(load_states(LABELS_FILE)))
+    hand = load_states(HAND_FILE)
+    todo = [i for i in sample if i not in hand]
+    return {"id": todo[0] if todo else None, "done": len(sample) - len(todo), "total": len(sample)}
+
+
+def save_hand(frame_id: str, state: str) -&gt; None:
+    with HAND_FILE.open("a") as f:
+        f.write(json.dumps({"id": frame_id, "state": state}) + "\n")
+
+
+if __name__ == "__main__":
+    from mirror.score import read_jsonl, report, score  # written on day 57
+
+    teacher, hand = load_states(LABELS_FILE), load_states(HAND_FILE)
+    ids = [i for i in hand if i in teacher]
+    print(report("teacher vs hand", score([hand[i] for i in ids], [teacher[i] for i in ids])))
+    reasons = {row["id"]: row["reason"] for row in read_jsonl(LABELS_FILE)}
+    for i in ids:
+        if hand[i] != teacher[i]:
+            print(f"  {i}: you said {hand[i]}, teacher said {teacher[i]} ({reasons[i]})")</code></pre>
+<p>(<code>REVIEW_FILE</code> is for lesson 34. Ignore it today.) And <code>web/audit.html</code>, which shows one picture and takes one key. It never shows the teacher's label: if you can see it, you will agree with it.</p>
+<pre><code>&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;meta charset="utf-8"&gt;
+&lt;title&gt;Mirror audit&lt;/title&gt;
+&lt;style&gt;body { font: 16px system-ui; margin: 2rem; } img { width: 640px; display: block; }&lt;/style&gt;
+&lt;img id="frame" alt="frame to label"&gt;
+&lt;p id="progress"&gt;&lt;/p&gt;
+&lt;p&gt;Keys: &lt;b&gt;1&lt;/b&gt; focused · &lt;b&gt;2&lt;/b&gt; away · &lt;b&gt;3&lt;/b&gt; down · &lt;b&gt;4&lt;/b&gt; slouch · &lt;b&gt;5&lt;/b&gt; absent&lt;/p&gt;
+&lt;script type="module"&gt;
+const STATES = ["focused", "away", "down", "slouch", "absent"];
+let current = null;
+
+function show(next) {
+  current = next.id;
+  document.getElementById("progress").textContent = `${next.done} of ${next.total} labelled`;
+  document.getElementById("frame").src = current ? `/raw/${current}.jpg` : "";
+}
+
+show(await (await fetch("/audit/next")).json());
+
+document.onkeydown = async (e) =&gt; {
+  const state = STATES[Number(e.key) - 1];
+  if (!state || !current) return;
+  const res = await fetch("/audit/hand", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: current, state }),
+  });
+  show(await res.json());
+};
+&lt;/script&gt;
+&lt;/html&gt;</code></pre>
+<p>A receiver that writes files deserves a test. <code>tests/test_capture.py</code>:</p>
+<pre><code>import base64
+import json
+
+from fastapi.testclient import TestClient
+
+from mirror import audit, capture
+
+
+def test_capture_writes_a_frame_and_numbers_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(capture, "RAW", tmp_path)
+    client = TestClient(capture.app)
+    body = {"session": "s01", "t": 0.5, "jpeg_b64": base64.b64encode(b"jpegbytes").decode(),
+            "face": None, "pose": [[0.1, 0.2, 0.0, 0.9]] * 33}
+    assert client.post("/capture", json=body).json() == {"n": 0}
+    assert client.post("/capture", json=body).json() == {"n": 1}
+    assert (tmp_path / "s01" / "0001.jpg").read_bytes() == b"jpegbytes"
+    lines = (tmp_path / "s01" / "frames.jsonl").read_text().splitlines()
+    assert json.loads(lines[1])["n"] == 1 and json.loads(lines[1])["face"] is None
+
+
+def test_capture_refuses_a_session_name_with_a_path_in_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(capture, "RAW", tmp_path)
+    client = TestClient(capture.app)
+    body = {"session": "../oops", "t": 0.0, "jpeg_b64": "", "face": None, "pose": None}
+    assert client.post("/capture", json=body).status_code == 400
+
+
+def test_audit_walks_the_sample_and_stops(tmp_path, monkeypatch):
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text("".join(json.dumps({"id": f"s01/{n:04d}", "state": "focused"}) + "\n" for n in range(3)))
+    monkeypatch.setattr(audit, "LABELS_FILE", labels)
+    monkeypatch.setattr(audit, "HAND_FILE", tmp_path / "hand.jsonl")
+    client = TestClient(capture.app)
+    first = client.get("/audit/next").json()
+    assert first == {"id": "s01/0000", "done": 0, "total": 3}
+    assert client.post("/audit/hand", json={"id": "s01/0000", "state": "happy"}).status_code == 400
+    assert client.post("/audit/hand", json={"id": "s01/0000", "state": "away"}).json()["id"] == "s01/0001"
+    client.post("/audit/hand", json={"id": "s01/0001", "state": "away"})
+    assert client.post("/audit/hand", json={"id": "s01/0002", "state": "away"}).json()["id"] is None</code></pre>
+<pre><code>uv run pytest -q</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>3 passed in 0.17s</code></pre>
+<p>Restart the server, open <code>http://localhost:8020/audit</code>, and label all 100 with keys 1 to 5. The command that measures agreement needs <code>mirror/score.py</code>, which is tomorrow's third step, so run it then:</p>
+<pre><code>uv run python -m mirror.audit</code></pre>
+<span class="cap">Expected shape (from my stand-in data, where a script played both you and the teacher)</span>
+<pre class="out"><code>teacher vs hand: n=100  accuracy=0.900  macro_f1=0.907
+             prec recall     f1    n   focus  away  down slouc absen
+  focused    0.86   0.83   0.85   30      25     1     0     4     0
+  away       0.95   0.91   0.93   23       2    21     0     0     0
+  down       1.00   0.96   0.98   24       0     0    23     1     0
+  slouch     0.71   0.86   0.77   14       2     0     0    12     0
+  absent     1.00   1.00   1.00    9       0     0     0     0     9
+  s01/0047: you said focused, teacher said slouch (synthetic)
+  s01/0050: you said focused, teacher said slouch (synthetic)
+  s01/0061: you said focused, teacher said away (synthetic)</code></pre>
+<p>Read it as "you are the truth, the teacher is the model". <strong>Below about 90%, the fix is the prompt or the label definitions, not the student.</strong> My stand-in teacher sits exactly on that line, and the matrix says where: four frames you called <code>focused</code> it called <code>slouch</code>. That is a definition problem. When does upright end and sunk begin? Write the answer into <code>PROMPT</code>, label again, and audit again. Whatever number you end on is the ceiling for everything you train.</p>
+</li>
+
+</ol>
+
+<h2>Build it, day 57: features, split, baselines</h2>
+
+<ol class="steps">
+
+<li>
+<p><code>mirror/features.py</code>. The table in section 2 is the specification. I give you the face half; you write the pose half.</p>
+<pre><code>"""Landmarks in, twelve numbers out. Every later lesson uses this file unchanged."""
+import math
+
+N_FEATURES = 12
+FEATURE_NAMES = [
+    "yaw", "pitch", "roll", "eye_open_left", "eye_open_right", "mouth_open",
+    "face_size", "shoulder_slope", "ear_shoulder_left", "ear_shoulder_right",
+    "head_forward", "face_seen",
+]
+
+# MediaPipe face mesh points. "Left" and "right" are the person's own.
+NOSE_TIP = 1
+R_EYE_OUTER, L_EYE_OUTER = 33, 263
+R_LID_UP, R_LID_LOW = 159, 145
+L_LID_UP, L_LID_LOW = 386, 374
+LIP_UP, LIP_LOW = 13, 14
+# MediaPipe pose points.
+P_NOSE, P_L_EAR, P_R_EAR, P_L_SHOULDER, P_R_SHOULDER = 0, 7, 8, 11, 12
+MIN_VISIBILITY = 0.5
+EPS = 1e-6
+
+
+def _dist(a: list[float], b: list[float]) -&gt; float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def face_features(face: list[list[float]] | None) -&gt; list[float]:
+    """yaw, pitch, roll, eye_open_left, eye_open_right, mouth_open, face_size, face_seen."""
+    if not face or len(face) &lt; 478:
+        return [0.0] * 8
+    r, l, nose = face[R_EYE_OUTER], face[L_EYE_OUTER], face[NOSE_TIP]
+    eye = _dist(l, r)
+    if eye &lt; EPS:
+        return [0.0] * 8
+    ux, uy = (l[0] - r[0]) / eye, (l[1] - r[1]) / eye  # unit vector along the eye line
+    nx, ny = nose[0] - (l[0] + r[0]) / 2, nose[1] - (l[1] + r[1]) / 2  # eye midpoint to nose
+    return [
+        (nx * ux + ny * uy) / eye,   # yaw: along the eye line
+        (-nx * uy + ny * ux) / eye,  # pitch: at right angles to it, down is positive
+        math.atan2(l[1] - r[1], l[0] - r[0]),  # roll, in radians
+        _dist(face[L_LID_UP], face[L_LID_LOW]) / eye,
+        _dist(face[R_LID_UP], face[R_LID_LOW]) / eye,
+        _dist(face[LIP_UP], face[LIP_LOW]) / eye,
+        eye,                         # face_size: x and y are already fractions of the image
+        1.0,
+    ]
+
+
+def features(face: list[list[float]] | None, pose: list[list[float]] | None) -&gt; list[float]:
+    f = face_features(face)
+    return f[:7] + pose_features(pose) + f[7:]</code></pre>
+<p><code>math.hypot</code> and <code>math.atan2</code> are the same functions as <code>Math.hypot</code> and <code>Math.atan2</code>. Now write <code>pose_features</code> between the other two functions:</p>
+<pre><code>def pose_features(pose: list[list[float]] | None) -&gt; list[float]</code></pre>
+<ul>
+  <li>Return four numbers: <code>shoulder_slope</code>, <code>ear_shoulder_left</code>, <code>ear_shoulder_right</code>, <code>head_forward</code>, by rows 7 to 10 of the table.</li>
+  <li>Each pose point is <code>[x, y, z, visibility]</code>.</li>
+  <li>Return four zeros when <code>pose</code> is <code>None</code> or shorter than 33 points, when either shoulder's visibility is under <code>MIN_VISIBILITY</code>, or when the shoulder width is under <code>EPS</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def pose_features(pose: list[list[float]] | None) -&gt; list[float]:
+    """shoulder_slope, ear_shoulder_left, ear_shoulder_right, head_forward."""
+    if not pose or len(pose) &lt; 33:
+        return [0.0] * 4
+    ls, rs = pose[P_L_SHOULDER], pose[P_R_SHOULDER]
+    width = _dist(ls, rs)
+    if min(ls[3], rs[3]) &lt; MIN_VISIBILITY or width &lt; EPS:
+        return [0.0] * 4
+    return [
+        (ls[1] - rs[1]) / width,
+        (ls[1] - pose[P_L_EAR][1]) / width,  # y grows downward, so this is positive when upright
+        (rs[1] - pose[P_R_EAR][1]) / width,
+        ((ls[2] + rs[2]) / 2 - pose[P_NOSE][2]) / width,  # smaller z is nearer the camera
+    ]</code></pre>
+<p><code>not pose</code> is true for <code>None</code> and for an empty list, which is how Python lets one test cover both.</p>
+</details>
+</li>
+
+<li>
+<p><code>mirror/dataset.py</code>: join frames to labels, compute features, split, check, write. You write the check.</p>
+<pre><code>"""Raw frames plus teacher labels become data/{train,val,test}.jsonl, split by session."""
+import json
+import random
+from collections import Counter
+from pathlib import Path
+
+from mirror.features import features
+from mirror.labels import LABELS
+
+RAW = Path("data/raw")
+LABELS_FILE = Path("data/labels.jsonl")
+
+
+def build_rows(raw: Path = RAW, labels_file: Path = LABELS_FILE) -&gt; list[dict]:
+    """One row per frame that has a teacher label."""
+    labels = {}
+    for line in labels_file.read_text().splitlines():
+        row = json.loads(line)
+        labels[row["id"]] = row["state"]
+    rows = []
+    for frames in sorted(raw.glob("*/frames.jsonl")):
+        session = frames.parent.name
+        for line in frames.read_text().splitlines():
+            frame = json.loads(line)
+            frame_id = f"{session}/{frame['n']:04d}"
+            if frame_id in labels:
+                rows.append({"id": frame_id, "session": session,
+                             "features": features(frame["face"], frame["pose"]),
+                             "label": labels[frame_id]})
+    return rows
+
+
+def split_sessions(sessions: list[str], seed: int = 42, n_val: int = 1, n_test: int = 1) -&gt; dict[str, list[str]]:
+    """Whole sessions go to one part. Same seed, same answer."""
+    names = sorted(set(sessions))
+    if len(names) &lt; n_val + n_test + 1:
+        raise ValueError(f"need at least {n_val + n_test + 1} sessions, got {len(names)}")
+    random.Random(seed).shuffle(names)
+    return {
+        "test": sorted(names[:n_test]),
+        "val": sorted(names[n_test:n_test + n_val]),
+        "train": sorted(names[n_test + n_val:]),
+    }
+
+
+if __name__ == "__main__":
+    rows = build_rows()
+    plan = split_sessions([row["session"] for row in rows])
+    parts = {name: [row for row in rows if row["session"] in sessions] for name, sessions in plan.items()}
+    check_no_leak(parts)
+    for name in ["train", "val", "test"]:
+        path = Path(f"data/{name}.jsonl")
+        path.write_text("".join(json.dumps(row) + "\n" for row in parts[name]))
+        counts = Counter(row["label"] for row in parts[name])
+        print(f"{name:5} {len(parts[name]):4} frames  sessions {plan[name]}  "
+              + " ".join(f"{label}={counts[label]}" for label in LABELS))</code></pre>
+<p><code>random.Random(seed)</code> is a private random generator: the same seed gives the same shuffle on every machine, and nothing else in the program can disturb it (<a href="https://docs.python.org/3/library/random.html#random.Random">random.Random</a>). The names are sorted first so that the order you recorded in does not matter. Now write <code>check_no_leak</code> above the <code>if __name__</code> block:</p>
+<pre><code>def check_no_leak(parts: dict[str, list[dict]]) -&gt; None</code></pre>
+<ul>
+  <li><code>parts</code> maps <code>"train"</code>, <code>"val"</code> and <code>"test"</code> to their rows. Each row has a <code>"session"</code>.</li>
+  <li>Compare the three pairs. If any pair shares a session, raise <code>ValueError</code> naming the sessions and the two parts.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def check_no_leak(parts: dict[str, list[dict]]) -&gt; None:
+    seen = {name: {row["session"] for row in rows} for name, rows in parts.items()}
+    for a, b in [("train", "val"), ("train", "test"), ("val", "test")]:
+        shared = seen[a] &amp; seen[b]
+        if shared:
+            raise ValueError(f"leak: sessions {sorted(shared)} are in both {a} and {b}")</code></pre>
+</details>
+<pre><code>uv run python -m mirror.dataset</code></pre>
+<span class="cap">Expected shape (stand-in data: six sessions of about 150 frames)</span>
+<pre class="out"><code>train  598 frames  sessions ['s01', 's03', 's05', 's06']  focused=198 away=118 down=107 slouch=98 absent=77
+val    157 frames  sessions ['s02']  focused=43 away=40 down=27 slouch=28 absent=19
+test   154 frames  sessions ['s04']  focused=49 away=33 down=32 slouch=24 absent=16</code></pre>
+<p>Look at the class counts before anything else. A class with ten frames in val cannot give you a recall you can trust: one frame is ten points.</p>
+</li>
+
+<li>
+<p id="scorer"><code>mirror/score.py</code>, the scorer every later lesson uses.</p>
+<pre><code>"""The scorer. Every model in this project is measured with this file and nothing else."""
+import argparse
+import json
+from pathlib import Path
+
+from mirror.labels import LABELS
+
+
+def score(gold: list[str], pred: list[str]) -&gt; dict:
+    if len(gold) != len(pred):
+        raise ValueError(f"{len(gold)} gold labels but {len(pred)} predictions")
+    index = {label: i for i, label in enumerate(LABELS)}
+    confusion = [[0] * len(LABELS) for _ in LABELS]
+    for g, p in zip(gold, pred):
+        confusion[index[g]][index[p]] += 1  # row = gold, column = predicted
+
+    per_class, f1s = {}, []
+    for i, label in enumerate(LABELS):
+        hit = confusion[i][i]
+        said = sum(row[i] for row in confusion)  # column total: times the model said this label
+        support = sum(confusion[i])              # row total: times it was the right answer
+        precision = hit / said if said else 0.0
+        recall = hit / support if support else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+        per_class[label] = {"precision": precision, "recall": recall, "f1": f1, "support": support}
+        if said or support:
+            f1s.append(f1)
+    correct = sum(confusion[i][i] for i in range(len(LABELS)))
+    return {
+        "n": len(gold),
+        "accuracy": correct / len(gold) if gold else 0.0,
+        "macro_f1": sum(f1s) / len(f1s) if f1s else 0.0,
+        "per_class": per_class,
+        "confusion": confusion,
+    }
+
+
+def report(name: str, result: dict) -&gt; str:
+    lines = [f"{name}: n={result['n']}  accuracy={result['accuracy']:.3f}  macro_f1={result['macro_f1']:.3f}"]
+    lines.append(f"  {'':8} {'prec':&gt;6} {'recall':&gt;6} {'f1':&gt;6} {'n':&gt;4}   " + " ".join(f"{l[:5]:&gt;5}" for l in LABELS))
+    for label, row in zip(LABELS, result["confusion"]):
+        c = result["per_class"][label]
+        lines.append(f"  {label:8} {c['precision']:6.2f} {c['recall']:6.2f} {c['f1']:6.2f} {c['support']:4}   "
+                     + " ".join(f"{v:5}" for v in row))
+    return "\n".join(lines)
+
+
+def read_jsonl(path: Path) -&gt; list[dict]:
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--gold", type=Path, default=Path("data/val.jsonl"))
+    parser.add_argument("preds", type=Path, nargs="+")
+    args = parser.parse_args()
+    gold = {row["id"]: row["label"] for row in read_jsonl(args.gold)}
+    for path in args.preds:
+        said = {row["id"]: row["label"] for row in read_jsonl(path)}
+        missing = [i for i in gold if i not in said]
+        if missing:
+            raise SystemExit(f"{path}: no prediction for {len(missing)} frames, first {missing[0]}")
+        print(report(path.stem, score(list(gold.values()), [said[i] for i in gold])))</code></pre>
+<p>The whole thing rests on one table of counts. A column total is how often the model <em>said</em> a label, which is what precision divides by. A row total is how often the label was <em>right</em>, which is what recall divides by. A division by zero gives 0.0. Macro-F1 averages over the labels that appear in the gold labels or the predictions, the same choice scikit-learn makes; I ran both on random labels and the numbers matched.</p>
+</li>
+
+<li>
+<p><code>mirror/baselines.py</code>: the two models that need no training.</p>
+<pre><code>"""Two models with no training. Anything you train must beat these."""
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+from mirror.features import FEATURE_NAMES
+from mirror.score import read_jsonl
+
+YAW, PITCH, FACE_SEEN = (FEATURE_NAMES.index(n) for n in ["yaw", "pitch", "face_seen"])
+YAW_LIMIT = 0.20    # chosen by looking at train rows only
+PITCH_LIMIT = 0.62
+
+
+def majority(train: list[dict]) -&gt; str:
+    """The most common label in the training data."""
+    return Counter(row["label"] for row in train).most_common(1)[0][0]
+
+
+def rule(x: list[float]) -&gt; str:
+    if x[FACE_SEEN] == 0.0:
+        return "absent"
+    if abs(x[YAW]) &gt; YAW_LIMIT:
+        return "away"
+    if x[PITCH] &gt; PITCH_LIMIT:
+        return "down"
+    return "focused"
+
+
+def peek(train: list[dict]) -&gt; None:
+    """Mean |yaw| and pitch per label, to choose the two limits from. Train rows only."""
+    for label in sorted({row["label"] for row in train}):
+        xs = [row["features"] for row in train if row["label"] == label and row["features"][FACE_SEEN]]
+        if xs:
+            print(f"{label:8} n={len(xs):3}  |yaw|={sum(abs(x[YAW]) for x in xs) / len(xs):.2f}"
+                  f"  pitch={sum(x[PITCH] for x in xs) / len(xs):.2f}")
+
+
+def write_preds(name: str, split: str, rows: list[dict], labels: list[str]) -&gt; Path:
+    path = Path(f"preds/{name}.{split}.jsonl")
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("".join(json.dumps({"id": r["id"], "label": l}) + "\n" for r, l in zip(rows, labels)))
+    return path
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--split", default="val")
+    args = parser.parse_args()
+    train = read_jsonl(Path("data/train.jsonl"))
+    rows = read_jsonl(Path(f"data/{args.split}.jsonl"))
+    peek(train)
+    most = majority(train)
+    print("majority class in train:", most)
+    print("wrote", write_preds("majority", args.split, rows, [most] * len(rows)))
+    print("wrote", write_preds("rule", args.split, rows, [rule(r["features"]) for r in rows]))</code></pre>
+<pre><code>uv run python -m mirror.baselines
+uv run python -m mirror.score preds/majority.val.jsonl preds/rule.val.jsonl</code></pre>
+<span class="cap">Expected shape (stand-in data)</span>
+<pre class="out"><code>away     n=103  |yaw|=0.32  pitch=0.66
+down     n=107  |yaw|=0.02  pitch=0.72
+focused  n=198  |yaw|=0.04  pitch=0.53
+slouch   n= 98  |yaw|=0.03  pitch=0.54
+majority class in train: focused
+wrote preds/majority.val.jsonl
+wrote preds/rule.val.jsonl
+majority.val: n=157  accuracy=0.274  macro_f1=0.086
+             prec recall     f1    n   focus  away  down slouc absen
+  focused    0.27   1.00   0.43   43      43     0     0     0     0
+  away       0.00   0.00   0.00   40      40     0     0     0     0
+  down       0.00   0.00   0.00   27      27     0     0     0     0
+  slouch     0.00   0.00   0.00   28      28     0     0     0     0
+  absent     0.00   0.00   0.00   19      19     0     0     0     0
+rule.val: n=157  accuracy=0.688  macro_f1=0.626
+             prec recall     f1    n   focus  away  down slouc absen
+  focused    0.57   0.93   0.71   43      40     0     2     0     1
+  away       1.00   0.55   0.71   40       7    22    10     0     1
+  down       0.61   1.00   0.76   27       0     0    27     0     0
+  slouch     0.00   0.00   0.00   28      23     0     5     0     0
+  absent     0.90   1.00   0.95   19       0     0     0     0    19</code></pre>
+<p>The first four lines are <code>peek</code>: mean <code>|yaw|</code> and <code>pitch</code> per label, from <strong>train rows only</strong>. Set <code>YAW_LIMIT</code> and <code>PITCH_LIMIT</code> between the groups you see in your own output; mine are from my stand-in data. Choosing them from val would be making a choice with data you are about to score on.</p>
+<p>Now read the two tables. The majority baseline scores 27% and its macro-F1 is 0.086: right for one class, useless for four. The rule reaches 69% with three <code>if</code> statements. Its <code>slouch</code> row is all zeros because it never says <code>slouch</code>; the matrix shows where those 28 frames went (23 to <code>focused</code>, 5 to <code>down</code>). And 10 <code>away</code> frames were called <code>down</code>. Those two rows are what a trained model has to fix. Now run yesterday's audit command to get your third number.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Take one real frame, then pretend you sat further back and to one side: every landmark at half the size, shifted right and down. <strong>Before you run it,</strong> write down which of the twelve features change.</p>
+
+<pre><code>import json
+from mirror.features import FEATURE_NAMES, features
+
+frames = [json.loads(line) for line in open("data/raw/s01/frames.jsonl")]
+frame = next(f for f in frames if f["face"] and f["pose"])
+before = features(frame["face"], frame["pose"])
+
+def move(points):  # half the size, and shifted: you sat further back and to one side
+    return [[0.5 * p[0] + 0.2, 0.5 * p[1] + 0.1, 0.5 * p[2], *p[3:]] for p in points]
+
+after = features(move(frame["face"]), move(frame["pose"]))
+for name, a, b in zip(FEATURE_NAMES, before, after):
+    print(f"{name:20} {a:8.4f} {b:8.4f}")</code></pre>
+
+<details>
+<summary>Then run <code>uv run python</code> on it and compare</summary>
+<pre class="out"><code>yaw                   -0.1335  -0.1335
+pitch                  0.5310   0.5310
+roll                  -0.0149  -0.0149
+eye_open_left          0.1268   0.1268
+eye_open_right         0.1909   0.1909
+mouth_open             0.0198   0.0198
+face_size              0.1156   0.0578
+shoulder_slope        -0.0007  -0.0007
+ear_shoulder_left      0.8761   0.8761
+ear_shoulder_right     0.8751   0.8751
+head_forward           0.4080   0.4080
+face_seen              1.0000   1.0000</code></pre>
+<p>Only <code>face_size</code> changes, and it halves. Every other feature is a distance divided by another distance from the same frame, so the scale cancels, and a difference of two positions, so the shift cancels. That is what "independent of where you sit" means, tested. Keep <code>face_size</code> in mind for lesson 34: it is the one feature that still knows how far away you were on the day.</p>
+</details>
+
+<h2>Break it on purpose</h2>
+
+<p>Split by frame instead of by session and see whether your check notices. Save this as <code>break_split.py</code>. <strong>Before you run it,</strong> decide: how many sessions will the error name?</p>
+
+<pre><code>import random
+from mirror.dataset import build_rows, check_no_leak
+
+rows = build_rows()
+random.Random(42).shuffle(rows)
+cut = len(rows) * 4 // 6
+parts = {"train": rows[:cut], "val": rows[cut:cut + len(rows) // 6], "test": rows[cut + len(rows) // 6:]}
+check_no_leak(parts)</code></pre>
+
+<details>
+<summary>Then run <code>uv run python break_split.py</code> and compare</summary>
+<pre class="err"><code>ValueError: leak: sessions ['s01', 's02', 's03', 's04', 's05', 's06'] are in both train and val</code></pre>
+<p>All of them. A shuffle of 900 frames puts every session in every part, and nothing about the files would have looked wrong. You measure what this leak does to a score in <a href="0033-train-the-student.html">lesson 33</a>. Delete the file.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Two frames taken half a second apart land in train and in test. What does that do to the test score?</p>
+    <button>Lowers it below the truth</button>
+    <button>Nothing, frames are independent samples</button>
+    <button>Raises it above the truth</button>
+    <button>Makes the scorer raise errors</button>
+    <p class="explain">The two frames are nearly the same picture, so the model is tested on something it has in effect already seen. The score flatters it. Whole sessions go to one side.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The rule baseline never says <code>slouch</code>. What does the scorer report as its precision for <code>slouch</code>?</p>
+    <button>Zero, by the zero-division rule</button>
+    <button>One, since nothing was wrong</button>
+    <button>Undefined, so the scorer crashes</button>
+    <button>Equal to the overall accuracy</button>
+    <p class="explain">Precision divides by how often the model said the label. That is zero here, and the scorer returns 0.0 for a division by zero. A class you never predict earns nothing.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>You sit twice as far from the camera. Which feature changes?</p>
+    <button><code>yaw</code></button>
+    <button><code>pitch</code></button>
+    <button><code>mouth_open</code></button>
+    <button><code>face_size</code></button>
+    <p class="explain"><code>face_size</code> is the eye distance itself, so it halves. The other three are divided by the eye distance, and the scale cancels.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>In <a href="0016-judge-faithfulness.html">lesson 16</a> you kept a hand check to calibrate an LLM judge before trusting its scores. What is today's version of that check?</p>
+    <button>The session leak check</button>
+    <button>The hundred-frame hand audit</button>
+    <button>The majority class baseline</button>
+    <button>The structured output schema</button>
+    <p class="explain">Lesson 16, spaced retrieval: a model that grades or labels for you is itself a model, and it gets measured against a human before its output is used. The schema only guarantees the shape of a label, not that it is right.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li><strong>Day 56.</strong> Record at least two sessions that differ as much as you can manage (morning and evening light, a different shirt, the chair moved). Label them, audit 100 frames, and get the teacher above about 90% by changing the prompt, not by changing your hand labels to match.</li>
+  <li><strong>Day 56.</strong> Write <code>LABELS.md</code>: the five definitions, the tie-break order, and every ruling you made during the audit ("leaning on one hand with the head tilted is still focused"). The teacher's prompt and your hand labels must follow the same document.</li>
+  <li><strong>Day 57.</strong> Add <code>tests/test_features.py</code>: all zeros for <code>features(None, None)</code>; shifting and scaling every landmark changes only <code>face_size</code>; rotating the face points in the image changes <code>roll</code> and leaves <code>yaw</code> and <code>pitch</code> alone. Add <code>tests/test_score.py</code> that compares <code>score</code> with <code>sklearn.metrics.f1_score(average="macro")</code> and <code>confusion_matrix</code> on random labels.</li>
+  <li><strong>Day 57.</strong> Record sessions three to six over the rest of the week, one a day. Label each as it arrives and run <code>mirror.dataset</code> again; with fewer than three sessions it refuses to split.</li>
+  <li><strong>Optional, cheaper labels.</strong> The same request can go through the Message Batches API at half price when you do not need the answer at once (<a href="https://platform.claude.com/docs/en/build-with-claude/batch-processing">batch processing</a>). And you can try a smaller teacher by changing <code>TEACHER_MODEL</code>: the audit tells you whether it is good enough.</li>
+  <li><strong>Done when:</strong> <code>uv run python -m mirror.dataset</code> prints three lines with no error, and the README has a table with three rows on val: majority, rule, and teacher against your hand labels.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for the split is the scikit-learn page on <a href="https://scikit-learn.org/stable/common_pitfalls.html#data-leakage">data leakage</a>. It is short and it describes, with examples, the mistakes this lesson was built to prevent. For the teacher call, read the <a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">structured outputs guide</a> down to "Invalid outputs".</p>
+
+<p>The <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a> has the label set, the feature table and the metric definitions on one page.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the camera page shows a black box, a label makes no sense, or the audit number is low and you cannot see why, ask in the chat. When you finish, tell me your three baseline numbers and the two states you found hardest to tell apart by hand. Next is <a href="0033-train-the-student.html">lesson 33: train the student</a>.</p>
+  <p><button class="mark-done" data-lesson="0032">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/progress.js"></script>
+</body>
+</html>

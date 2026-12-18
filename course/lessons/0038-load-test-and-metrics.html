@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 38 · Load test and metrics</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 38 · Week 11, day 73 · about 45 minutes</div>
+  <h1>Load test and metrics</h1>
+  <p class="lede">At camera speed your server works. Today you give it counters that say what it is doing, push it to a hundred times camera speed, and read from the numbers where the time goes. It is not where you would guess.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Load generator (Rust)</span><i>→</i>
+  <span>/ws, latest wins</span><i>→</i>
+  <span class="now">Counters + /metrics</span><i>→</i>
+  <span>Classifier</span><i>→</i>
+  <span>README table</span>
+</div>
+
+<p>The server from <a href="0037-stream-frames-over-a-websocket.html">lesson 37</a> is correct. Whether it is good is a question about numbers: how long a frame takes to come back, how many frames are dropped, and what happens to both when the load goes up. Next week <a href="0039-nod-looks-before-it-listens.html">Nod</a> depends on this server and compares its cost with the teacher's, so today you measure it properly and write the numbers down.</p>
+
+<p><strong>Your win today:</strong> <code>GET /metrics</code> reports frames, drops, prediction time and open connections, and you have a load-test table at 30, 300 and 3,000 frames a second with p50, p95 and drops.</p>
+
+<h2>1. Three numbers for a live stream</h2>
+
+<table>
+<tr><th>Number</th><th>What it means</th><th>Under overload, with latest wins</th></tr>
+<tr><td>Round trip, p50 and p95</td><td>From sending a frame to getting its answer (<a href="0022-numbers-for-the-readme.html">lesson 22</a> for percentiles)</td><td>Stays flat: an answer is never more than two predictions old</td></tr>
+<tr><td>Drop rate</td><td>Share of frames that were overwritten and never classified</td><td>Rises: this is where the overload shows</td></tr>
+<tr><td>Prediction time</td><td>Time inside <code>predict</code> alone, measured by the server</td><td>Unchanged: the model does not know about the queue it does not have</td></tr>
+</table>
+
+<p>A queueing server shows overload as latency that grows. Yours was built to show it as drops, with latency held steady. So when you read the table, look at the drop column first. Only answered frames have a round trip at all, so a p95 computed over them can look healthy on a server that is answering one frame in ten.</p>
+
+<h2>2. Counting from many threads without a lock</h2>
+
+<p>In Node a counter is <code>count++</code>: one thread, no problem. Here several connections finish frames at the same moment on different threads, and two unsynchronised <code>+= 1</code> operations can lose an update. Rust will not compile that. For plain numbers the tool is an <em>atomic</em>: an integer whose operations the CPU performs indivisibly
+(<a href="https://doc.rust-lang.org/std/sync/atomic/">std::sync::atomic</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>let frames = 0;
+
+function frame() {
+  frames += 1; // one thread
+}</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>let frames = AtomicU64::new(0);
+
+fn frame(frames: &amp;AtomicU64) {
+    frames.fetch_add(1, Ordering::Relaxed);
+}</code></pre></div>
+</div>
+
+<p><code>fetch_add</code> takes <code>&amp;self</code>, not <code>&amp;mut self</code>: the value changes through a shared reference, safely. That is why one <code>Arc&lt;Metrics&gt;</code> can be handed to every connection. <code>Ordering::Relaxed</code> is right for independent counters. The stricter orderings matter when one thread's decision depends on the order of another thread's writes, which is not the case for statistics.</p>
+
+<p>The endpoint speaks the Prometheus text format: a <code># TYPE name kind</code> line, then <code>name value</code>
+(<a href="https://prometheus.io/docs/instrumenting/exposition_formats/">Prometheus: exposition formats</a>). Three kinds appear today. A <em>counter</em> only goes up (frames, drops). A <em>gauge</em> goes up and down (open connections). A <em>summary</em> is a pair, <code>_sum</code> and <code>_count</code>, and the average is one divided by the other. You store the time in <strong>nanoseconds</strong>: lesson 36 measured a prediction at a third of a microsecond, so a counter in microseconds or milliseconds would add zero every time.</p>
+
+<h2>3. A guard that counts connections</h2>
+
+<p>The gauge must go up when a socket opens and down when it closes, <em>however</em> it closes: the browser leaves, a send fails, the function returns early. In TypeScript you would write <code>try { … } finally { connections -= 1 }</code> and hope nobody adds a path around it. Rust has a stronger tool. A type can implement <code>Drop</code>, and its <code>drop</code> runs when the value goes out of scope, on every path
+(<a href="https://doc.rust-lang.org/book/ch15-03-drop.html">Book 15.3</a>).</p>
+
+<pre><code>async fn serve_socket(socket: WebSocket, state: AppState) {
+    let _open = ConnectionGuard::new(state.metrics.clone()); // connections + 1
+    // … the whole life of the connection …
+}   // _open is dropped here: connections - 1</code></pre>
+
+<p>The name <code>_open</code> matters. A leading underscore says "I will not read this, do not warn me". A bare <code>_</code> would drop the guard on that very line, and the gauge would always read zero.</p>
+
+<h2>Build it</h2>
+
+<p>Same versions as lesson 37; tokio-tungstenite 0.30.0 moves from a test dependency to a normal one because the load generator uses it. My numbers come from a 12-core Linux machine under WSL2, release builds, the stand-in model from lesson 36 and the fake. Yours will differ; the shapes should not.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>src/metrics.rs</code> with the counters, the three recording methods and the guard.</p>
+<pre><code>//! Counters every connection updates, and the text that GET /metrics returns.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+/// Atomics are numbers many threads may change at once without a Mutex.
+/// `#[derive(Default)]` gives `Metrics::default()` with every counter at zero.
+#[derive(Default)]
+pub struct Metrics {
+    frames: AtomicU64,
+    dropped: AtomicU64,
+    predictions: AtomicU64,
+    predict_nanos: AtomicU64,
+    connections: AtomicU64,
+}
+
+impl Metrics {
+    /// One frame arrived on a WebSocket.
+    pub fn frame(&amp;self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// `n` frames were overwritten before anyone classified them.
+    pub fn dropped(&amp;self, n: u64) {
+        self.dropped.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// One call to the model, and how long it took.
+    pub fn predicted(&amp;self, took: Duration) {
+        self.predictions.fetch_add(1, Ordering::Relaxed);
+        self.predict_nanos.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    }    // render() goes here
+}
+
+/// Holding one of these means "a WebSocket is open". Dropping it means it closed.
+pub struct ConnectionGuard {
+    metrics: Arc&lt;Metrics&gt;,
+}
+
+impl ConnectionGuard {
+    pub fn new(metrics: Arc&lt;Metrics&gt;) -&gt; Self {
+        metrics.connections.fetch_add(1, Ordering::Relaxed);
+        Self { metrics }
+    }
+}
+
+/// Runs when the guard goes out of scope, however the function ends.
+impl Drop for ConnectionGuard {
+    fn drop(&amp;mut self) {
+        self.metrics.connections.fetch_sub(1, Ordering::Relaxed);
+    }
+}</code></pre>
+<p><strong>Your turn.</strong> Write the method that produces the text.</p>
+<pre><code>/// The Prometheus text format: a `# TYPE name kind` line, then `name value`.
+pub fn render(&amp;self) -&gt; String</code></pre>
+<ul>
+  <li>Read each counter with <code>.load(Ordering::Relaxed)</code>.</li>
+  <li>Emit, in this order: <code>mirror_frames_total</code> (counter), <code>mirror_dropped_total</code> (counter), <code>mirror_predict_seconds</code> (summary) as the two lines <code>mirror_predict_seconds_sum</code> (seconds, six decimals) and <code>mirror_predict_seconds_count</code>, then <code>mirror_connections</code> (gauge).</li>
+  <li>One <code># TYPE</code> line per metric, so the summary has one for its two value lines. Every line ends with <code>\n</code>.</li>
+  <li>These tests, at the end of the file, must pass:</li>
+</ul>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_is_the_prometheus_text() {
+        let m = Arc::new(Metrics::default());
+        for _ in 0..5 {
+            m.frame();
+        }
+        m.dropped(2);
+        m.predicted(Duration::from_nanos(1_500));
+        m.predicted(Duration::from_nanos(2_500));
+        m.predicted(Duration::from_nanos(996_000));
+        let _open = ConnectionGuard::new(m.clone());
+        let want = "# TYPE mirror_frames_total counter\n\
+                    mirror_frames_total 5\n\
+                    # TYPE mirror_dropped_total counter\n\
+                    mirror_dropped_total 2\n\
+                    # TYPE mirror_predict_seconds summary\n\
+                    mirror_predict_seconds_sum 0.001000\n\
+                    mirror_predict_seconds_count 3\n\
+                    # TYPE mirror_connections gauge\n\
+                    mirror_connections 1\n";
+        assert_eq!(m.render(), want);
+    }
+
+    #[test]
+    fn the_guard_counts_a_connection_down_when_it_is_dropped() {
+        let m = Arc::new(Metrics::default());
+        {
+            let _a = ConnectionGuard::new(m.clone());
+            let _b = ConnectionGuard::new(m.clone());
+            assert!(m.render().contains("mirror_connections 2\n"));
+        } // both guards are dropped here
+        assert!(m.render().contains("mirror_connections 0\n"));
+    }
+
+    #[test]
+    fn eight_threads_lose_no_updates() {
+        let m = Arc::new(Metrics::default());
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..1000 {
+                        m.frame();
+                    }
+                });
+            }
+        });
+        assert!(m.render().contains("mirror_frames_total 8000\n"));
+    }
+}</code></pre>
+<details><summary>Compare with my version</summary>
+<pre><code>    /// The Prometheus text format: a `# TYPE name kind` line, then `name value`.
+    pub fn render(&amp;self) -&gt; String {
+        let seconds = self.predict_nanos.load(Ordering::Relaxed) as f64 / 1e9;
+        format!(
+            "# TYPE mirror_frames_total counter\n\
+             mirror_frames_total {}\n\
+             # TYPE mirror_dropped_total counter\n\
+             mirror_dropped_total {}\n\
+             # TYPE mirror_predict_seconds summary\n\
+             mirror_predict_seconds_sum {:.6}\n\
+             mirror_predict_seconds_count {}\n\
+             # TYPE mirror_connections gauge\n\
+             mirror_connections {}\n",
+            self.frames.load(Ordering::Relaxed),
+            self.dropped.load(Ordering::Relaxed),
+            seconds,
+            self.predictions.load(Ordering::Relaxed),
+            self.connections.load(Ordering::Relaxed),
+        )
+    }</code></pre>
+<p>A <code>\</code> at the end of a line inside a string literal joins it to the next line and skips the indentation.</p>
+</details>
+</li>
+
+<li>
+<p>Wire it into <code>src/api.rs</code>. Add two imports:</p>
+<pre><code>use std::time::Instant;
+use crate::metrics::{ConnectionGuard, Metrics};</code></pre>
+<p>Replace <code>AppState</code>:</p>
+<pre><code>#[derive(Clone)]
+pub struct AppState {
+    pub classifier: Arc&lt;dyn Classifier&gt;,
+    pub metrics: Arc&lt;Metrics&gt;,
+}
+
+impl AppState {
+    pub fn new(classifier: Arc&lt;dyn Classifier&gt;) -&gt; Self {
+        Self { classifier, metrics: Arc::new(Metrics::default()) }
+    }
+}</code></pre>
+<p>Replace <code>classify</code>. The clock starts and stops <em>inside</em> the closure, so it times the model and not the hop to another thread. Because both endpoints come through here, this is the only place that records a prediction.</p>
+<pre><code>/// The one door to the model, used by /predict and /ws alike.
+async fn classify(state: &amp;AppState, features: Vec&lt;f32&gt;) -&gt; Result&lt;Prediction, ApiError&gt; {
+    if features.len() != N_FEATURES {
+        return Err(ApiError::BadRequest(format!(
+            "features must have {N_FEATURES} numbers, got {}",
+            features.len()
+        )));
+    }
+    let classifier = state.classifier.clone();
+    // The trait does not promise speed, so the server does not assume it.
+    let (prediction, took) = tokio::task::spawn_blocking(move || {
+        let start = Instant::now();
+        let prediction = classifier.predict(&amp;features);
+        (prediction, start.elapsed())
+    })
+    .await?;
+    state.metrics.predicted(took);
+    Ok(prediction)
+}</code></pre>
+<p>Replace <code>serve_socket</code>. New here: the guard on the first line, the reader's <code>metrics.frame()</code>, and the calls to <code>dropped</code>.</p>
+<pre><code>async fn serve_socket(socket: WebSocket, state: AppState) {
+    let _open = ConnectionGuard::new(state.metrics.clone());
+    let (mut sink, mut stream) = socket.split();
+    // A watch channel holds ONE value: the newest. Sending again overwrites it.
+    // `n` counts the frames this connection has received.
+    let (slot, mut newest) = watch::channel::&lt;Option&lt;(u64, Frame)&gt;&gt;(None);
+
+    // Task 1, the reader: take frames off the socket as fast as they come.
+    let metrics = state.metrics.clone();
+    let reader = tokio::spawn(async move {
+        let mut n = 0;
+        while let Some(Ok(message)) = stream.next().await {
+            let Message::Text(text) = message else { continue }; // ping, pong, close
+            let Ok(frame) = serde_json::from_str::&lt;Frame&gt;(&amp;text) else { continue };
+            n += 1;
+            metrics.frame();
+            if slot.send(Some((n, frame))).is_err() {
+                break; // the worker has gone
+            }
+        }
+        // `slot` is dropped here, which tells the worker to stop.
+    });
+
+    // Task 2, the worker (this function): classify the newest frame, reply, repeat.
+    let mut smoother = Smoother::new(WINDOW);
+    let mut served = 0; // the `n` of the last frame we classified
+    let mut dropped = 0;
+    while newest.changed().await.is_ok() {
+        let Some((n, frame)) = newest.borrow_and_update().clone() else { continue };
+        let skipped = n - served - 1; // frames that were overwritten before we looked
+        state.metrics.dropped(skipped);
+        dropped += skipped;
+        served = n;
+
+        let text = match classify(&amp;state, frame.features).await {
+            Ok(p) =&gt; {
+                let stable = smoother.push(&amp;p.label);
+                let reply = Reply { seq: frame.seq, label: &amp;p.label, confidence: p.confidence, stable };
+                serde_json::to_string(&amp;reply).expect("a Reply always serialises")
+            }
+            Err(ApiError::BadRequest(msg)) =&gt; json!({ "seq": frame.seq, "error": msg }).to_string(),
+            Err(_) =&gt; break,
+        };
+        if sink.send(Message::Text(text.into())).await.is_err() {
+            break; // the browser has gone
+        }
+    }
+    reader.abort();
+    // Frames that arrived after the last one we classified were never served either.
+    let received = newest.borrow().as_ref().map(|(n, _)| *n).unwrap_or(0);
+    state.metrics.dropped(received - served);
+    dropped += received - served;
+    println!("connection closed: {received} frames received, {dropped} dropped as stale");
+}</code></pre>
+<p>Add the endpoint, and its route next to the others:</p>
+<pre><code>async fn metrics(State(state): State&lt;AppState&gt;) -&gt; String {
+    state.metrics.render()
+}
+// in app():
+        .route("/metrics", get(metrics))</code></pre>
+<p>In the tests, <code>test_app</code> now builds the state with <code>app(AppState::new(Arc::new(fake)))</code>. Add one test that checks the books balance: every frame is either dropped or predicted.</p>
+<pre><code>    #[tokio::test]
+    async fn metrics_count_frames_drops_and_predictions() {
+        let fake = FakeClassifier { delay: Duration::from_millis(50) };
+        let state = AppState::new(Arc::new(fake));
+        let metrics = state.metrics.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app(state)).await.unwrap() });
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+
+        for seq in 1..=10 {
+            socket.send(frame(seq, 0.0)).await.unwrap();
+        }
+        let mut replies = 0;
+        loop {
+            replies += 1;
+            if next_reply(&amp;mut socket).await["seq"] == 10 {
+                break;
+            }
+        }
+        let text = metrics.render();
+        assert!(text.contains("mirror_frames_total 10\n"), "{text}");
+        assert!(text.contains(&amp;format!("mirror_dropped_total {}\n", 10 - replies)), "{text}");
+        assert!(text.contains(&amp;format!("mirror_predict_seconds_count {replies}\n")), "{text}");
+        assert!(text.contains("mirror_connections 1\n"), "{text}");
+    }</code></pre>
+<p>In <code>src/main.rs</code>, add <code>mod metrics;</code> and build the state with <code>AppState::new(load_classifier(model_path)?)</code>.</p>
+</li>
+
+<li>
+<p>The load generator is a second program in the same crate. In <code>Cargo.toml</code>, move the <code>tokio-tungstenite</code> line from <code>[dev-dependencies]</code> up to <code>[dependencies]</code>, and tell cargo which program plain <code>cargo run</code> means by adding one line under <code>[package]</code>:</p>
+<pre><code>default-run = "mirror-server"</code></pre>
+<p>Any file in <code>src/bin/</code> is its own binary (<a href="https://doc.rust-lang.org/cargo/reference/cargo-targets.html#binaries">Cargo book: binaries</a>). Create <code>src/bin/loadgen.rs</code>. It is a pretend browser: it sends frames at a fixed rate for five seconds, notes when each answer arrives, and prints one row.</p>
+<pre><code>//! A pretend browser: sends frames to /ws at a fixed rate and measures what comes back.
+//!
+//!   cargo run --release --bin loadgen -- 30 300 3000
+
+use std::time::{Duration, Instant};
+
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
+
+const SECONDS: u64 = 5;
+
+#[derive(Deserialize)]
+struct Reply {
+    seq: u64,
+}
+
+/// Nearest-rank percentile (lesson 22): sort, take the value at rank round(p / 100 * n).
+fn percentile(values: &amp;[Duration], p: f64) -&gt; Duration {
+    let mut ordered = values.to_vec();
+    ordered.sort();
+    let rank = ((p / 100.0 * ordered.len() as f64).round() as usize).max(1);
+    ordered[rank - 1]
+}
+
+/// Send `rate` frames a second for SECONDS seconds on one connection.
+async fn run(url: &amp;str, rate: u64) -&gt; Result&lt;String, Box&lt;dyn std::error::Error&gt;&gt; {
+    let (socket, _) = tokio_tungstenite::connect_async(url).await?;
+    let (mut sink, mut stream) = socket.split();
+    let total = rate * SECONDS;
+    let start = Instant::now();
+
+    // The listener: note when each reply arrives. It ends when the server closes.
+    let listener = tokio::spawn(async move {
+        let mut arrivals: Vec&lt;(u64, Duration)&gt; = Vec::new();
+        while let Some(Ok(message)) = stream.next().await {
+            if let Message::Text(text) = message {
+                if let Ok(reply) = serde_json::from_str::&lt;Reply&gt;(&amp;text) {
+                    arrivals.push((reply.seq, start.elapsed()));
+                }
+            }
+        }
+        arrivals
+    });
+
+    // The sender: frame number i is due at i / rate seconds. Facing the screen
+    // for a second, turned away for a second, and so on.
+    let mut sent_at: Vec&lt;Duration&gt; = Vec::with_capacity(total as usize);
+    for i in 0..total {
+        let due = start + Duration::from_secs_f64(i as f64 / rate as f64);
+        tokio::time::sleep_until(due.into()).await;
+        let yaw = if (i / rate) % 2 == 0 { 0.0 } else { 0.4 };
+        let frame = json!({
+            "seq": i + 1,
+            "features": [yaw, 0.4, 0.0, 0.1, 0.1, 0.02, 0.15, 0.0, 0.85, 0.85, 0.3, 1.0],
+        });
+        sent_at.push(start.elapsed());
+        sink.send(Message::Text(frame.to_string().into())).await?;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await; // let the last replies arrive
+    sink.close().await?;
+    let arrivals = listener.await?;
+
+    let latencies: Vec&lt;Duration&gt; =
+        arrivals.iter().map(|(seq, at)| at.saturating_sub(sent_at[*seq as usize - 1])).collect();
+    if latencies.is_empty() {
+        return Err("no replies at all".into());
+    }
+    let answered = arrivals.len() as u64;
+    let dropped = total - answered;
+    Ok(format!(
+        "{:&gt;6} {:&gt;7} {:&gt;9} {:&gt;8} {:&gt;6.1}% {:&gt;9.2} {:&gt;9.2}",
+        rate,
+        total,
+        answered,
+        dropped,
+        100.0 * dropped as f64 / total as f64,
+        percentile(&amp;latencies, 50.0).as_secs_f64() * 1000.0,
+        percentile(&amp;latencies, 95.0).as_secs_f64() * 1000.0,
+    ))
+}
+
+#[tokio::main]
+async fn main() {
+    let url = std::env::var("MIRROR_WS").unwrap_or_else(|_| "ws://localhost:8002/ws".to_string());
+    let rates: Vec&lt;u64&gt; = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
+    if rates.is_empty() {
+        eprintln!("usage: loadgen &lt;frames per second&gt; [more rates]");
+        std::process::exit(2);
+    }
+    println!("{:&gt;6} {:&gt;7} {:&gt;9} {:&gt;8} {:&gt;7} {:&gt;9} {:&gt;9}", "rate", "sent", "answered", "dropped", "", "p50 ms", "p95 ms");
+    for rate in rates {
+        match run(&amp;url, rate).await {
+            Ok(row) =&gt; println!("{row}"),
+            Err(err) =&gt; {
+                eprintln!("rate {rate}: {err}");
+                std::process::exit(1);
+            }
+        }
+    }
+}</code></pre>
+<p>Two tasks again, for the same reason as in the server: if the sender also had to read, a slow reply would slow the sending, and the rate would no longer be the rate you asked for. Load testers call that mistake <em>coordinated omission</em>: the tester politely waits for the server and so never measures the waiting.</p>
+<pre><code>cargo test</code></pre>
+<span class="cap">Expected (the line for the server's tests)</span>
+<pre class="out"><code>test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s</code></pre>
+</li>
+
+<li>
+<p>Run it. Release builds for both programs: you are measuring now. Camera speed, ten times and a hundred times.</p>
+<pre><code>cargo run --release -- ../model.json</code></pre>
+<pre><code>cargo run --release --bin loadgen -- 30 300 3000
+curl -s localhost:8002/metrics</code></pre>
+<span class="cap">My run (stand-in model, one connection)</span>
+<pre class="out"><code>  rate    sent  answered  dropped            p50 ms    p95 ms
+    30     150       150        0    0.0%      0.54      0.77
+   300    1500      1500        0    0.0%      0.50      0.74
+  3000   15000      6713     8287   55.2%      0.57      0.85
+# TYPE mirror_frames_total counter
+mirror_frames_total 16650
+# TYPE mirror_dropped_total counter
+mirror_dropped_total 8287
+# TYPE mirror_predict_seconds summary
+mirror_predict_seconds_sum 0.012889
+mirror_predict_seconds_count 8363
+# TYPE mirror_connections gauge
+mirror_connections 0</code></pre>
+<p>Read it before going on. Four things are in there.</p>
+<ul>
+  <li><strong>The books balance.</strong> 16,650 frames arrived, 8,287 were dropped, 8,363 were predicted, and 8,287 + 8,363 = 16,650. The client and the server agree on the drops without talking to each other.</li>
+  <li><strong>The model is not where the time goes.</strong> 0.012889 s over 8,363 predictions is 1.5 microseconds each. The round trip is about 500 microseconds. The model is 0.3% of it. The rest is JSON, the socket, and tasks waking each other up.</li>
+  <li><strong>Latency did not move.</strong> p50 is 0.54 ms at camera speed and 0.57 ms at a hundred times camera speed. That is latest wins doing its job.</li>
+  <li><strong>The ceiling is the plumbing.</strong> At 3,000 a second the server answered 6,713 in 5 seconds, about 1,340 a second. I also ran 1,000 a second (2 drops in 5,000) and 2,000 (32.5% dropped), so one connection tops out a little above 1,300 answers a second here, with a model that could do several hundred thousand.</li>
+</ul>
+<p class="note"><strong>One honest caveat about 3,000:</strong> tokio's timers work to the millisecond (<a href="https://docs.rs/tokio/latest/tokio/time/fn.sleep.html">tokio docs: sleep</a>), so the generator cannot space frames 0.33 ms apart. It sends them in bursts of three. Part of the drop rate is the server seeing three frames at once and rightly answering the newest. A real camera never does this; the row is there to find the ceiling, not to imitate a camera.</p>
+</li>
+
+<li>
+<p>Now a model that is slow enough to matter. Restart the server with the fake at 5 ms a frame, which can serve at most 200 frames a second, and run the same test.</p>
+<pre><code>FAKE_MS=5 cargo run --release -- fake</code></pre>
+<pre class="out"><code>  rate    sent  answered  dropped            p50 ms    p95 ms
+    30     150       150        0    0.0%      5.62      5.84
+   300    1500       903      597   39.8%      6.88      8.95
+  3000   15000       962    14038   93.6%     10.85     11.22
+# TYPE mirror_frames_total counter
+mirror_frames_total 16650
+# TYPE mirror_dropped_total counter
+mirror_dropped_total 14635
+# TYPE mirror_predict_seconds summary
+mirror_predict_seconds_sum 10.259210
+mirror_predict_seconds_count 2015
+# TYPE mirror_connections gauge
+mirror_connections 0</code></pre>
+<p>At 300 a second the server is offered half as much again as it can do. It answers about 180 a second and drops the rest. At 3,000 it drops 94%. And the round trip? 5.6 ms, 6.9 ms, 10.9 ms: never more than about two predictions, the one in progress when the frame arrived and its own. Ten times the overload cost 4 ms. Keep this table; the next section breaks it.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Turn the slot into a queue. Four lines in <code>serve_socket</code>:</p>
+
+<pre><code>// the channel: a queue with no limit
+let (slot, mut newest) = tokio::sync::mpsc::unbounded_channel::&lt;(u64, Frame)&gt;();
+// in the reader
+if slot.send((n, frame)).is_err() {
+// the worker's loop
+while let Some((n, frame)) = newest.recv().await {
+// after the loop
+let received = served;</code></pre>
+
+<p>Keep the fake at 5 ms. <strong>Before you run</strong> <code>loadgen -- 30 300</code>, predict the p50 round trip at 300 frames a second. The server can do about 180 a second and the test lasts 5 seconds.</p>
+
+<details>
+<summary>Run it and compare</summary>
+<pre class="out"><code>  rate    sent  answered  dropped            p50 ms    p95 ms
+    30     150       150        0    0.0%      5.61      7.16
+   300    1500      1031      469   31.3%    999.46   1953.01</code></pre>
+<p>At camera speed nothing changed: the queue is always empty, so it does no harm. At 300 a second the median answer is <strong>one second old</strong> and the p95 is two seconds, against 6.9 and 9.0 ms with the slot. Those numbers are not a property of the server. They are a property of the five seconds: every second, 120 more frames join the queue than leave it, so run the test for a minute and the p95 would be about 24 seconds. (The "dropped" column here is not drops at all. Those 469 frames were still waiting in the queue when the test hung up.)</p>
+<p>The server did the same amount of work in both runs. One spent it on frames that were still true. This is the whole argument of lesson 37, measured. Undo the four lines (<code>git checkout src/api.rs</code>) and run <code>cargo test</code> to be sure.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>With latest wins, the fake at 5 ms and 3,000 frames a second, what did the table show?</p>
+    <button>Latency grew; nothing was dropped</button>
+    <button>Latency stayed flat; drops grew</button>
+    <button>Latency and drops both grew</button>
+    <button>Latency and drops stayed flat</button>
+    <p class="explain">The round trip stayed near two predictions (about 11 ms) while 94% of frames were dropped. Latency that grows without drops is what the queue version did.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p><code>/metrics</code> shows <code>mirror_predict_seconds_sum 0.012889</code> and <code>mirror_predict_seconds_count 8363</code>. What is the average prediction time?</p>
+    <button>About 1.5 milliseconds each</button>
+    <button>About 13 milliseconds each</button>
+    <button>About 0.5 milliseconds each</button>
+    <button>About 1.5 microseconds each</button>
+    <p class="explain">Sum divided by count: 0.012889 / 8363 is 0.0000015 seconds, 1.5 microseconds. The half millisecond is the round trip, which is why the model is not the thing to optimise.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>You write <code>let _ = ConnectionGuard::new(…);</code> with a bare underscore. What does <code>mirror_connections</code> show while a socket is open?</p>
+    <button>One: the guard is held</button>
+    <button>Nothing: it does not compile</button>
+    <button>Zero: the guard dropped immediately</button>
+    <button>Two: it is counted twice</button>
+    <p class="explain"><code>_</code> binds nothing, so the guard is created and dropped on the same line: plus one, minus one. A name such as <code>_open</code> keeps it alive to the end of the function.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>From lesson 22: 20 round trips, sorted. Which one is the nearest-rank p95?</p>
+    <button>The 19th value</button>
+    <button>The 20th value</button>
+    <button>The 10th value</button>
+    <button>The 18th value</button>
+    <p class="explain">Retrieval from <a href="0022-numbers-for-the-readme.html">lesson 22</a>: the rank is <code>round(95 / 100 × 20)</code> = 19, counted from 1. One answer in twenty was slower than that. <code>percentile</code> in <code>loadgen.rs</code> is the same function in Rust.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Run both tables on your machine with your <code>model.json</code>. Work out your own average prediction time from <code>/metrics</code> and your own ceiling in answers a second.</li>
+  <li>Open the live page from lesson 37 during a test and watch <code>mirror_connections</code> go to 2 and back. Close the tab without warning and check that it still comes back down.</li>
+  <li>Measure the thread hop. In <code>classify</code>, call <code>classifier.predict(&amp;features)</code> directly instead of through <code>spawn_blocking</code>, and run the 30 and 300 rows again. In back-to-back runs on my machine the p50 fell by about 0.1 ms (0.47 to 0.37 ms). Decide which version you keep and write one sentence saying why. Remember what the trait allows a classifier to be.</li>
+  <li>Try several connections: start three load generators at 300 a second in three terminals. Do the drops start earlier than with one?</li>
+  <li>Add the two tables to the README with the machine, the model file, the commands and the date, the way lesson 22 taught, and the <code>/metrics</code> output after the run. Write the one-line conclusion under them: where the time goes.</li>
+  <li><strong>Done when:</strong> the README has both tables from your machine, the average prediction time and the round trip are recorded for next week's cost table, and all 20 tests pass.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The <a href="https://prometheus.io/docs/instrumenting/exposition_formats/">Prometheus text exposition format</a>: short, and it is the format you just wrote by hand. Then the standard library's page on <a href="https://doc.rust-lang.org/std/sync/atomic/"><code>std::sync::atomic</code></a>, for what the orderings other than <code>Relaxed</code> are for.</p>
+
+<p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (shared state and measuring), <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me your two tables; reading them together is worth more than any single number in them. That finishes the Rust server: days 74 and 75 are the README, the video and the post. Next is <a href="0039-nod-looks-before-it-listens.html">lesson 39: Nod looks before it listens</a>.</p>
+  <p><button class="mark-done" data-lesson="0038">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

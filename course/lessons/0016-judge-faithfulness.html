@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 16 · Judge faithfulness</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 16 · Week 3, day 18 · about 40 minutes</div>
+  <h1>Judge faithfulness</h1>
+  <p class="lede">Recall and MRR grade the search. Nobody reads search results; they read the answer. Today a second model call checks each answer against the passages it was given, and you learn how far to trust that check.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Golden question</span><i>→</i>
+  <span>Retrieve</span><i>→</i>
+  <span>Answer</span><i>→</i>
+  <span class="now">Judge</span><i>→</i>
+  <span>Faithfulness, relevance, abstention</span>
+</div>
+
+<p>Your retrieval table has three rows. It says nothing about whether the model used the retrieved evidence correctly, added facts of its own, or answered a different question. Reading 50 answers by hand after every change does not scale, so you automate a first pass and keep the hand check for calibrating it.</p>
+
+<p><strong>Your win today:</strong> <code>uv run python -m eval.run_eval --mode hybrid_rerank --judge</code> adds four numbers to the report: faithfulness, answer relevance, and how often the service abstained on answerable and on unanswerable questions.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the section on evaluating foundation models (human evaluation, automatic metrics such as ROUGE and BLEU, and model evaluation in Bedrock) in your AI Practitioner course. This lesson builds one kind of automatic evaluation by hand.</p>
+
+<h2>1. Three questions about an answer</h2>
+
+<ul>
+  <li><strong>Faithfulness:</strong> is every claim in the answer supported by the retrieved passages? We split the answer into claims and report supported claims divided by all claims. This is the definition the RAGAS library uses: "The Faithfulness metric measures how factually consistent a response is with the retrieved context" (<a href="https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/">Ragas: Faithfulness</a>).</li>
+  <li><strong>Answer relevance:</strong> does the answer address the question that was asked? An answer can be perfectly faithful to the passages and still be about something else.</li>
+  <li><strong>Abstention:</strong> for the golden items marked <code>"answerable": false</code> the right behaviour is to abstain; for the rest it is not. Two rates, no model needed.</li>
+</ul>
+
+<p>Faithfulness is judged against the <em>retrieved passages</em>, not against the truth. An answer can be faithful and wrong if the passage is outdated. That is by design: it isolates the generation step from the retrieval step, which you already measure.</p>
+
+<h2>2. A model as judge, and its limits</h2>
+
+<p>The judge is the same <code>generate</code> function with a different, narrow prompt that must reply in JSON. This works better than you might fear and worse than you might hope. The study that named the practice found that strong models reach "over 80% agreement, the same level of agreement between humans", and also catalogued their flaws, "including position, verbosity, and self-enhancement biases" (<a href="https://arxiv.org/abs/2306.05685">Zheng et al., 2023</a>). Three habits follow:</p>
+
+<ul>
+  <li>Ask for small decisions (supported or not), never a score out of ten.</li>
+  <li>Where you can, judge with a different model from the one that wrote the answer.</li>
+  <li>Check the judge yourself on 20 examples before you quote its numbers.</li>
+</ul>
+
+<h2>3. Model output is untrusted input</h2>
+
+<p>You asked for JSON. You will sometimes get JSON inside a code fence, with a friendly sentence in front. Treat the reply like a request body from a stranger: cut out the JSON, then validate it with a pydantic model.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (zod)</span>
+<pre><code>const Relevance = z.object({
+  relevant: z.boolean(),
+  reason: z.string(),
+});
+Relevance.parse(JSON.parse(text));</code></pre></div>
+<div><span class="cap">Python (pydantic)</span>
+<pre><code>class Relevance(BaseModel):
+    relevant: bool
+    reason: str
+
+Relevance.model_validate_json(text)</code></pre></div>
+</div>
+
+<p>When validation fails, count it as a judge error and move on. Do not guess a verdict.</p>
+
+<p class="note"><strong>Where RAGAS fits.</strong> RAGAS packages these metrics and more behind one API: faithfulness as above, a response relevancy score built from generated questions and embedding similarity, and context precision and recall (<a href="https://arxiv.org/abs/2309.15217">Es et al., 2023</a>). After today you know what such a number is made of, so you can adopt the library for breadth and still explain every column.</p>
+
+<h2>Build it</h2>
+
+<p>All code and tests below were run with fake judges. A real judged run calls Bedrock for every answer and twice more for each judged answer, which I could not do, so step 5 shows the report shape from a fake run.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>eval/judge.py</code> with the prompts and the two verdict models.</p>
+<pre><code>from collections.abc import Callable
+
+from pydantic import BaseModel, ValidationError
+
+from ragdocs.llm import LLMResult
+from ragdocs.models import Chunk
+
+Generate = Callable[[str, str], LLMResult]
+
+FAITHFULNESS_SYSTEM = """You are checking an answer against source passages.
+Break the answer into its separate factual claims. For each claim decide whether the
+sources state it or directly imply it. Ignore citation markers like [1].
+Reply with JSON only, in this shape:
+{"claims": [{"claim": "...", "supported": true}]}"""
+
+RELEVANCE_SYSTEM = """You are checking whether an answer addresses a question.
+Judge only whether it responds to what was asked, not whether it is true.
+Reply with JSON only, in this shape:
+{"relevant": true, "reason": "one short sentence"}"""
+
+
+class Claim(BaseModel):
+    claim: str
+    supported: bool
+
+
+class Faithfulness(BaseModel):
+    claims: list[Claim]
+
+    @property
+    def score(self) -&gt; float:
+        if not self.claims:
+            return 0.0
+        return sum(claim.supported for claim in self.claims) / len(self.claims)
+
+
+class Relevance(BaseModel):
+    relevant: bool
+    reason: str</code></pre>
+<p><code>@property</code> turns a method into a read-only attribute, like a TypeScript getter: you write <code>verdict.score</code>, not <code>verdict.score()</code>. <code>sum</code> over booleans counts the <code>True</code> values.</p>
+</li>
+
+<li>
+<p>Write the JSON extractor yourself.</p>
+<pre><code>def extract_json(text: str) -&gt; str:</code></pre>
+<ul>
+  <li>Return the part of <code>text</code> from the first <code>{</code> to the last <code>}</code>, inclusive.</li>
+  <li>If there is no such pair, raise <code>ValueError</code> with a message that includes the start of the text.</li>
+  <li>Hint: <code>str.find</code> and <code>str.rfind</code> return -1 when nothing is found.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def extract_json(text: str) -&gt; str:
+    """Models often wrap JSON in prose or a code fence. Keep the outermost {...}."""
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end &lt;= start:
+        raise ValueError(f"no JSON object in judge reply: {text[:80]!r}")
+    return text[start : end + 1]</code></pre>
+<p>This is deliberately simple. It does not parse; it only trims the wrapping. pydantic does the real checking in the next step.</p>
+</details>
+</li>
+
+<li>
+<p>Add the two judges and the loop over the golden set.</p>
+<pre><code>def judge_faithfulness(answer: str, chunks: list[Chunk], generate: Generate) -&gt; Faithfulness:
+    sources = "\n\n".join(chunk.text for chunk in chunks)
+    reply = generate(FAITHFULNESS_SYSTEM, f"Sources:\n{sources}\n\nAnswer:\n{answer}")
+    return Faithfulness.model_validate_json(extract_json(reply.text))
+
+
+def judge_relevance(question: str, answer: str, generate: Generate) -&gt; Relevance:
+    reply = generate(RELEVANCE_SYSTEM, f"Question:\n{question}\n\nAnswer:\n{answer}")
+    return Relevance.model_validate_json(extract_json(reply.text))
+
+
+def judge_answers(items, pipeline, k: int = 5, judge: Generate | None = None) -&gt; dict:
+    judge = judge or pipeline.generate
+    faithful, relevant, errors = [], [], 0
+    abstained = {True: [], False: []}  # keyed by item.answerable
+    for item in items:
+        chunks = pipeline.search(item.question, k, pipeline.ask_mode)
+        response = pipeline.answer(item.question, chunks)
+        abstained[item.answerable].append(response.abstained)
+        if response.abstained or not item.answerable:
+            continue
+        try:
+            faithful.append(judge_faithfulness(response.answer, chunks, judge).score)
+            relevant.append(judge_relevance(item.question, response.answer, judge).relevant)
+        except (ValueError, ValidationError):
+            errors += 1
+
+    def mean(values: list) -&gt; float | None:
+        return round(sum(values) / len(values), 3) if values else None
+
+    return {
+        "faithfulness": mean(faithful),
+        "answer_relevance": mean(relevant),
+        "judged": len(faithful),
+        "judge_errors": errors,
+        "abstained_when_answerable": mean(abstained[True]),
+        "abstained_when_unanswerable": mean(abstained[False]),
+    }</code></pre>
+<p>Abstained answers and unanswerable questions are counted but not judged: there are no claims to check in "I don't know". The <code>try / except</code> catches both failure kinds, no JSON found and JSON of the wrong shape.</p>
+</li>
+
+<li>
+<p>In <code>eval/run_eval.py</code>, replace <code>main</code> so it accepts <code>--judge</code>:</p>
+<pre><code>def main() -&gt; None:
+    from ragdocs import store
+    from ragdocs.pipeline import Pipeline
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--golden", type=Path, default=Path("eval/golden.jsonl"))
+    parser.add_argument("--mode", default="vector", choices=get_args(Mode))
+    parser.add_argument("--k", type=int, default=5)
+    parser.add_argument("--judge", action="store_true", help="also judge answers (calls Bedrock)")
+    args = parser.parse_args()
+
+    items = load_golden(args.golden)
+    pipeline = Pipeline(client=store.get_client(), ask_mode=args.mode)
+    report = evaluate(items, lambda q: pipeline.search(q, args.k, args.mode), args.k)
+    if args.judge:
+        from eval.judge import judge_answers
+
+        report.update(judge_answers(items, pipeline, args.k))
+    print(json.dumps({"mode": args.mode, **report}, indent=2))</code></pre>
+<p>Then add these tests to <code>tests/test_eval.py</code>, with <code>from eval.judge import extract_json, judge_answers, judge_faithfulness</code> and <code>from tests.fakes import FakeLLM</code> at the top:</p>
+<pre><code>def test_extract_json_strips_a_code_fence():
+    assert extract_json('Here you go:\n```json\n{"relevant": true, "reason": "ok"}\n```') == '{"relevant": true, "reason": "ok"}'
+
+
+def test_faithfulness_score_is_supported_over_total():
+    judge = FakeLLM('{"claims": [{"claim": "a", "supported": true}, {"claim": "b", "supported": false}]}')
+    verdict = judge_faithfulness("a and b", [chunk("kyc", "a")], judge)
+    assert verdict.score == 0.5
+    assert "Sources:\na" in judge.calls[0][1]
+
+
+def test_judge_answers_counts_abstentions_and_judge_errors(pipeline):
+    items = [
+        GoldenItem(id="q1", question="What is the limit for a single mobile transfer?", doc_id="transfers", evidence="100000 rupees"),
+        GoldenItem(id="q2", question="Who is the chief executive?", doc_id="", evidence="", answerable=False),
+    ]
+    report = judge_answers(items, pipeline, judge=FakeLLM("not json at all"))
+    assert report["judge_errors"] == 1 and report["judged"] == 0
+    assert report["abstained_when_answerable"] == 0.0</code></pre>
+<pre><code>uv run pytest -q tests/test_eval.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>7 passed in 0.10s</code></pre>
+</li>
+
+<li>
+<p>Run it for real. Start with a five-line copy of your golden set to check the plumbing and the cost:</p>
+<pre><code>head -5 eval/golden.jsonl &gt; eval/golden.small.jsonl
+uv run --env-file .env python -m eval.run_eval --golden eval/golden.small.jsonl --mode hybrid_rerank --judge</code></pre>
+<p>The report gains six keys. This is the shape, from my run on the toy corpus with a fake model that always marks one of two claims unsupported; the values mean nothing, the keys are what you will see:</p>
+<pre class="out"><code>{
+  "mode": "hybrid_rerank",
+  "n": 4,
+  "recall@5": 1.0,
+  "mrr": 0.875,
+  "misses": [],
+  "faithfulness": 0.5,
+  "answer_relevance": 1.0,
+  "judged": 4,
+  "judge_errors": 0,
+  "abstained_when_answerable": 0.0,
+  "abstained_when_unanswerable": 1.0
+}</code></pre>
+<p>When the small run works, run the full set. Expect about three model calls per answerable question.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>A judge replies with <code>"supported": "yes"</code>, a string where the model declares <code>bool</code>. In lesson 7 pydantic refused the number 2016 for a string field. <strong>Before you run this,</strong> decide: error, or a score?</p>
+
+<pre><code>uv run python -c '
+from eval.judge import Faithfulness
+reply = """{"claims": [{"claim": "x", "supported": "yes"}, {"claim": "y", "supported": 0}]}"""
+print(Faithfulness.model_validate_json(reply).score)'</code></pre>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>0.5</code></pre>
+<p>It validates. For <code>bool</code> fields pydantic accepts a short list of unambiguous spellings, among them "yes", "no", "true", "false", 1 and 0 (<a href="https://pydantic.dev/docs/validation/latest/concepts/conversion_table/">pydantic: Conversion Table</a>). That is convenient with model output, which is sloppy in exactly this way. A value outside the list is rejected: I ran <code>"supported": "mostly"</code> and got "Input should be a valid boolean, unable to interpret input", which <code>judge_answers</code> counts as a judge error. A judge that will not commit does not get to move your average.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>An answer makes four claims. The judge finds three supported by the retrieved passages. What is its faithfulness?</p>
+    <button>0.25</button>
+    <button>0.75</button>
+    <button>1.00</button>
+    <button>3.00</button>
+    <p class="explain">Supported claims over all claims: 3 / 4.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>The retrieved passage is out of date, and the answer repeats it accurately. How do the metrics see this answer?</p>
+    <button>Unfaithful, because it is wrong</button>
+    <button>Irrelevant, because it is old</button>
+    <button>Abstained, because the sources conflict</button>
+    <button>Faithful, because sources support it</button>
+    <p class="explain">Faithfulness compares the answer with the passages it was given, not with the world. Stale content is a corpus problem, and no judge prompt will find it.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>The judge's reply cannot be parsed into the verdict model. What does <code>judge_answers</code> do?</p>
+    <button>Scores that answer as zero</button>
+    <button>Calls the judge once more</button>
+    <button>Counts one judge error instead</button>
+    <button>Stops the whole evaluation run</button>
+    <p class="explain">It increments <code>judge_errors</code> and leaves the answer out of the averages. A high error count means the judge prompt needs work, and you can see that in the report.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>From lesson 15: what can a reranker do for a question whose evidence is not among the candidates?</p>
+    <button>Nothing, it only reorders</button>
+    <button>Retrieve it with BM25</button>
+    <button>Embed the question again</button>
+    <button>Lower the other scores</button>
+    <p class="explain">From <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>. The same layering holds today: if retrieval missed, the best the generator can do is abstain, so read <code>abstained_when_answerable</code> next to recall@5.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Run the judged eval on the full golden set for your chosen mode and save the report. Add faithfulness, answer relevance and the two abstention rates to the README table.</li>
+  <li>Calibrate the judge: print 20 answers with their claim lists and verdicts, mark each verdict right or wrong yourself, and write the agreement rate next to the table. If it is under about 80 percent, tighten the judge prompt before believing the column.</li>
+  <li>If you have a second model you can call, judge with it: build the judge with <code>functools.partial(llm.generate, model_id=os.environ["JUDGE_MODEL_ID"])</code> and pass it as <code>judge=</code>.</li>
+  <li>Try two more chunking strategies, as the plan for today says: for example <code>max_chars=1000, overlap=100</code> and <code>max_chars=3000, overlap=300</code>. Re-index for each, re-run the eval without <code>--judge</code>, and add the rows. Change the arguments, not <code>chunk_text</code> itself, which lesson 18 ports to Rust as it stands.</li>
+  <li>Tomorrow (day 19) turns these results into the evaluation section of the README: the table, how the golden set was built, and two sentences on what you would try next.</li>
+  <li><strong>Done when:</strong> the report for your chosen mode has all the judged numbers, you have a hand-checked agreement rate for the judge, and the table compares at least three chunk sizes.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is <a href="https://arxiv.org/abs/2306.05685">Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</a> (Zheng et al., 2023). Read the sections on the limitations of LLM judges; they are the questions an interviewer will ask about your faithfulness number.</p>
+
+<p>All metric definitions are on the <a href="../reference/rag-cheatsheet.html#eval">RAG cheat sheet</a>. You will reuse the judge idea with a rubric for the agent in <a href="0030-trace-and-evaluate-the-agent.html">lesson 30</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me three answers where you disagree with the judge and we will work out whether the prompt or the judge is at fault. That closes the Python side of <code>ragdocs</code>. Next, in week 4, is <a href="0017-call-rust-from-python.html">lesson 17: call Rust from Python</a>.</p>
+  <p><button class="mark-done" data-lesson="0016">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

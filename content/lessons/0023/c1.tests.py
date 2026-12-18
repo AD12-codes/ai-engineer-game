@@ -69,7 +69,7 @@ def test_one_round_trip_is_four_messages():
         tool_use("rag_search", query="KYC high risk", k=2),
         final_text("At least once every two years [kyc-2016#3]."),
     ])
-    got = run_loop("How often must KYC be updated for high risk customers?", model)
+    got = run_loop("How often do banks have to update KYC for high risk customers?", model)
     assert got == "At least once every two years [kyc-2016#3].", f"expected the final text, got {got!r}"
     assert len(model.seen) == 2, f"expected 2 model calls, got {len(model.seen)}"
     roles = [m["role"] for m in model.seen[1]]

@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Distillation and serving</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main class="wide">
+
+<header class="lesson-head">
+  <div class="kicker">Reference · mirror, weeks 9 to 12</div>
+  <h1>Distillation and serving</h1>
+  <p class="lede">A big model labels, a small model serves. The teacher and the student, the labels and their audit, the split, the scorer, what a layer computes, int8, the Rust server, routing and the cost table, on one page.</p>
+</header>
+
+<p class="note"><strong>What was verified.</strong> The worked numbers on this page (the layer, the int8 example, the scorer example, the cost formulas) were computed by your teacher, and the Rust trait with its fake was compiled and tested with rustc 1.100.1. Nothing here was run against a camera, the Anthropic API or the Hub. No prices or model ids are given: read them from the provider's page on the day and write the date beside your numbers.</p>
+
+<h2 id="idea">Teacher and student</h2>
+<table>
+<tr><th></th><th>Teacher</th><th>Student</th></tr>
+<tr><td>What it is</td><td>A large vision model (Claude) behind an API</td><td>A network with one hidden layer of 16 units, 293 numbers in all</td></tr>
+<tr><td>What it sees</td><td>The JPEG</td><td>12 numbers made from face and pose landmarks</td></tr>
+<tr><td>Cost of one frame</td><td>Input and output tokens, hundreds of milliseconds</td><td>Microseconds on your own CPU</td></tr>
+<tr><td>Used for</td><td>Labelling the training data; a second opinion on unsure frames</td><td>Every frame, live</td></tr>
+</table>
+<p>Training a small model on a large model's outputs is <strong>distillation</strong> (<a href="https://arxiv.org/abs/1503.02531">Hinton, Vinyals and Dean, 2015</a>). Yours is the simplest form: the student learns the teacher's hard labels, not its probabilities. The teacher sees things the features do not carry (a phone in the hand, a turned chair), so the student cannot reach the teacher's score. That gap belongs in the error analysis.</p>
+<pre><code>LABELS = ["focused", "away", "down", "slouch", "absent"]   # the index is the class number everywhere</code></pre>
+<p>Observable states only. The model does not read emotion, stress or engagement, and the model card says so. When two states fit, the first of <code>absent</code>, <code>away</code>, <code>down</code>, <code>slouch</code>, <code>focused</code> wins.</p>
+
+<h2 id="labels">Labels from a vision model</h2>
+<table>
+<tr><th>Piece</th><th>Rule</th></tr>
+<tr><td>Structured output</td><td>The reply must fit a schema: <code>state</code> is one of <code>LABELS</code>, <code>confidence</code> is <code>low</code>, <code>medium</code> or <code>high</code>, <code>reason</code> is one sentence. You never parse free text. (<a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">structured outputs</a>, <a href="https://platform.claude.com/docs/en/build-with-claude/vision">vision</a>)</td></tr>
+<tr><td>One function</td><td><code>label_frame(jpeg) -&gt; Label</code>. Everything that calls the API sits behind it, so the rest is tested with a fake.</td></tr>
+<tr><td>Spend is visible</td><td>Log input and output tokens per call; the model id comes from <code>TEACHER_MODEL</code>. Labelling is not urgent, so the batch API fits (<a href="https://platform.claude.com/docs/en/build-with-claude/batch-processing">batch processing</a>, <a href="https://platform.claude.com/docs/en/about-claude/pricing">pricing</a>).</td></tr>
+<tr><td>The definitions are the prompt</td><td>What each state means, and the tie-break order, in words a stranger could apply.</td></tr>
+</table>
+<p><strong>Audit.</strong> Label 100 frames by hand without looking at the teacher's labels, then measure agreement. Below about 90%, fix the prompt or the label definitions, not the student: a student trained on wrong labels learns them faithfully. The teacher's agreement with your hand labels is also the ceiling for every later number. From <a href="../lessons/0032-frames-labels-and-a-clean-split.html">lesson 32</a>.</p>
+
+<h2 id="split">Split by group</h2>
+<table>
+<tr><th>Split</th><th>Sessions (of six)</th><th>Used for</th></tr>
+<tr><td>train</td><td>4</td><td>Learning, and the mean and standard deviation for standardising</td></tr>
+<tr><td>val</td><td>1</td><td>Choices and error analysis; read freely</td></tr>
+<tr><td>test</td><td>1</td><td>The README number; never used for a choice</td></tr>
+</table>
+<p>Two frames half a second apart are almost the same picture. Split by frame and one lands in train, the other in test, and the test score measures memory. So the <strong>session</strong> is the unit: whole sessions go to one side, the split is seeded, and a leak check raises when a session name is in two parts. The general rule: split by whatever makes rows near-duplicates (session, user, document, conversation). scikit-learn calls this a group split (<a href="https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html">GroupShuffleSplit</a>).</p>
+
+<h2 id="baselines">Baselines, before any training</h2>
+<table>
+<tr><th>Baseline</th><th>What it tells you</th></tr>
+<tr><td>Always the majority class</td><td>The floor. Accuracy below this means a bug.</td></tr>
+<tr><td>A hand-written rule on <code>yaw</code>, <code>pitch</code>, <code>face_seen</code></td><td>What ten lines of <code>if</code> already buy. The model must beat it to earn its place.</td></tr>
+<tr><td>Teacher against your hand labels</td><td>The ceiling.</td></tr>
+</table>
+
+<h2 id="scorer">The scorer</h2>
+<p>One function, <code>score(gold, pred)</code>, used by every later lesson, so numbers from different weeks can be compared.</p>
+<table>
+<tr><th>Metric</th><th>Definition</th></tr>
+<tr><td>Accuracy</td><td>Right ÷ all. Misleading when one class dominates.</td></tr>
+<tr><td>Precision of a class</td><td>Of the frames predicted as this class, the share that were.</td></tr>
+<tr><td>Recall of a class</td><td>Of the frames that were this class, the share that were found.</td></tr>
+<tr><td>F1 of a class</td><td><code>2 × precision × recall ÷ (precision + recall)</code>; 0 when both are 0.</td></tr>
+<tr><td>Macro-F1</td><td>The plain mean of F1 over the classes present. Every class counts the same, however rare.</td></tr>
+<tr><td>Confusion matrix</td><td><code>confusion[i][j]</code>: gold is <code>LABELS[i]</code>, predicted <code>LABELS[j]</code>. Rows are gold. The off-diagonal cells are your to-do list.</td></tr>
+</table>
+<p>Worked example, ten frames: gold is 6 focused, 3 away, 1 down; the model gets 5 of the focused right, 2 of the away, and calls the down frame focused. Accuracy 0.70. Focused: precision 5/7, recall 5/6, F1 0.769. Away: 2/3 and 2/3, F1 0.667. Down: 0. Macro-F1 0.479, far below the accuracy, because the class it never finds counts for a third.</p>
+<p>Error analysis reads <strong>val</strong>, never test. Each wrong frame gets one category (<code>teacher_wrong</code>, <code>borderline_pose</code>, <code>landmarks_failed</code>, <code>not_in_training_data</code>), and the output is a list of data changes. From <a href="../lessons/0034-evaluate-and-read-the-errors.html">lesson 34</a>.</p>
+
+<h2 id="layer">What a layer computes</h2>
+<pre><code>x = (features - mean) / std          # train mean and std, element by element
+z[j] = sum_i w[j][i] * x[i] + b[j]   # one row of w per output
+relu(z)    = max(0, z)               # hidden layer
+softmax(z) = exp(z - max(z)) / sum   # last layer: positive, adds up to 1
+label = labels[argmax(probs)]; confidence = probs[argmax]</code></pre>
+<p>Example: <code>w = [[1, -2], [0.5, 0.5]]</code>, <code>b = [0, 1]</code>, <code>x = [1, 2]</code> gives <code>z = [-3, 2.5]</code>. ReLU makes that <code>[0, 2.5]</code>; softmax would make it <code>[0.004, 0.996]</code>. Logistic regression is one layer with softmax. The MLP is 12 → 16 (ReLU) → 5 (softmax): 272 weights and 21 biases.</p>
+<table>
+<tr><th><code>model.json</code> key</th><th>Holds</th></tr>
+<tr><td><code>labels</code></td><td>The five labels, in class order</td></tr>
+<tr><td><code>mean</code>, <code>std</code></td><td>12 floats each, from train only; a <code>std</code> of 0 is written as 1.0</td></tr>
+<tr><td><code>layers[n].w</code></td><td>Rows = outputs, columns = inputs (the transpose of scikit-learn's <code>coefs_</code>)</td></tr>
+<tr><td><code>layers[n].b</code>, <code>act</code></td><td>One bias per output; <code>"relu"</code> or <code>"softmax"</code></td></tr>
+</table>
+<p><code>predict.py</code> is the forward pass in plain Python. It must match scikit-learn, and the Rust port must match it on 100 saved vectors to 1e-5. Three implementations, two parity tests. From lessons <a href="../lessons/0033-train-the-student.html">33</a> and <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a>.</p>
+
+<h2 id="int8">int8 quantisation</h2>
+<pre><code>scale = max|w| / 127        # one scale per layer
+q     = round(w / scale)    # an integer from -127 to 127, one byte
+w'    = q * scale           # what the reader gets back; off by at most scale / 2</code></pre>
+<p>Example: a layer whose largest weight is 2.54 has <code>scale = 0.02</code>. Then 2.54 → 127, 0.5 → 25, 0.013 → 1 (read back as 0.02). Small weights lose the most, relatively. A float32 weight is 4 bytes, so the weights shrink about four times; biases, <code>mean</code> and <code>std</code> stay floats. Always score again with the same scorer and put both rows in the model card. For a model this small the point is the method and the habit of re-measuring; the same arithmetic is what makes large models fit on small machines (<a href="https://arxiv.org/abs/1712.05877">Jacob et al., 2017</a>). The card says what the labels mean, who is in the data (one person), what the model must not be used for, and the numbers (<a href="https://huggingface.co/docs/hub/model-cards">model cards</a>). From <a href="../lessons/0035-quantise-and-publish.html">lesson 35</a>.</p>
+
+<h2 id="serve">The Rust server (port 8002)</h2>
+<pre><code>pub struct Prediction { pub label: String, pub confidence: f32, pub probs: Vec&lt;f32&gt; }
+
+pub trait Classifier: Send + Sync {
+    fn predict(&amp;self, features: &amp;[f32]) -&gt; Prediction;
+}
+
+pub struct FakeClassifier;                 // for the HTTP tests
+impl Classifier for FakeClassifier {
+    fn predict(&amp;self, _features: &amp;[f32]) -&gt; Prediction {
+        Prediction { label: "focused".to_string(), confidence: 1.0, probs: vec![1.0, 0.0, 0.0, 0.0, 0.0] }
+    }
+}
+// handlers hold Arc&lt;dyn Classifier&gt;: they cannot tell the fake from MlpClassifier</code></pre>
+<table>
+<tr><th>Route</th><th>In</th><th>Out</th></tr>
+<tr><td><code>GET /health</code></td><td></td><td><code>{"status": "ok"}</code></td></tr>
+<tr><td><code>POST /predict</code></td><td><code>{"features": [12 floats]}</code></td><td><code>{"label", "confidence", "probs"}</code></td></tr>
+<tr><td><code>GET /ws</code></td><td>One text message per frame: <code>{"seq", "features"}</code></td><td><code>{"seq", "label", "confidence", "stable"}</code></td></tr>
+<tr><td><code>GET /metrics</code></td><td></td><td>Prometheus text: <code>mirror_frames_total</code>, <code>mirror_dropped_total</code>, <code>mirror_predict_seconds</code> (sum and count), connections</td></tr>
+</table>
+<table>
+<tr><th>Idea</th><th>Say it like this</th></tr>
+<tr><td>Trait with a fake</td><td>The HTTP layer is tested with no model file. The tests prove your code around the model, not the model.</td></tr>
+<tr><td>WebSocket, not HTTP per frame</td><td>One connection, messages both ways, no request overhead thirty times a second.</td></tr>
+<tr><td>Latest wins</td><td>If frames arrive faster than they are served, drop the stale ones and count them. A queue would answer for where you were seconds ago.</td></tr>
+<tr><td>Smoothing</td><td><code>stable</code> is the majority label over the last 15 frames and changes only when a new label holds the majority. The raw <code>label</code> flickers; <code>stable</code> is what other code acts on.</td></tr>
+<tr><td>Metrics</td><td>Counters are atomics behind <code>&amp;self</code>. Mean predict time is sum ÷ count. Dropped ÷ total is the first sign of overload.</td></tr>
+<tr><td>Load test</td><td>p50 and p95 latency and frames per second at 30, 300 and 3,000 frames a second, and what gave way first.</td></tr>
+</table>
+<p>From lessons <a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a> and <a href="../lessons/0038-load-test-and-metrics.html">38</a>; the axum side is on the <a href="rust-services-cheatsheet.html">Rust services cheat sheet</a>.</p>
+
+<h2 id="route">Routing by confidence, and the gate</h2>
+<pre><code>def route(prediction, threshold=0.6) -&gt; str:      # "student" | "teacher"
+    return "student" if prediction.confidence &gt;= threshold else "teacher"</code></pre>
+<table>
+<tr><th>Idea</th><th>Say it like this</th></tr>
+<tr><td>Route</td><td>The student keeps the frames it is sure about; the teacher sees the rest. One function, used live and by the cost table.</td></tr>
+<tr><td>What routing cannot fix</td><td>A student that is sure and wrong. So the routed row has its own measured agreement.</td></tr>
+<tr><td>Threshold</td><td>Higher: more teacher calls, more cost, more agreement. Pick it from the table, on val.</td></tr>
+<tr><td>Teacher fails</td><td>Keep the student's label and attach the error. A worse label beats none.</td></tr>
+<tr><td><code>AttentionGate(500, 2000)</code></td><td>Nod's microphone opens after 500 ms of <code>focused</code> and closes after 2,000 ms of anything else. Driven by timestamps, not frame counts.</td></tr>
+<tr><td>Mirror fails</td><td>Unknown counts as not looking: the gate closes, hold-to-talk still works, and Nod says so.</td></tr>
+</table>
+
+<h2 id="cost">The cost table</h2>
+<p>One hour at the desk, 2 frames a second: 7,200 frames.</p>
+<table>
+<tr><th>Way</th><th>Teacher calls</th><th>API cost for the hour</th><th>Latency per frame</th></tr>
+<tr><td>Teacher only</td><td>7,200</td><td><code>7,200 × (input_tokens × input_price + output_tokens × output_price) ÷ 1,000,000</code></td><td><code>teacher_ms</code></td></tr>
+<tr><td>Student only</td><td>0</td><td>0</td><td><code>student_ms</code></td></tr>
+<tr><td>Routed</td><td><code>7,200 × share_routed</code></td><td>The teacher-only cost × <code>share_routed</code></td><td><code>student_ms + share_routed × teacher_ms</code> on average</td></tr>
+</table>
+<p>Prices are per million tokens, for your model, on the day. Tokens, milliseconds, <code>share_routed</code> and agreement with your hand labels come from your own logs. The student is not free: it is zero API dollars on a machine you already own, and <code>machine_price_per_hour</code> if you host it, whether or not frames arrive. From <a href="../lessons/0039-nod-looks-before-it-listens.html">lesson 39</a>.</p>
+<p>Your numbers: teacher ____ %, student ____ %, routed at ____ : ____ %; cost per hour ____ / 0 / ____; p95 ____ ms.</p>
+
+<h2 id="lora">When you would fine-tune an LLM instead</h2>
+<p class="note"><strong>You did not do this, and interviewers ask.</strong> LoRA freezes a large model's weights and, for chosen weight matrices, learns a small low-rank update: two thin matrices whose product is added to the frozen one (<a href="https://arxiv.org/abs/2106.09685">Hu et al., 2021</a>). Only those thin matrices are trained, a small fraction of the model, so it fits on one GPU. Afterwards the update can be merged into the weights, so inference costs the same as before.<br><br>
+<strong>When it beats a prompt:</strong> the task is narrow and text-shaped (a strict output format, a house style, a classification with many classes), you have hundreds to thousands of good examples, a prompt-only baseline has been measured and is not good enough or is too dear at your volume, and you can host the result. <strong>When it does not:</strong> the missing thing is knowledge that changes, which is retrieval's job. RAG supplies facts you can cite and update; fine-tuning changes behaviour and format.<br><br>
+<strong>What carries over from Mirror:</strong> all of the method. Labels from a larger model, an audit, a leak-free split, baselines first, one strict scorer, error analysis on val, re-measuring after quantisation. <strong>Where to learn it:</strong> the <a href="https://huggingface.co/docs/peft/index">PEFT documentation</a> and the fine-tuning chapter of the <a href="https://huggingface.co/learn/llm-course/chapter3/1">Hugging Face LLM course</a>. Say plainly in an interview that you have distilled and served a small model and have read about LoRA but not run it.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> for the managed versions of all this (Bedrock model customisation and distillation, SageMaker training and endpoints, Bedrock pricing modes, model cards and governance), use your AI Practitioner course. This sheet covers only what you built by hand.</p>
+
+<footer class="lesson-foot">
+  <p>Sources: <a href="https://arxiv.org/abs/1503.02531">Distilling the knowledge in a neural network</a>, <a href="https://platform.claude.com/docs/en/build-with-claude/structured-outputs">Claude structured outputs</a>, <a href="https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.GroupShuffleSplit.html">GroupShuffleSplit</a>, <a href="https://arxiv.org/abs/1712.05877">integer quantisation</a>, <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>, <a href="https://arxiv.org/abs/2106.09685">LoRA</a>. From lessons <a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a>, <a href="../lessons/0033-train-the-student.html">33</a>, <a href="../lessons/0034-evaluate-and-read-the-errors.html">34</a>, <a href="../lessons/0035-quantise-and-publish.html">35</a>, <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a>, <a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a>, <a href="../lessons/0038-load-test-and-metrics.html">38</a> and <a href="../lessons/0039-nod-looks-before-it-listens.html">39</a>. · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+</body>
+</html>

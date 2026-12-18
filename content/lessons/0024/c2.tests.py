@@ -16,7 +16,7 @@ def sql_query(sql: str) -> str:
 
 def make_registry():
     registry = ToolRegistry()
-    registry.register(Tool("sql_query", "Run one read-only SELECT against the shop database.", SQL_SCHEMA, sql_query))
+    registry.register(Tool("sql_query", "Run one read-only SELECT against the desk database.", SQL_SCHEMA, sql_query))
     registry.register(Tool("web_search", "Search the public web.", QUERY_SCHEMA, web_search))
     return registry
 
@@ -33,7 +33,7 @@ def test_specs_have_the_converse_shape():
     """specs() gives one toolSpec per tool, in registration order, with the schema under inputSchema.json."""
     got = make_registry().specs()
     want = [
-        {"toolSpec": {"name": "sql_query", "description": "Run one read-only SELECT against the shop database.",
+        {"toolSpec": {"name": "sql_query", "description": "Run one read-only SELECT against the desk database.",
                       "inputSchema": {"json": SQL_SCHEMA}}},
         {"toolSpec": {"name": "web_search", "description": "Search the public web.",
                       "inputSchema": {"json": QUERY_SCHEMA}}},
@@ -62,7 +62,7 @@ def test_unknown_tool_lists_what_exists():
 
 def test_tool_exception_becomes_text():
     """A tool that raises gives ("error: ValueError: <message>", False) instead of an exception."""
-    got = call(make_registry(), "sql_query", {"sql": "DELETE FROM tickets"})
+    got = call(make_registry(), "sql_query", {"sql": "DELETE FROM notes"})
     want = ("error: ValueError: only SELECT statements are allowed", False)
     assert got == want, f"expected {want!r}, got {got!r}"
 
@@ -78,6 +78,6 @@ def test_wrong_argument_names_become_text():
 def test_registry_still_works_after_a_failure():
     """After a failed call the same registry answers the corrected call."""
     registry = make_registry()
-    call(registry, "sql_query", {"sql": "DROP TABLE orders"})
-    got = call(registry, "sql_query", {"sql": "SELECT count(*) AS n FROM orders"})
+    call(registry, "sql_query", {"sql": "DROP TABLE tasks"})
+    got = call(registry, "sql_query", {"sql": "SELECT count(*) AS n FROM tasks"})
     assert got == ('{"columns": ["n"], "rows": [[8]], "truncated": false}', True), f"got {got!r}"

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Python for TypeScript developers</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main class="wide">
+
+<header class="lesson-head">
+  <div class="kicker">Reference · week 1 (lessons 1 and 2), grows from week 2</div>
+  <h1>Python for TypeScript developers</h1>
+  <p class="lede">The Python you need for the first week, next to the TypeScript you would have written. Sections: <a href="#uv">uv</a>, <a href="#basics">basics</a>, <a href="#types">type hints</a>, <a href="#collections">collections</a>, <a href="#comprehensions">comprehensions</a>, <a href="#files">files and JSON</a>, <a href="#errors">errors</a>, <a href="#traps">traps</a>.</p>
+</header>
+
+<h2 id="uv">uv: the project tool <small>(lessons 1 and 2)</small></h2>
+<table>
+<tr><th>Node</th><th>uv</th><th>Does</th></tr>
+<tr><td><code>nvm install 22</code></td><td><code>uv python install 3.13</code></td><td>Install an interpreter</td></tr>
+<tr><td><code>npm init</code></td><td><code>uv init name</code></td><td>Create a project with <code>pyproject.toml</code></td></tr>
+<tr><td><code>npm install pkg</code></td><td><code>uv add pkg</code></td><td>Add a dependency; updates <code>uv.lock</code> and <code>.venv</code></td></tr>
+<tr><td><code>npm install -D pkg</code></td><td><code>uv add --dev pkg</code></td><td>Add a development-only dependency</td></tr>
+<tr><td><code>npm ci</code></td><td><code>uv sync</code></td><td>Make <code>.venv</code> match the lockfile</td></tr>
+<tr><td><code>node script.js</code></td><td><code>uv run script.py</code></td><td>Run inside the project environment</td></tr>
+<tr><td><code>npx tool</code></td><td><code>uvx tool</code></td><td>Run a tool without adding it to the project</td></tr>
+</table>
+<p><code>package.json</code> is <code>pyproject.toml</code>; <code>package-lock.json</code> is <code>uv.lock</code> (commit both); <code>node_modules/</code> is <code>.venv/</code> (git-ignore it). There is no global install: a package exists only in the project that added it. Source: <a href="https://docs.astral.sh/uv/guides/projects/">uv: Working on projects</a>.</p>
+
+<h2 id="basics">Basics</h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Python</th></tr>
+<tr><td>Variable</td><td><code>const x = 1</code> / <code>let x = 1</code></td><td><code>x = 1</code> (no keyword, no <code>const</code>)</td></tr>
+<tr><td>Blocks</td><td><code>{ ... }</code></td><td>a colon, then indentation (4 spaces)</td></tr>
+<tr><td>Function</td><td><code>function f(a: number): number { return a }</code></td><td><code>def f(a: int) -&gt; int:</code> then an indented <code>return a</code></td></tr>
+<tr><td>Arrow function</td><td><code>(x) =&gt; x * 2</code></td><td><code>lambda x: x * 2</code> (one expression only; prefer <code>def</code>)</td></tr>
+<tr><td>Nothing</td><td><code>null</code>, <code>undefined</code></td><td><code>None</code> (only one); test with <code>x is None</code></td></tr>
+<tr><td>Booleans</td><td><code>true</code>, <code>false</code>, <code>&amp;&amp;</code>, <code>||</code>, <code>!</code></td><td><code>True</code>, <code>False</code>, <code>and</code>, <code>or</code>, <code>not</code></td></tr>
+<tr><td>Equality</td><td><code>===</code></td><td><code>==</code> compares values (<code>[] == []</code> is <code>True</code>); <code>is</code> compares identity</td></tr>
+<tr><td>Ternary</td><td><code>c ? a : b</code></td><td><code>a if c else b</code></td></tr>
+<tr><td>Template string</td><td><code>`${name}: ${n.toFixed(2)}`</code></td><td><code>f"{name}: {n:.2f}"</code></td></tr>
+<tr><td>Print</td><td><code>console.log(x)</code></td><td><code>print(x)</code></td></tr>
+<tr><td>Loop over items</td><td><code>for (const x of xs)</code></td><td><code>for x in xs:</code></td></tr>
+<tr><td>Loop over a range</td><td><code>for (let i = 0; i &lt; 3; i++)</code></td><td><code>for i in range(3):</code></td></tr>
+<tr><td>Division</td><td><code>7 / 2</code> is <code>3.5</code></td><td><code>7 / 2</code> is <code>3.5</code>; <code>7 // 2</code> is <code>3</code>; <code>2 ** 10</code> is <code>1024</code></td></tr>
+<tr><td>Script entry point</td><td>top-level code</td><td><code>if __name__ == "__main__": main()</code></td></tr>
+<tr><td>Import</td><td><code>import { Path } from "x"</code></td><td><code>from pathlib import Path</code>; <code>import json</code></td></tr>
+<tr><td>Record type</td><td><code>type Rec = { id: number; text: string }</code></td><td><code>@dataclass class Rec:</code> with <code>id: int</code>, <code>text: str</code> (pydantic models from week 2)</td></tr>
+</table>
+
+<h2 id="types">Type hints <small>(lesson 2)</small></h2>
+<table>
+<tr><th>TypeScript</th><th>Python</th></tr>
+<tr><td><code>string</code>, <code>number</code>, <code>boolean</code></td><td><code>str</code>, <code>int</code> or <code>float</code>, <code>bool</code></td></tr>
+<tr><td><code>string[]</code></td><td><code>list[str]</code></td></tr>
+<tr><td><code>number[][]</code></td><td><code>list[list[float]]</code></td></tr>
+<tr><td><code>Record&lt;string, number&gt;</code></td><td><code>dict[str, int]</code></td></tr>
+<tr><td><code>[number, string]</code></td><td><code>tuple[int, str]</code></td></tr>
+<tr><td><code>string | null</code></td><td><code>str | None</code></td></tr>
+<tr><td><code>: void</code></td><td><code>-&gt; None</code></td></tr>
+</table>
+<p>Hints are not checked when the program runs. A wrong argument type fails later, where the value is used, with an <code>AttributeError</code> or <code>TypeError</code>. To check them ahead of time run a type checker: <code>uvx ty check file.py</code> (pre-release), or <code>mypy</code> or <code>pyright</code>. Source: <a href="https://docs.python.org/3/library/typing.html">Python docs: typing</a>.</p>
+
+<h2 id="collections">Collections</h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Python</th></tr>
+<tr><td>Array</td><td><code>[3, 1, 2]</code></td><td>list <code>[3, 1, 2]</code></td></tr>
+<tr><td>Length</td><td><code>xs.length</code></td><td><code>len(xs)</code> (a function, for strings and dicts too)</td></tr>
+<tr><td>Push</td><td><code>xs.push(4)</code></td><td><code>xs.append(4)</code></td></tr>
+<tr><td>Last item</td><td><code>xs.at(-1)</code></td><td><code>xs[-1]</code></td></tr>
+<tr><td>Slice (a copy)</td><td><code>xs.slice(0, 2)</code></td><td><code>xs[0:2]</code></td></tr>
+<tr><td>Sorted copy</td><td><code>xs.toSorted((a, b) =&gt; a - b)</code></td><td><code>sorted(xs)</code> (numbers sort as numbers); <code>xs.sort()</code> sorts in place</td></tr>
+<tr><td>Contains</td><td><code>xs.includes(x)</code></td><td><code>x in xs</code></td></tr>
+<tr><td>Fixed group</td><td><code>[1, "a"] as const</code></td><td>tuple <code>(1, "a")</code>, immutable; unpack with <code>a, b = t</code></td></tr>
+<tr><td>Object as map</td><td><code>{ a: 1 }</code>, <code>d.a</code></td><td>dict <code>{"a": 1}</code>, <code>d["a"]</code> (keys are quoted; no dot access)</td></tr>
+<tr><td>Missing key</td><td><code>d.b</code> is <code>undefined</code></td><td><code>d["b"]</code> raises <code>KeyError</code>; <code>d.get("b")</code> is <code>None</code>; <code>d.get("b", 0)</code> is <code>0</code></td></tr>
+<tr><td>Entries</td><td><code>Object.entries(d)</code></td><td><code>d.items()</code></td></tr>
+<tr><td>Split / join / trim</td><td><code>s.split(" ")</code>, <code>xs.join(",")</code>, <code>s.trim()</code></td><td><code>s.split(" ")</code>, <code>",".join(xs)</code>, <code>s.strip()</code></td></tr>
+</table>
+<p>Source: <a href="https://docs.python.org/3/tutorial/datastructures.html">Python tutorial, chapter 5</a>.</p>
+
+<h2 id="comprehensions">Comprehensions and friends <small>(lesson 2)</small></h2>
+<table>
+<tr><th>TypeScript</th><th>Python</th></tr>
+<tr><td><code>xs.map((x) =&gt; x * x)</code></td><td><code>[x * x for x in xs]</code></td></tr>
+<tr><td><code>xs.filter((x) =&gt; x &gt; 1)</code></td><td><code>[x for x in xs if x &gt; 1]</code></td></tr>
+<tr><td><code>xs.filter(f).map(g)</code></td><td><code>[g(x) for x in xs if f(x)]</code></td></tr>
+<tr><td><code>xs.map((x, i) =&gt; [i, x])</code></td><td><code>list(enumerate(xs))</code>; in a loop: <code>for i, x in enumerate(xs):</code></td></tr>
+<tr><td>(no built-in)</td><td><code>zip(xs, ys)</code> gives pairs <code>(x, y)</code></td></tr>
+<tr><td><code>xs.reduce((a, x) =&gt; a + x, 0)</code></td><td><code>sum(xs)</code>; also <code>max(xs)</code>, <code>min(xs)</code></td></tr>
+<tr><td><code>xs.some(f)</code>, <code>xs.every(f)</code></td><td><code>any(f(x) for x in xs)</code>, <code>all(f(x) for x in xs)</code></td></tr>
+<tr><td><code>Object.fromEntries(...)</code></td><td><code>{k: v * 2 for k, v in d.items()}</code></td></tr>
+</table>
+<p>The record builder from lesson 2 uses three of these at once:</p>
+<pre><code>def build_records(texts: list[str], vectors: list[list[float]]) -&gt; list[dict]:
+    return [
+        {"id": i, "text": text, "vector": vector}
+        for i, (text, vector) in enumerate(zip(texts, vectors))
+    ]</code></pre>
+
+<h2 id="files">Files and JSON <small>(lesson 2)</small></h2>
+<table>
+<tr><th>TypeScript (Node)</th><th>Python</th></tr>
+<tr><td><code>fs.readFileSync(p, "utf8")</code></td><td><code>Path(p).read_text(encoding="utf-8")</code></td></tr>
+<tr><td><code>fs.writeFileSync(p, s)</code></td><td><code>Path(p).write_text(s, encoding="utf-8")</code></td></tr>
+<tr><td><code>text.split("\n")</code></td><td><code>text.splitlines()</code></td></tr>
+<tr><td><code>JSON.stringify(obj)</code></td><td><code>json.dumps(obj)</code> (<code>indent=2</code> to pretty-print)</td></tr>
+<tr><td><code>JSON.parse(text)</code></td><td><code>json.loads(text)</code></td></tr>
+<tr><td><code>true</code>, <code>false</code>, <code>null</code> in JSON</td><td><code>True</code>, <code>False</code>, <code>None</code> in Python</td></tr>
+</table>
+<p>Sources: <a href="https://docs.python.org/3/library/pathlib.html">pathlib</a>, <a href="https://docs.python.org/3/library/json.html">json</a>.</p>
+
+<h2 id="errors">Errors</h2>
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>try {
+  risky();
+} catch (e) {
+  console.log(e);
+}
+throw new Error("bad input");</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>try:
+    risky()
+except KeyError as e:
+    print(e)
+
+raise ValueError("bad input")</code></pre></div>
+</div>
+<p>Catch the specific exception type you expect, not everything. Read a traceback from the bottom: the last line is the error, the lines above it are the call stack, innermost last.</p>
+<table>
+<tr><th>You see</th><th>Usually means</th></tr>
+<tr><td><code>ModuleNotFoundError</code></td><td>the package is not in this environment: wrong folder, or <code>uv add</code> not run</td></tr>
+<tr><td><code>AttributeError: 'str' object has no attribute ...</code></td><td>a value is not the type you assumed</td></tr>
+<tr><td><code>KeyError: 'b'</code></td><td>a dict has no such key; use <code>.get</code> if absence is normal</td></tr>
+<tr><td><code>TypeError: can only concatenate str (not "int") to str</code></td><td>Python does not coerce: use an f-string or <code>str(n)</code></td></tr>
+<tr><td><code>IndentationError</code></td><td>mixed or missing indentation</td></tr>
+</table>
+
+<h2 id="traps">Traps for people coming from JavaScript</h2>
+<table>
+<tr><th>Trap</th><th>What happens</th></tr>
+<tr><td>Truthiness differs</td><td>Empty list, empty dict, empty string, <code>0</code> and <code>None</code> are all falsy. In JavaScript <code>[]</code> and <code>{}</code> are truthy.</td></tr>
+<tr><td>No coercion</td><td><code>"1" + 1</code> raises <code>TypeError</code>; <code>"1" == 1</code> is <code>False</code>.</td></tr>
+<tr><td>Mutable default argument</td><td><code>def add(x, items=[])</code> shares one list across all calls: the second call sees the first call's item. Use <code>items=None</code> and create the list inside.</td></tr>
+<tr><td>Assignment shares, as in JS</td><td><code>b = a</code> for a list makes two names for one list. Copy with <code>a.copy()</code> or <code>list(a)</code>.</td></tr>
+<tr><td>Hints are not enforced</td><td>A wrong type runs until it breaks. Run a checker.</td></tr>
+<tr><td><code>is</code> is not <code>===</code></td><td><code>is</code> asks "same object?". Use it only for <code>None</code>.</td></tr>
+<tr><td>Wrong environment</td><td>Running <code>python script.py</code> instead of <code>uv run script.py</code> uses a different interpreter without your packages.</td></tr>
+</table>
+
+<footer class="lesson-foot">
+  <p>Sources: <a href="https://docs.python.org/3/tutorial/">The Python Tutorial</a>, chapters 3 to 5 and 8; <a href="https://docs.astral.sh/uv/">uv documentation</a>. Every Python expression on this sheet was run on Python 3.13. From lessons <a href="../lessons/0001-set-up-the-toolbox.html">1</a> and <a href="../lessons/0002-embed-a-hundred-sentences.html">2</a>. FastAPI, pydantic and async arrive in <a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>. · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+</body>
+</html>

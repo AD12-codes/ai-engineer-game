@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 33 · Train the student</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 33 · Week 9, days 58 and 59 · about 45 minutes</div>
+  <h1>Train the student</h1>
+  <p class="lede">You have labelled frames and three baselines. Today you train a model with 293 numbers in it, write those numbers to a file, and compute its answer yourself in thirty lines of plain Python that agree with the library to fifteen decimal places.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Capture, label, split</span><i>→</i>
+  <span class="now">Train the student</span><i>→</i>
+  <span>Read the errors</span><i>→</i>
+  <span>Quantise + publish</span><i>→</i>
+  <span>Rust server</span><i>→</i>
+  <span>Nod's attention gate</span>
+</div>
+
+<p>scikit-learn does the training. That part is two lines, and you will not learn the maths of how it adjusts the weights. What you <em>will</em> own is the other direction: given the trained numbers, what the model computes for one frame. In <a href="0036-the-forward-pass-in-rust.html">lesson 36</a> you write that same computation in Rust, and the Python version you write today is the reference it is tested against.</p>
+
+<p><strong>Your win today:</strong> <code>model.json</code>, a <code>predict.py</code> with no numpy and no scikit-learn in it whose probabilities match scikit-learn's, and a <code>runs.jsonl</code> that shows what each change did.</p>
+
+<p class="note"><strong>Honest label.</strong> Every command below was run for real, on the synthetic stand-in data from <a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a> (six made-up sessions, about 900 frames). Your numbers will differ. The reasoning about them is what to copy.</p>
+
+<h2>1. What one layer computes</h2>
+
+<p>A layer takes a list of numbers in and gives a list of numbers out. Each output is every input times its own <em>weight</em>, added up, plus one <em>bias</em>. That sum is the <code>dot</code> you wrote in <a href="0003-borrow-dont-take.html">lesson 3</a>, done once per output.</p>
+
+<pre><code>def dense(w: list[list[float]], b: list[float], x: list[float]) -&gt; list[float]:
+    """One layer: for each output, weights times inputs, plus a bias."""
+    return [sum(wi * xi for wi, xi in zip(row, x)) + bj for row, bj in zip(w, b)]</code></pre>
+
+<p><code>w</code> has one row per output and one column per input. <code>zip</code> walks two lists in step, and a comprehension with <code>sum</code> replaces the loop:</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const dense = (w, b, x) =&gt;
+  w.map((row, j) =&gt;
+    row.reduce((s, wi, i) =&gt; s + wi * x[i], 0)
+      + b[j]);</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>[sum(wi * xi for wi, xi in zip(row, x)) + bj
+ for row, bj in zip(w, b)]</code></pre></div>
+</div>
+
+<p>Two more functions finish the job.</p>
+
+<pre><code>def relu(z: list[float]) -&gt; list[float]:
+    return [max(0.0, v) for v in z]
+
+def softmax(z: list[float]) -&gt; list[float]:
+    top = max(z)
+    exps = [math.exp(v - top) for v in z]  # subtracting the max keeps exp() from overflowing
+    total = sum(exps)
+    return [e / total for e in exps]</code></pre>
+
+<p><strong>ReLU</strong> turns negatives into zero. <strong>Softmax</strong> turns any list of numbers into positive numbers that add up to 1, keeping their order, so you can read them as probabilities. Subtracting the largest value first changes nothing in the result (it cancels in the division) and stops <code>exp</code> from overflowing on a large input. Here are all three on a layer with two inputs and three outputs:</p>
+
+<pre><code>z = dense([[1.0, 2.0], [0.5, -1.0], [-1.0, 0.0]], [0.0, 0.1, 0.2], [2.0, 1.0])
+print(z); print(relu(z)); print([round(p, 3) for p in softmax(z)])</code></pre>
+<span class="cap">Output</span>
+<pre class="out"><code>[4.0, 0.1, -1.8]
+[4.0, 0.1, 0.0]
+[0.977, 0.02, 0.003]</code></pre>
+
+<p>Your two models are built from these pieces. <strong>Logistic regression</strong> is one layer, 12 inputs to 5 outputs, then softmax: 65 numbers. The <strong>MLP</strong> (multi-layer perceptron) is a layer from 12 to 16 with ReLU, then a layer from 16 to 5 with softmax: 12 × 16 + 16 + 16 × 5 + 5 = 293 numbers.</p>
+
+<p>Why would the extra layer matter? Take <code>away</code>. It means <code>yaw</code> is far from zero in <em>either</em> direction. One layer gives <code>yaw</code> one weight per class, and one weight can only push one way: more yaw, more <code>away</code>. A hidden layer with ReLU can build "far from zero" out of two units, one that fires when you turn left and one that fires when you turn right. That is the whole reason to stack layers: the first layer makes new features, the second decides with them (<a href="https://scikit-learn.org/stable/modules/neural_networks_supervised.html">scikit-learn: neural network models</a>).</p>
+
+<p class="note"><strong>Parked.</strong> How training finds the weights (gradients, backpropagation) is not needed for this project. One sentence is enough for now: the library starts from random weights and nudges them, thousands of times, towards values that give the right label a higher probability on the training rows.</p>
+
+<h2>2. Standardise with train statistics only</h2>
+
+<p>Your twelve features live on very different scales. In my data <code>yaw</code> varies with a standard deviation of 0.16 and <code>shoulder_slope</code> with 0.012. Training goes badly when one input is ten times louder than another, so each feature is <em>standardised</em>: subtract its mean, divide by its standard deviation.</p>
+
+<p>The mean and standard deviation are computed <strong>from the training rows only</strong>, stored in <code>model.json</code>, and applied unchanged to val, to test and to every live frame. They are part of the model. If you compute them over all your data, a little of val and test has leaked into training, the same mistake as in lesson 32 in a quieter form. The scikit-learn guide gives the rule as "never call <code>fit</code> on the test data" (<a href="https://scikit-learn.org/stable/common_pitfalls.html#data-leakage">common pitfalls</a>). One edge case: a feature that never varies in train has a standard deviation of 0, and dividing by it would fail, so you store 1.0 instead.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const z = rows.map(row =&gt;
+  row.map((v, i) =&gt; (v - mean[i]) / std[i]));</code></pre></div>
+<div><span class="cap">Python with numpy</span>
+<pre><code>z = (x - mean) / std
+# x is 598 rows by 12; mean and std are 12 long</code></pre></div>
+</div>
+
+<p>numpy applies the 12 numbers to every row for you. That is called broadcasting (<a href="https://numpy.org/doc/stable/user/basics.broadcasting.html">numpy: broadcasting</a>). <code>x.mean(axis=0)</code> means "down the rows", one result per column.</p>
+
+<h2>3. One change per run</h2>
+
+<p>You are about to get several numbers, and the trap is to change three things, see a better number, and not know which change did it. So: one change per run, every run appended to <code>runs.jsonl</code> with its settings, and no opinion about a difference until you know how much the number moves when you change <em>nothing</em> but the random seed. With 157 val frames, one frame is 0.6 points.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> overfitting and underfitting, hyperparameters, and how training, validation and test data are used are exam topics. Watch the section on machine learning fundamentals in your AI Practitioner course. Today you see overfitting in your own numbers.</p>
+
+<h2>Build it</h2>
+
+<p>Versions I used: scikit-learn 1.10.0, numpy 2.5.5, Python 3.14.4. Nothing new to install.</p>
+
+<ol class="steps">
+
+<li>
+<p><code>mirror/predict.py</code>. It imports nothing outside the standard library, on purpose. You write <code>predict</code>.</p>
+<pre><code>"""The forward pass in plain Python. No numpy, no scikit-learn: this is what Rust will copy."""
+import argparse
+import json
+import math
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass
+class Prediction:
+    label: str
+    confidence: float
+    probs: list[float]
+
+
+def dense(w: list[list[float]], b: list[float], x: list[float]) -&gt; list[float]:
+    """One layer: for each output, weights times inputs, plus a bias."""
+    return [sum(wi * xi for wi, xi in zip(row, x)) + bj for row, bj in zip(w, b)]
+
+
+def relu(z: list[float]) -&gt; list[float]:
+    return [max(0.0, v) for v in z]
+
+
+def softmax(z: list[float]) -&gt; list[float]:
+    top = max(z)
+    exps = [math.exp(v - top) for v in z]  # subtracting the max keeps exp() from overflowing
+    total = sum(exps)
+    return [e / total for e in exps]
+
+
+def load_model(path: Path) -&gt; dict:
+    """Reads model.json, or model.q8.json and turns its int8 weights back into floats."""
+    model = json.loads(Path(path).read_text())
+    for layer in model["layers"]:
+        if "w_q" in layer:
+            layer["w"] = [[q * layer["scale"] for q in row] for row in layer["w_q"]]
+    return model
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", type=Path, default=Path("model.json"))
+    parser.add_argument("--split", default="val")
+    parser.add_argument("--save-parity", action="store_true")
+    args = parser.parse_args()
+    model = load_model(args.model)
+    rows = [json.loads(line) for line in Path(f"data/{args.split}.jsonl").read_text().splitlines()]
+    if args.save_parity:
+        out = Path("data/parity.json")
+        out.write_text(json.dumps([
+            {"features": r["features"], "label": (p := predict(model, r["features"])).label, "probs": p.probs}
+            for r in rows[:100]]))
+    else:
+        out = Path(f"preds/{args.model.stem}.{args.split}.jsonl")
+        out.parent.mkdir(exist_ok=True)
+        out.write_text("".join(
+            json.dumps({"id": r["id"], "label": predict(model, r["features"]).label}) + "\n" for r in rows))
+    print(f"wrote {out}")</code></pre>
+<p><code>@dataclass</code> writes the constructor for you from the annotated fields, like a TypeScript class with only public fields (<a href="https://docs.python.org/3/library/dataclasses.html">dataclasses</a>). The <code>w_q</code> branch in <code>load_model</code> is for lesson 35. Now write, above <code>load_model</code>:</p>
+<pre><code>def predict(model: dict, features: list[float]) -&gt; Prediction</code></pre>
+<ul>
+  <li><code>model</code> has <code>"labels"</code>, <code>"mean"</code>, <code>"std"</code> and <code>"layers"</code>. Each layer has <code>"w"</code>, <code>"b"</code> and <code>"act"</code>, which is <code>"relu"</code> or <code>"softmax"</code>.</li>
+  <li>Standardise the features, then pass them through each layer in order: <code>dense</code>, then that layer's activation.</li>
+  <li>The label is the one with the highest probability. <code>confidence</code> is that probability. <code>probs</code> is the whole list, in the order of <code>model["labels"]</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def predict(model: dict, features: list[float]) -&gt; Prediction:
+    x = [(f - m) / s for f, m, s in zip(features, model["mean"], model["std"])]
+    for layer in model["layers"]:
+        z = dense(layer["w"], layer["b"], x)
+        x = relu(z) if layer["act"] == "relu" else softmax(z)
+    best = x.index(max(x))
+    return Prediction(label=model["labels"][best], confidence=x[best], probs=x)</code></pre>
+<p><code>x.index(max(x))</code> is the position of the largest value, the first one if two are equal. The Rust version in lesson 36 must break ties the same way.</p>
+</details>
+</li>
+
+<li>
+<p><code>mirror/train.py</code>, in full.</p>
+<pre><code>"""Train the student with scikit-learn and export it as plain numbers."""
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+from sklearn.linear_model import LogisticRegression
+from sklearn.neural_network import MLPClassifier
+
+from mirror.labels import LABELS
+from mirror.predict import predict
+from mirror.score import read_jsonl, score
+
+
+def load(split: str) -&gt; tuple[np.ndarray, np.ndarray]:
+    rows = read_jsonl(Path(f"data/{split}.jsonl"))
+    x = np.array([row["features"] for row in rows], dtype=np.float64)
+    y = np.array([LABELS.index(row["label"]) for row in rows])  # class number = position in LABELS
+    return x, y
+
+
+def train_stats(x_train: np.ndarray) -&gt; tuple[np.ndarray, np.ndarray]:
+    """Mean and standard deviation of each feature, from the training rows only."""
+    mean = x_train.mean(axis=0)
+    std = x_train.std(axis=0)
+    std[std == 0.0] = 1.0  # a feature that never varies would otherwise divide by zero
+    return mean, std
+
+
+def make(run: str, hidden: int, alpha: float, seed: int):
+    if run == "logreg":
+        return LogisticRegression(max_iter=1000)
+    return MLPClassifier(hidden_layer_sizes=(hidden,), alpha=alpha, max_iter=3000, random_state=seed)
+
+
+def export_model(clf, mean: np.ndarray, std: np.ndarray) -&gt; dict:
+    if list(clf.classes_) != list(range(len(LABELS))):
+        raise ValueError(f"the model saw classes {list(clf.classes_)}, expected all of {LABELS}")
+    if hasattr(clf, "coefs_"):  # MLPClassifier: one matrix per layer, shaped (inputs, outputs)
+        acts = ["relu"] * (len(clf.coefs_) - 1) + ["softmax"]
+        layers = [{"w": w.T.tolist(), "b": b.tolist(), "act": act}
+                  for w, b, act in zip(clf.coefs_, clf.intercepts_, acts)]
+    else:                       # LogisticRegression: already (outputs, inputs)
+        layers = [{"w": clf.coef_.tolist(), "b": clf.intercept_.tolist(), "act": "softmax"}]
+    return {"labels": LABELS, "mean": mean.tolist(), "std": std.tolist(), "layers": layers}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--run", choices=["logreg", "mlp"], required=True)
+    parser.add_argument("--hidden", type=int, default=16)
+    parser.add_argument("--alpha", type=float, default=0.0001)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--export", type=Path)
+    args = parser.parse_args()
+
+    x_train, y_train = load("train")
+    x_val, y_val = load("val")
+    mean, std = train_stats(x_train)
+    clf = make(args.run, args.hidden, args.alpha, args.seed)
+    clf.fit((x_train - mean) / std, y_train)
+
+    said = clf.predict((x_val - mean) / std)
+    result = score([LABELS[i] for i in y_val], [LABELS[i] for i in said])
+    train_acc = float((clf.predict((x_train - mean) / std) == y_train).mean())
+    line = {"run": args.run, "hidden": args.hidden if args.run == "mlp" else None, "alpha": args.alpha,
+            "seed": args.seed, "train_accuracy": round(train_acc, 3),
+            "val_accuracy": round(result["accuracy"], 3), "val_macro_f1": round(result["macro_f1"], 3)}
+    with Path("runs.jsonl").open("a") as f:
+        f.write(json.dumps(line) + "\n")
+    print(line)
+
+    if args.export:
+        model = export_model(clf, mean, std)
+        args.export.write_text(json.dumps(model))
+        theirs = clf.predict_proba((x_val - mean) / std)
+        ours = np.array([predict(model, row).probs for row in x_val.tolist()])
+        print(f"wrote {args.export}: {sum(len(l['b']) + len(l['w']) * len(l['w'][0]) for l in model['layers'])} numbers")
+        print(f"largest difference from scikit-learn on {len(x_val)} val rows: {np.abs(theirs - ours).max():.2e}")</code></pre>
+<p>Four lines carry more than they show.</p>
+<ul>
+  <li><code>LABELS.index(row["label"])</code> turns each label into its position in <code>LABELS</code>. If you hand scikit-learn the strings, it sorts them. I ran it:
+<pre class="out"><code>['absent' 'away' 'down' 'focused' 'slouch']</code></pre>
+  That alphabetical order would become the row order of your last layer, and every reader of <code>model.json</code> that assumes <code>LABELS</code> order would be wrong without an error. Training on the positions makes the two orders the same, and <code>export_model</code> refuses to write a file if a class is missing.</li>
+  <li><code>mean, std = train_stats(x_train)</code> is section 2. Note what is <em>not</em> passed to it.</li>
+  <li><code>w.T</code>: scikit-learn stores an MLP layer as inputs by outputs, the other way round from your <code>dense</code>. <code>.T</code> swaps rows and columns. Logistic regression's <code>coef_</code> is already outputs by inputs. The attribute names are scikit-learn's: <code>coefs_</code> and <code>intercepts_</code> on <a href="https://scikit-learn.org/stable/modules/generated/sklearn.neural_network.MLPClassifier.html">MLPClassifier</a>, <code>coef_</code> and <code>intercept_</code> on <a href="https://scikit-learn.org/stable/modules/generated/sklearn.linear_model.LogisticRegression.html">LogisticRegression</a>. A trailing underscore means "set by <code>fit</code>".</li>
+  <li>The last two lines of the file compare scikit-learn's probabilities with your <code>predict</code> on every val row. That is the parity check.</li>
+</ul>
+</li>
+
+<li>
+<p>Run 1, logistic regression.</p>
+<pre><code>uv run python -m mirror.train --run logreg</code></pre>
+<span class="cap">Expected shape (stand-in data)</span>
+<pre class="out"><code>{'run': 'logreg', 'hidden': None, 'alpha': 0.0001, 'seed': 0, 'train_accuracy': 0.898, 'val_accuracy': 0.58, 'val_macro_f1': 0.619}</code></pre>
+<p>Stop and compare with lesson 32. The three <code>if</code> statements scored 0.688 on val. This trained model scores 0.580: <strong>worse than the rule</strong>, while being right on 90% of the frames it trained on. A gap that size between train and val is what overfitting looks like, and in a model this simple the weights will tell you what it learnt. Export it and look at the five largest:</p>
+<pre><code>uv run python -m mirror.train --run logreg --export logreg.json</code></pre>
+<pre><code>import json
+from mirror.features import FEATURE_NAMES
+
+model = json.load(open("logreg.json"))
+w = model["layers"][0]["w"]
+weights = [(abs(w[j][i]), model["labels"][j], FEATURE_NAMES[i], w[j][i]) for j in range(5) for i in range(12)]
+for _, label, feature, value in sorted(weights, reverse=True)[:5]:
+    print(f"{label:8} {feature:20} {value:+.2f}")</code></pre>
+<span class="cap">Output (stand-in data)</span>
+<pre class="out"><code>away     face_size            -4.76
+down     pitch                +4.14
+down     face_size            +3.45
+focused  pitch                -2.68
+slouch   ear_shoulder_right   -1.72</code></pre>
+<p>The largest weight in the model says: a small face means <code>away</code>. Inside one session that is true, because turning your head shortens the line between your eyes. Across sessions it is false: on the val day the chair was further back, every face was smaller, and the matrix in step 5 shows 32 <code>focused</code> frames called <code>away</code>. The model found a shortcut that works on four sessions and not on the fifth. You only saw it because val is a different session. Hold that thought for lesson 34.</p>
+</li>
+
+<li>
+<p>Run 2, the MLP, and then the same run twice more with a different seed. Changing only the seed changes only the random starting weights.</p>
+<pre><code>uv run python -m mirror.train --run mlp
+uv run python -m mirror.train --run mlp --seed 1
+uv run python -m mirror.train --run mlp --seed 2</code></pre>
+<span class="cap">Expected shape (stand-in data)</span>
+<pre class="out"><code>{'run': 'mlp', 'hidden': 16, 'alpha': 0.0001, 'seed': 0, 'train_accuracy': 0.933, 'val_accuracy': 0.707, 'val_macro_f1': 0.726}
+{'run': 'mlp', 'hidden': 16, 'alpha': 0.0001, 'seed': 1, 'train_accuracy': 0.95, 'val_accuracy': 0.758, 'val_macro_f1': 0.777}
+{'run': 'mlp', 'hidden': 16, 'alpha': 0.0001, 'seed': 2, 'train_accuracy': 0.936, 'val_accuracy': 0.822, 'val_macro_f1': 0.839}</code></pre>
+<p>Three runs with identical settings: 0.707, 0.758, 0.822. That spread of 11 points is your noise. Any difference smaller than that, from one run each, is not a finding. Also read the train column: about 0.94 on train against 0.76 on val. The MLP fits the training sessions better than logistic regression did and still loses a lot on a new day.</p>
+<p>Run 3 changes one thing. <code>alpha</code> is a penalty on large weights (L2 regularisation in the <a href="https://scikit-learn.org/stable/modules/generated/sklearn.neural_network.MLPClassifier.html">MLPClassifier docs</a>); a model that may not use huge weights finds it harder to lean on one shortcut. The default is 0.0001. Try 1.0, three seeds again:</p>
+<pre><code>uv run python -m mirror.train --run mlp --alpha 1.0
+uv run python -m mirror.train --run mlp --alpha 1.0 --seed 1
+uv run python -m mirror.train --run mlp --alpha 1.0 --seed 2</code></pre>
+<pre class="out"><code>{'run': 'mlp', 'hidden': 16, 'alpha': 1.0, 'seed': 0, 'train_accuracy': 0.925, 'val_accuracy': 0.815, 'val_macro_f1': 0.83}
+{'run': 'mlp', 'hidden': 16, 'alpha': 1.0, 'seed': 1, 'train_accuracy': 0.928, 'val_accuracy': 0.847, 'val_macro_f1': 0.866}
+{'run': 'mlp', 'hidden': 16, 'alpha': 1.0, 'seed': 2, 'train_accuracy': 0.931, 'val_accuracy': 0.796, 'val_macro_f1': 0.809}</code></pre>
+<p>Mean val accuracy 0.819 against 0.762, and the worst of the three (0.796) beats the middle one from before. The two ranges still overlap, so this is evidence and not proof. It is enough to choose <code>alpha=1.0</code>, and honest to write it down that way. Do not pick the seed with the best val score and call it the model: that is choosing by luck. Keep seed 0.</p>
+</li>
+
+<li>
+<p>Export, check parity, and score everything with the one scorer.</p>
+<pre><code>uv run python -m mirror.train --run mlp --alpha 1.0 --export model.json
+uv run python -m mirror.predict --model logreg.json
+uv run python -m mirror.predict
+uv run python -m mirror.score preds/logreg.val.jsonl preds/model.val.jsonl</code></pre>
+<span class="cap">Expected shape (stand-in data)</span>
+<pre class="out"><code>{'run': 'mlp', 'hidden': 16, 'alpha': 1.0, 'seed': 0, 'train_accuracy': 0.925, 'val_accuracy': 0.815, 'val_macro_f1': 0.83}
+wrote model.json: 293 numbers
+largest difference from scikit-learn on 157 val rows: 5.00e-16
+wrote preds/logreg.val.jsonl
+wrote preds/model.val.jsonl
+logreg.val: n=157  accuracy=0.580  macro_f1=0.619
+             prec recall     f1    n   focus  away  down slouc absen
+  focused    0.62   0.23   0.34   43      10    32     0     1     0
+  away       0.38   0.88   0.53   40       3    35     2     0     0
+  down       0.80   0.30   0.43   27       0    19     8     0     0
+  slouch     0.95   0.68   0.79   28       3     6     0    19     0
+  absent     1.00   1.00   1.00   19       0     0     0     0    19
+model.val: n=157  accuracy=0.815  macro_f1=0.830
+             prec recall     f1    n   focus  away  down slouc absen
+  focused    0.71   0.95   0.81   43      41     1     0     1     0
+  away       0.95   0.53   0.68   40       9    21    10     0     0
+  down       0.73   1.00   0.84   27       0     0    27     0     0
+  slouch     0.95   0.71   0.82   28       8     0     0    20     0
+  absent     1.00   1.00   1.00   19       0     0     0     0    19</code></pre>
+<p>The line to look for is the third: the largest difference between scikit-learn's probabilities and yours, over every val row and every class, is around 1e-16. That is the last bit of a 64-bit float. Your thirty lines compute the same function as the library. From here on, <code>predict.py</code> and <code>model.json</code> are the model, and scikit-learn is only the tool that produced the numbers.</p>
+<p>The model's table: 0.815, up from the rule's 0.688. <code>slouch</code> recall went from 0 to 0.71, which the rule could never do. But <code>away</code> recall is 0.53, no better than the rule's 0.55, with 10 <code>away</code> frames called <code>down</code>. Why? Not today. That is all of lesson 34.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>In lesson 32 your leak check stopped a split by frame. Now measure what that leak would have bought you. Save this as <code>mirror/leak.py</code>: it pools all frames, shuffles them, and trains the same MLP as run 2 (seed 0, default <code>alpha</code>, which scored 0.707 on a val session it had never seen). <strong>Before you run it,</strong> write down a val accuracy.</p>
+
+<pre><code>"""Lesson 33, break it on purpose: the same model, scored on a split by frame."""
+import random
+from pathlib import Path
+
+import numpy as np
+from sklearn.neural_network import MLPClassifier
+
+from mirror.labels import LABELS
+from mirror.score import read_jsonl
+from mirror.train import train_stats
+
+rows = [row for name in ["train", "val", "test"] for row in read_jsonl(Path(f"data/{name}.jsonl"))]
+random.Random(42).shuffle(rows)  # frames from every session, mixed
+cut = len(rows) * 4 // 6
+train, val = rows[:cut], rows[cut:cut + len(rows) // 6]
+
+x_train = np.array([row["features"] for row in train])
+x_val = np.array([row["features"] for row in val])
+mean, std = train_stats(x_train)
+clf = MLPClassifier(hidden_layer_sizes=(16,), max_iter=3000, random_state=0)
+clf.fit((x_train - mean) / std, [LABELS.index(row["label"]) for row in train])
+right = clf.predict((x_val - mean) / std) == [LABELS.index(row["label"]) for row in val]
+print(f"split by frame: val accuracy {right.mean():.3f} on {len(val)} frames")</code></pre>
+
+<details>
+<summary>Then run <code>uv run python -m mirror.leak</code> and compare</summary>
+<pre class="out"><code>split by frame: val accuracy 0.848 on 151 frames</code></pre>
+<p>Same model, same settings, same frames: 0.848 instead of 0.707. Nothing got better. The val frames now come from sessions the model trained on, half a second away from frames it has seen, with the same chair position and the same light. On your real recordings, where neighbouring frames are even more alike than in my stand-in data, expect a bigger gap. The 0.707 is the honest number, and it is the one that predicts how Mirror behaves tomorrow morning. Delete the file or keep it as a note to yourself.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>Which rows do the <code>mean</code> and <code>std</code> stored in <code>model.json</code> come from?</p>
+    <button>All three files</button>
+    <button>Training rows only</button>
+    <button>Validation rows only</button>
+    <button>Each incoming frame</button>
+    <p class="explain">They are computed once from train and then frozen into the model. Using val or test rows would leak them into training, and computing them per frame would give every frame a z-score of zero.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Why can one layer with softmax not learn "<code>away</code> means <code>yaw</code> far from zero in either direction"?</p>
+    <button>Softmax outputs must add to one</button>
+    <button>Yaw was standardised before the layer</button>
+    <button>Logistic regression ignores negative input values</button>
+    <button>One weight pushes one direction only</button>
+    <p class="explain">A single weight on <code>yaw</code> makes <code>away</code> more likely as yaw grows, or as it shrinks, never both. A hidden layer with ReLU can build one unit for each direction.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Two runs with the same settings and different seeds score 0.815 and 0.796 on 157 val frames. What do you conclude?</p>
+    <button>The gap is seed noise</button>
+    <button>The first is clearly better</button>
+    <button>The second has a bug</button>
+    <button>Validation leaked into the training</button>
+    <p class="explain">The gap is three frames, and identical settings gave a spread of eleven points earlier. A difference inside the seed spread tells you nothing about the settings.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p><code>dense</code> computes one number per row of <code>w</code> before it adds the bias. Which function from <a href="0003-borrow-dont-take.html">lesson 3</a> computes that number?</p>
+    <button><code>norm</code></button>
+    <button><code>cosine</code></button>
+    <button><code>dot</code></button>
+    <button><code>scale</code></button>
+    <p class="explain">Lesson 3, spaced retrieval: multiply matching positions and add. A layer is one dot product per output, plus a bias. That is why the Rust version in lesson 36 will look familiar.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li><strong>Day 58.</strong> Add <code>tests/test_predict.py</code>: <code>dense</code> on a layer you can work out by hand; <code>softmax([1000.0, 1000.0])</code> is <code>[0.5, 0.5]</code> and does not overflow; a hand-made two-layer <code>model</code> dict gives the label you expect.</li>
+  <li><strong>Day 58.</strong> Run 1 on your own data, then the weights listing. Write one sentence in <code>NOTES.md</code> on what your logistic regression leans on. It may not be <code>face_size</code>.</li>
+  <li><strong>Day 59.</strong> MLP runs on your own data: three seeds at the default, then one change at a time (<code>--alpha</code>, then <code>--hidden 8</code> or <code>32</code>), three seeds each. Copy <code>runs.jsonl</code> into a README table with the mean and the range per setting.</li>
+  <li><strong>Day 59.</strong> Export the setting you chose with seed 0, and save the file lesson 36 needs: <code>uv run python -m mirror.predict --save-parity</code> writes <code>data/parity.json</code>, the first 100 val rows with the probabilities <code>predict.py</code> gave them.</li>
+  <li><strong>Done when:</strong> <code>model.json</code> exists, the export prints a largest difference below 1e-9, and the README table has rows for majority, rule, logistic regression and the MLP, all on val, all from <code>mirror.score</code>. Leave test alone.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The scikit-learn guide to <a href="https://scikit-learn.org/stable/modules/neural_networks_supervised.html">neural network models</a> is the primary source. Read the sections on classification and on regularisation; it shows what <code>coefs_</code> holds and what <code>alpha</code> does to a decision boundary. Skip the mathematics section unless you are curious.</p>
+
+<p>The <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a> has the <code>model.json</code> layout and the forward pass on one page.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the parity number is not tiny, a run prints a convergence warning, or your MLP is worse than your rule, ask in the chat. When you finish, send me your <code>runs.jsonl</code> and your best model's score table. Next is <a href="0034-evaluate-and-read-the-errors.html">lesson 34: evaluate and read the errors</a>.</p>
+  <p><button class="mark-done" data-lesson="0033">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/progress.js"></script>
+</body>
+</html>

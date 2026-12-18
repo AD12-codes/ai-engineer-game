@@ -1,4 +1,6 @@
-// Lesson 38, challenge 1: counters that many threads can bump, and the text /metrics returns.
+// Lesson 38, challenge 1: counters that many threads can bump, the text /metrics returns,
+// and a guard that counts open connections.
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -6,31 +8,55 @@ use std::time::Duration;
 /// `#[derive(Default)]` gives `Metrics::default()` with every counter at zero.
 #[derive(Default)]
 pub struct Metrics {
-    requests: AtomicU64,
-    errors: AtomicU64,
-    prompt_tokens: AtomicU64,
-    completion_tokens: AtomicU64,
-    generation_micros: AtomicU64,
+    frames: AtomicU64,
+    dropped: AtomicU64,
+    predictions: AtomicU64,
+    predict_nanos: AtomicU64,
+    connections: AtomicU64,
 }
 
 impl Metrics {
-    /// A generation that worked: one more request, its tokens, and how long it took.
-    pub fn record_ok(&self, prompt_tokens: u32, completion_tokens: u32, took: Duration) {
-        todo!("four fetch_add calls; note that this takes &self, not &mut self")
+    /// One frame arrived on a WebSocket.
+    pub fn frame(&self) {
+        todo!("fetch_add; note that this takes &self, not &mut self")
     }
 
-    /// A generation that failed: it still counts as a request.
-    pub fn record_error(&self) {
-        todo!("bump requests and errors")
+    /// `n` frames were overwritten before anyone classified them.
+    pub fn dropped(&self, n: u64) {
+        todo!("add n")
     }
 
-    /// Completion tokens divided by generation seconds; 0.0 when no time has been recorded.
-    pub fn tokens_per_second(&self) -> f64 {
-        todo!("load both counters, turn microseconds into seconds, guard the division")
+    /// One call to the model, and how long it took.
+    pub fn predicted(&self, took: Duration) {
+        todo!("one more prediction, and its time in nanoseconds")
+    }
+
+    /// Average prediction time in microseconds; 0.0 when there have been none.
+    pub fn mean_predict_micros(&self) -> f64 {
+        todo!("load both counters, guard the division, nanoseconds to microseconds")
     }
 
     /// The Prometheus text format: a `# TYPE name kind` line, then `name value`.
     pub fn render(&self) -> String {
-        todo!("six metrics, twelve lines, each ending in a newline")
+        todo!("nine lines, each ending in a newline")
+    }
+}
+
+/// Holding one of these means "a WebSocket is open".
+pub struct ConnectionGuard {
+    metrics: Arc<Metrics>,
+}
+
+impl ConnectionGuard {
+    /// Count one more open connection and keep hold of the metrics.
+    pub fn new(metrics: Arc<Metrics>) -> Self {
+        todo!("connections + 1, then build the guard")
+    }
+}
+
+/// Runs when the guard goes out of scope, however the function ends.
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        // TODO: connections - 1
     }
 }

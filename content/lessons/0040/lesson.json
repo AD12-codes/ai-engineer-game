@@ -1,11 +1,11 @@
 {
   "title": "Design a support chatbot",
-  "summary": "A timed system design drill: clarify, estimate in tokens, draw the architecture, then defend retrieval, routing, evaluation and cost with numbers from your own three projects.",
+  "summary": "A timed system design drill: clarify, estimate in tokens, draw the architecture, then defend retrieval, routing, evaluation and cost with numbers from vecsearch, ragdocs, nod and mirror.",
   "concepts": [
     "requirements before boxes",
     "estimating in tokens",
     "workflow against agent",
-    "routing and human handover",
+    "a small model in front of a large one",
     "tools scoped by the server",
     "cost levers and failure modes"
   ],
@@ -69,23 +69,23 @@
       "q": "The interviewer asks: \"Why not make the whole bot an agent that decides its own steps?\" Which answer matches the worked design?",
       "options": [
         "Agents cannot call tools reliably, so the order lookups in the prompt would be impossible",
-        "An agent would need its own fine-tuned model, and fine-tuning is out of scope for version one",
+        "An agent would need a far larger model, and the cost estimate has no room for one",
         "A workflow is always cheaper and faster, so agents should be avoided in every production design",
         "Most of the job is a fixed path that code can orchestrate and test; keep a bounded loop for the part that needs it"
       ],
       "answer": 3,
-      "explain": "Anthropic's distinction is that workflows orchestrate models and tools through predefined code paths, while agents direct their own steps. A support bot's paths are known in advance, so a workflow is simpler, easier to evaluate and harder to hijack. A loop is justified where the steps cannot be listed beforehand, such as a multi-step order investigation, and then it gets a step limit. The other options are false as stated: agents are defined by tool use, need no fine-tuning, and \"always\" is not a design argument."
+      "explain": "Anthropic's distinction is that workflows orchestrate models and tools through predefined code paths, while agents direct their own steps. A support bot's paths are known in advance, so a workflow is simpler, easier to evaluate and harder to hijack. A loop is justified where the steps cannot be listed beforehand, such as a multi-step order investigation, and then it gets a step limit. The other options are false as stated: agents are defined by tool use, need no special model, and \"always\" is not a design argument."
     },
     {
-      "q": "During a traffic peak the small triage model returns text that is not valid JSON for one message. According to the worked design, what should the orchestrator do with that message?",
+      "q": "In the worked design a small classifier labels every message, and a message it is unsure about is sent to the large model for its label. During a traffic peak the small classifier's service is down. What should the orchestrator do?",
       "options": [
-        "Treat it as an unknown intent and take the safe path, with a timeout on every call",
-        "Retry the triage call until it returns valid JSON",
-        "Assume the most common intent and call the matching tool",
-        "Return a 500 to the chat client so the user can send the message again"
+        "Let the large model label the message; if that fails too, treat it as an unknown intent and take the safe path",
+        "Retry the small classifier until it answers, because the large model is too dear to use for labelling",
+        "Assume the most common intent and call the matching tool, so that the user is not kept waiting",
+        "Return a 500 to the chat client, so that the user can send the message again a little later"
       ],
       "answer": 0,
-      "explain": "The failure list in the worked answer says: small model returns invalid JSON, treat as unknown intent and take the safe path. One bad label must not take the conversation down or trigger an action. Retrying in a loop adds latency at the worst moment and, at temperature 0, returns the same text. Guessing an intent and calling a tool on the guess is exactly the unsafe path. A 500 pushes a model problem onto the user."
+      "explain": "The failure list in the worked answer says: small classifier down or unsure, the large model labels the message; both unavailable, treat it as an unknown intent and take the safe path. This is what you built in lesson 39: a failing dependency is a value the caller reads, with a fallback, never an exception that ends the conversation. Retrying in a loop adds latency at the worst moment. Guessing an intent and calling a tool on the guess is exactly the unsafe path. A 500 pushes a model problem onto the user."
     },
     {
       "q": "In the worked architecture the orchestrator is stateless, and conversation history lives in a store keyed by conversation id. What does that buy you?",

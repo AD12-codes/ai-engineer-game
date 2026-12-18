@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 29 · Ears and a voice</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 29 · Week 8, day 49 · about 45 minutes</div>
+  <h1>Ears and a voice</h1>
+  <p class="lede">Nod can think and use tools, but you still type to it. Today you speak to a browser page and it answers aloud, and you measure the one number a voice product lives by: how long the silence lasts before the first sound.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Browser: mic and speaker</span><i>→</i>
+  <span class="now">Voice turn: end of turn, speech to text, text to speech</span><i>→</i>
+  <span>Agent loop</span><i>→</i>
+  <span>Tools and MCP</span><i>→</i>
+  <span>Traces and evals</span><i>→</i>
+  <span>Thumbs-up</span>
+</div>
+
+<p>Nothing inside <code>run_agent</code> changes today. You put three things around it: something that decides when you have stopped talking, a function that turns audio into text, and a function that turns text into audio. Writes stay refused in voice mode until <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>, because the default <code>confirm</code> from <a href="0025-stop-confirm-and-structure.html">lesson 25</a> still says no.</p>
+
+<p><strong>Your win today:</strong> you ask the page a question out loud, you hear Nod answer, and a line under the answer shows the time to first audio, split into its three parts.</p>
+
+<h2>1. The browser has the microphone</h2>
+
+<p>Your Python runs inside WSL2, where a microphone is hard to reach. A browser on Windows reaches it in one call, and it can open a page served from WSL2: Microsoft's networking guide says a Linux app can be reached from a Windows browser "using localhost (just like you normally would)" (<a href="https://learn.microsoft.com/en-us/windows/wsl/networking">WSL networking</a>). The browser only hands out a microphone to a secure context, and localhost counts: "A secure context is, in short, a page loaded using HTTPS or the file:/// URL scheme, or a page loaded from localhost" (<a href="https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia">MDN: getUserMedia</a>). So the page captures, and a WebSocket carries the audio to Python.</p>
+
+<p>One audio format is used everywhere on the way in: <strong>16 kHz, mono, signed 16-bit samples, in frames of 320 samples</strong>. That is 20 ms and 640 bytes per frame, 50 frames a second. An <code>AudioWorklet</code> on the browser's audio thread builds those frames; it receives the sound in blocks, and "audio data blocks are always 128 frames long" (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AudioWorkletProcessor/process">MDN: process()</a>), so it collects them until it has 320.</p>
+
+<p>On the Python side a frame arrives as <code>bytes</code>. Turning bytes into numbers is the one new Python idea here:</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>// a view over the same memory
+const samples = new Int16Array(buffer);
+samples.length; // 320</code></pre>
+</div>
+<div><span class="cap">Python</span>
+<pre><code>import struct
+# "&lt;" little-endian, 320 of "h" (int16)
+samples = struct.unpack("&lt;320h", frame)
+len(samples)  # 320, a tuple of ints</code></pre>
+</div>
+</div>
+
+<h2>2. Where does a turn end?</h2>
+
+<p>There is no Enter key in speech. Deciding that you have finished is called <em>endpointing</em>, and the simplest version uses loudness alone. The loudness of a frame is its root mean square (RMS): square every sample, take the mean, take the square root. A quiet room gives an RMS of a few tens to a few hundred; speech gives thousands. Three numbers turn that into turns:</p>
+
+<table>
+<tr><th>Setting</th><th>Default</th><th>What it prevents</th></tr>
+<tr><td><code>threshold</code></td><td>500</td><td>The room's hum counting as speech</td></tr>
+<tr><td><code>min_speech_ms</code></td><td>200</td><td>A click or a cough starting a turn: it takes 10 loud frames in a row</td></tr>
+<tr><td><code>hangover_ms</code></td><td>600</td><td>A pause for breath ending a turn: it takes 30 quiet frames in a row</td></tr>
+</table>
+
+<p>The hangover is a cost you choose. Every answer starts at least 600 ms after your last word, before any model has been called. Make it shorter and Nod cuts you off; you will do that on purpose below.</p>
+
+<h2>3. One function to hear, one to speak</h2>
+
+<p>OpenAI's guide calls this design a chained voice pipeline: "Use the chained path when you want to inspect or transform text between speech recognition, your agent, and speech generation" (<a href="https://developers.openai.com/api/docs/guides/voice-agents">OpenAI: voice agents</a>). You want exactly that, because your loop, its step limit and its confirmation sit in the middle. Each end goes behind one function, so tests can pass a fake and the rest of the code never learns which provider is behind it.</p>
+
+<p><code>speak</code> does not return the audio. It <em>yields</em> it, one chunk at a time, so the first chunk can be on its way to your ears while the rest is still being made. A Python function with <code>yield</code> in it is a generator, the same idea as <code>function*</code>:</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>function* speak(text: string):
+    Generator&lt;Uint8Array&gt; {
+  for (const event of connection)
+    yield decode(event.delta);
+}
+for (const chunk of speak("Hi")) send(chunk);</code></pre>
+</div>
+<div><span class="cap">Python</span>
+<pre><code>def speak(text: str) -&gt; Iterator[bytes]:
+    for event in connection:
+        yield decode(event.delta)
+
+
+for chunk in speak("Hi"):
+    send(chunk)</code></pre>
+</div>
+</div>
+
+<p class="note"><strong>Model names, looked up on 18 December 2026.</strong> Speech to text: <code>gpt-transcribe</code> on <code>POST /v1/audio/transcriptions</code> (<a href="https://developers.openai.com/api/docs/guides/speech-to-text">file transcription guide</a>). Text to speech is where the ground moved. The speech guide says: "The tts-1, tts-1-hd, and gpt-4o-mini-tts models are deprecated and will shut down on January 6, 2027" (<a href="https://developers.openai.com/api/docs/guides/text-to-speech">text to speech guide</a>), which is before the day this lesson is planned for, and it names <code>gpt-realtime-2.1-mini</code> on the Realtime API as the replacement. So <code>speak</code> below opens a Realtime session, sends text and asks for audio. These ids will change again. They live in <code>.env</code>, and the <a href="https://developers.openai.com/api/docs/deprecations">deprecations page</a> is where you check them.</p>
+
+<h2>4. The latency budget</h2>
+
+<p>The same guide gives the rule for measuring: "Measure how long callers wait for a useful spoken answer." From the moment the endpointer says the turn is over, three things happen in a row before you hear anything:</p>
+
+<table>
+<tr><th>Part</th><th>What it is</th><th>What moves it</th></tr>
+<tr><td><code>stt_ms</code></td><td>audio to transcript</td><td>length of the audio, the model</td></tr>
+<tr><td><code>agent_ms</code></td><td>transcript to final answer</td><td>number of model calls and tool calls</td></tr>
+<tr><td><code>tts_first_ms</code></td><td>answer to the first chunk of audio</td><td>opening the session, the length of the first piece of text</td></tr>
+</table>
+
+<p><strong>Time to first audio</strong> is their sum, and the person also sat through the hangover before it. Two tricks cut the wait without a faster model. Split the answer into sentences and speak the first one at once, so the first audio does not wait for the whole answer to be turned into sound. And let the person interrupt: when the page hears speech while Nod is talking, it stops the playback and tells the server. That is called <em>barge-in</em>.</p>
+
+<h2>Build it</h2>
+
+<p>Versions used: Python 3.14, fastapi 0.168.3, uvicorn 0.58.0, openai 3.73.0 (with websockets 17.4), pydantic 2.14.4. Everything marked Expected is pasted from a real run. Nothing here could call OpenAI or hear a microphone where it was written, so each step says how far it was checked.</p>
+
+<ol class="steps">
+
+<li>
+<p>In <code>nod/</code>, add the packages and the settings. Add <code>.env</code> to <code>.gitignore</code> before you put a key in it.</p>
+<pre><code>uv add fastapi "uvicorn[standard]" "openai[realtime]"
+mkdir web</code></pre>
+<pre><code># .env  (never committed)
+OPENAI_API_KEY=sk-...
+STT_MODEL=gpt-transcribe
+TTS_MODEL=gpt-realtime-2.1-mini
+TTS_VOICE=marin</code></pre>
+<p>Keep your <code>AWS_REGION</code> and <code>BEDROCK_MODEL_ID</code> lines in the same file. <code>uv run --env-file .env ...</code> loads it.</p>
+</li>
+
+<li>
+<p>Create <code>nod/endpoint.py</code>. <code>rms</code> is given.</p>
+<pre><code>"""Decide where a spoken turn starts and ends, from loudness alone."""
+import math
+
+
+def rms(samples: list[int]) -&gt; float:
+    """Root mean square: the loudness of one frame. 0.0 for an empty frame."""
+    if not samples:
+        return 0.0
+    return math.sqrt(sum(s * s for s in samples) / len(samples))</code></pre>
+<p>Now write the class yourself. The signature:</p>
+<pre><code>class Endpointer:
+    def __init__(self, threshold: float = 500.0, min_speech_ms: int = 200,
+                 hangover_ms: int = 600, frame_ms: int = 20): ...
+
+    def feed(self, samples: list[int]) -&gt; str: ...</code></pre>
+<p>Rules for <code>feed</code>, which is called once per frame and returns one of three strings:</p>
+<ul>
+  <li>A frame is loud when its <code>rms</code> is at or above <code>threshold</code>.</li>
+  <li>Outside a turn it returns <code>"silence"</code>. A turn starts on the frame that completes <code>min_speech_ms</code> of loud frames in a row; that frame returns <code>"speech"</code>. One quiet frame resets the count.</li>
+  <li>Inside a turn it returns <code>"speech"</code>, for quiet frames too. The turn ends on the frame that completes <code>hangover_ms</code> of quiet frames in a row; that frame returns <code>"end_of_turn"</code>. One loud frame resets the count.</li>
+  <li><code>"end_of_turn"</code> comes exactly once per turn. The next frame is <code>"silence"</code> again.</li>
+</ul>
+<p>It is a state machine with two states and two counters. Give it a real attempt before you open the solution.</p>
+<details><summary>Compare with my version</summary>
+<pre><code>class Endpointer:
+    def __init__(self, threshold: float = 500.0, min_speech_ms: int = 200,
+                 hangover_ms: int = 600, frame_ms: int = 20):
+        self.threshold = threshold
+        self.start_frames = min_speech_ms // frame_ms  # loud frames in a row that start a turn
+        self.end_frames = hangover_ms // frame_ms      # quiet frames in a row that end one
+        self.in_turn = False
+        self.loud = 0
+        self.quiet = 0
+
+    def feed(self, samples: list[int]) -&gt; str:
+        loud = rms(samples) &gt;= self.threshold
+        if not self.in_turn:
+            self.loud = self.loud + 1 if loud else 0
+            if self.loud &lt; self.start_frames:
+                return "silence"
+            self.in_turn, self.loud, self.quiet = True, 0, 0
+            return "speech"
+        self.quiet = 0 if loud else self.quiet + 1
+        if self.quiet &lt; self.end_frames:
+            return "speech"
+        self.in_turn, self.quiet = False, 0
+        return "end_of_turn"</code></pre>
+</details>
+<p>Check it with made-up frames. Create <code>scripts/try_endpoint.py</code> and run <code>uv run python -m scripts.try_endpoint</code>.</p>
+<pre><code>from nod.endpoint import Endpointer, rms
+
+LOUD = [3000, -3000] * 160  # one 20 ms frame of "speech"
+QUIET = [40, -40] * 160     # the room
+print("rms:", rms(LOUD), rms(QUIET))
+
+frames = [QUIET] * 5 + [LOUD] * 3 + [QUIET] * 5      # a click
+frames += [LOUD] * 40 + [QUIET] * 10 + [LOUD] * 20   # a sentence with a breath in it
+frames += [QUIET] * 40
+
+endpointer = Endpointer()
+previous = None
+for n, frame in enumerate(frames):
+    state = endpointer.feed(frame)
+    if state != previous:
+        print(f"{n * 20:5d} ms  {state}")
+        previous = state</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>rms: 3000.0 40.0
+    0 ms  silence
+  440 ms  speech
+ 2240 ms  end_of_turn
+ 2260 ms  silence</code></pre>
+<p>The click at 100 ms started nothing. The sentence began at 260 ms and the turn was declared on its tenth loud frame, the one that starts at 440 ms. The 200 ms breath inside it changed nothing.</p>
+</li>
+
+<li>
+<p>Create <code>nod/stt.py</code>. The API wants a file, so the raw samples get a WAV header from the standard library's <code>wave</code> module, in memory.</p>
+<pre><code>"""Speech to text. This is the only file that knows how the transcription API is called."""
+import io
+import os
+import wave
+
+from pydantic import BaseModel
+
+SAMPLE_RATE = 16_000  # mono, signed 16-bit: two bytes per sample
+
+_client = None
+
+
+class Transcript(BaseModel):
+    text: str
+    seconds: float  # how much audio was sent: this is what you pay for
+
+
+def pcm_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -&gt; bytes:
+    """Put a WAV header in front of raw PCM, in memory."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def transcribe(pcm: bytes) -&gt; Transcript:
+    global _client
+    if _client is None:
+        from openai import OpenAI
+        _client = OpenAI()  # reads OPENAI_API_KEY
+    result = _client.audio.transcriptions.create(
+        model=os.environ["STT_MODEL"],
+        file=("turn.wav", pcm_to_wav(pcm), "audio/wav"),
+    )
+    return Transcript(text=result.text.strip(), seconds=len(pcm) / 2 / SAMPLE_RATE)</code></pre>
+<p>How far this was checked: I ran it against a small stand-in server on my own machine. The request reached <code>/v1/audio/transcriptions</code> with the model name and a valid 16 kHz mono WAV, and the reply was parsed. It has not called OpenAI.</p>
+</li>
+
+<li>
+<p>Create <code>nod/tts.py</code>.</p>
+<pre><code>"""Text to speech. This is the only file that knows how speech is generated."""
+import base64
+import os
+from collections.abc import Iterator
+
+SAMPLE_RATE_OUT = 24_000  # what the API sends back: mono, signed 16-bit
+
+INSTRUCTIONS = (
+    "You are a text-to-speech engine. Read the user's message aloud exactly as written, "
+    "in a calm, clear voice. Do not answer it, do not add words and do not leave any out."
+)
+
+_client = None
+
+
+def speak(text: str) -&gt; Iterator[bytes]:
+    """Yield PCM audio for `text`, chunk by chunk, as the API produces it."""
+    global _client
+    if _client is None:
+        from openai import OpenAI
+        _client = OpenAI()
+    with _client.realtime.connect(model=os.environ["TTS_MODEL"]) as connection:
+        connection.session.update(session={
+            "type": "realtime",
+            "instructions": INSTRUCTIONS,
+            "output_modalities": ["audio"],
+            "audio": {"output": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_OUT},
+                                 "voice": os.environ.get("TTS_VOICE", "marin")}},
+        })
+        connection.conversation.item.create(item={
+            "type": "message", "role": "user",
+            "content": [{"type": "input_text", "text": text}],
+        })
+        connection.response.create()
+        for event in connection:
+            if event.type == "response.output_audio.delta":
+                yield base64.b64decode(event.delta)
+            elif event.type == "response.output_audio_transcript.done":
+                if event.transcript.strip() != text.strip():
+                    print(f"tts said something else: {event.transcript!r} for {text!r}")
+            elif event.type == "error":
+                raise RuntimeError(f"Realtime API error: {event.error.message}")
+            elif event.type == "response.done":
+                return</code></pre>
+<p>Three things to notice. The audio that comes back is 24 kHz, not 16: input and output formats are separate, and the page will play 24 kHz. A Realtime model is a conversational model that you are telling to read, so it can paraphrase; the session also returns a transcript of what it actually said, and the function prints a line when that differs from what you sent. And every call opens a new connection, which costs time you will measure today.</p>
+<p>How far this was checked: against a stand-in WebSocket server, with the real SDK. The three events went out in this order (<code>session.update</code>, <code>conversation.item.create</code>, <code>response.create</code>), the audio chunks came back out of the generator, and the mismatch line printed when the stand-in said something else. It has not called OpenAI, so expect to adjust it on first contact. The event names are from the <a href="https://developers.openai.com/api/docs/guides/realtime-conversations">Realtime conversations guide</a>.</p>
+</li>
+
+<li>
+<p>Create <code>nod/voice.py</code>. The three paid calls are parameters with the real functions as defaults, the same pattern as <code>model=call_model</code> in <code>run_agent</code>. The clock is a parameter too, so a test can own the time.</p>
+<pre><code>"""One spoken turn: audio in, transcript, agent, audio out, and how long each part took."""
+import re
+import time
+from collections.abc import Callable, Iterator
+
+from pydantic import BaseModel
+
+from nod.agent import AgentResult, run_agent
+from nod.stt import Transcript, transcribe
+from nod.tools import ToolRegistry
+from nod.tts import speak
+
+_SENTENCE_END = re.compile(r"(?&lt;=[.!?])\s+")
+
+
+def split_sentences(text: str) -&gt; list[str]:
+    """Split after . ! or ? when whitespace follows. "3.5 hours" stays whole."""
+    return [part.strip() for part in _SENTENCE_END.split(text.strip()) if part.strip()]
+
+
+class Timings(BaseModel):
+    stt_ms: int        # end of the user's turn -&gt; transcript
+    agent_ms: int      # transcript -&gt; final answer
+    tts_first_ms: int  # final answer -&gt; first chunk of audio (0 if nothing was spoken)
+    total_ms: int      # end of the user's turn -&gt; last chunk of audio sent
+
+    @property
+    def first_audio_ms(self) -&gt; int:
+        """Time to first audio: how long the user waits in silence."""
+        return self.stt_ms + self.agent_ms + self.tts_first_ms
+
+
+class VoiceTurn(BaseModel):
+    transcript: str
+    answer: str
+    timings: Timings
+
+
+def voice_turn(
+    pcm: bytes,
+    tools: ToolRegistry,
+    *,
+    transcribe: Callable[[bytes], Transcript] = transcribe,
+    run: Callable[[str, ToolRegistry], AgentResult] = run_agent,
+    speak: Callable[[str], Iterator[bytes]] = speak,
+    on_audio: Callable[[bytes], None] = lambda chunk: None,
+    should_stop: Callable[[], bool] = lambda: False,
+    clock: Callable[[], float] = time.perf_counter,
+) -&gt; VoiceTurn:
+    def ms(start: float, end: float) -&gt; int:
+        return round((end - start) * 1000)
+
+    started = clock()
+    heard = transcribe(pcm)
+    after_stt = clock()
+    if not heard.text:  # a cough or a door: do not pay a model to answer it
+        return VoiceTurn(transcript="", answer="",
+                         timings=Timings(stt_ms=ms(started, after_stt), agent_ms=0, tts_first_ms=0,
+                                         total_ms=ms(started, after_stt)))
+
+    answer = run(heard.text, tools).answer
+    after_agent = clock()
+
+    first_audio = None
+    for sentence in split_sentences(answer):
+        for chunk in speak(sentence):
+            if should_stop():  # barge-in: the user started talking
+                break
+            if first_audio is None:
+                first_audio = clock()
+            on_audio(chunk)
+        if should_stop():
+            break
+
+    return VoiceTurn(transcript=heard.text, answer=answer, timings=Timings(
+        stt_ms=ms(started, after_stt),
+        agent_ms=ms(after_stt, after_agent),
+        tts_first_ms=ms(after_agent, first_audio) if first_audio is not None else 0,
+        total_ms=ms(started, clock()),
+    ))</code></pre>
+<p>Try it with fakes and a clock that only moves when a fake says so. Create <code>scripts/try_voice.py</code>:</p>
+<pre><code>from nod.agent import AgentResult
+from nod.stt import Transcript
+from nod.tools import ToolRegistry
+from nod.voice import voice_turn
+
+now = 0.0  # a clock that only moves when a fake says so
+
+
+def wait(ms: int) -&gt; None:
+    global now
+    now += ms / 1000
+
+
+def fake_transcribe(pcm: bytes) -&gt; Transcript:
+    wait(300)
+    return Transcript(text="How many tasks are open?", seconds=len(pcm) / 2 / 16000)
+
+
+def fake_run(task: str, tools: ToolRegistry) -&gt; AgentResult:
+    wait(1200)
+    return AgentResult(answer="Six tasks are open. The next one is due on Wednesday.", steps=[],
+                       stopped_reason="final_answer", input_tokens=0, output_tokens=0)
+
+
+def fake_speak(sentence: str):
+    wait(250)  # the API thinking before the first chunk
+    yield b"\x00\x00" * 2400
+    wait(400)
+    yield b"\x00\x00" * 2400
+
+
+def heard(chunk: bytes) -&gt; None:
+    print(f"  audio at {now * 1000:.0f} ms: {len(chunk)} bytes")
+
+
+turn = voice_turn(b"\x00\x00" * 32000, ToolRegistry(), transcribe=fake_transcribe, run=fake_run,
+                  speak=fake_speak, on_audio=heard, clock=lambda: now)
+t = turn.timings
+print(turn.transcript, "-&gt;", turn.answer)
+print(f"stt {t.stt_ms} ms + agent {t.agent_ms} ms + tts {t.tts_first_ms} ms"
+      f" = first audio after {t.first_audio_ms} ms (total {t.total_ms} ms)")</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>  audio at 1750 ms: 4800 bytes
+  audio at 2150 ms: 4800 bytes
+  audio at 2400 ms: 4800 bytes
+  audio at 2800 ms: 4800 bytes
+How many tasks are open? -&gt; Six tasks are open. The next one is due on Wednesday.
+stt 300 ms + agent 1200 ms + tts 250 ms = first audio after 1750 ms (total 2800 ms)</code></pre>
+<p>Two sentences, so two calls to <code>speak</code>, two chunks each. The last line is the one your page will show.</p>
+</li>
+
+<li>
+<p>Create <code>nod/fakes.py</code>, so that the page can be tried without spending anything, and <code>nod/server.py</code>.</p>
+<pre><code>"""Stand-ins for the three paid calls, so the page can be tested for free."""
+import math
+import struct
+from collections.abc import Iterator
+
+from nod.agent import AgentResult
+from nod.stt import SAMPLE_RATE, Transcript
+from nod.tools import ToolRegistry
+from nod.tts import SAMPLE_RATE_OUT
+
+
+def fake_transcribe(pcm: bytes) -&gt; Transcript:
+    seconds = len(pcm) / 2 / SAMPLE_RATE
+    return Transcript(text=f"I heard {seconds:.1f} seconds of audio.", seconds=seconds)
+
+
+def fake_run(task: str, tools: ToolRegistry) -&gt; AgentResult:
+    return AgentResult(answer=f"{task} This is a fake answer. It has three sentences.", steps=[],
+                       stopped_reason="end_turn", input_tokens=0, output_tokens=0)
+
+
+def fake_speak(text: str) -&gt; Iterator[bytes]:
+    """A beep, 50 ms per character, in 100 ms chunks. Longer sentence, longer beep."""
+    total = int(SAMPLE_RATE_OUT * 0.05 * len(text))
+    samples = [int(6000 * math.sin(2 * math.pi * 440 * n / SAMPLE_RATE_OUT)) for n in range(total)]
+    step = SAMPLE_RATE_OUT // 10
+    for start in range(0, total, step):
+        chunk = samples[start:start + step]
+        yield struct.pack(f"&lt;{len(chunk)}h", *chunk)</code></pre>
+<pre><code>"""The voice server: frames in over a WebSocket, audio out over the same one."""
+import asyncio
+import functools
+import json
+import os
+import struct
+import threading
+from collections import deque
+
+from fastapi import FastAPI, WebSocket
+from fastapi.staticfiles import StaticFiles
+
+from nod.agent import run_agent
+from nod.endpoint import Endpointer
+from nod.stt import transcribe
+from nod.tools import default_registry
+from nod.tts import speak
+from nod.voice import voice_turn
+
+FRAME_BYTES = 640  # 320 samples of 2 bytes: 20 ms at 16 kHz
+PREROLL_FRAMES = 20  # the 200 ms the endpointer needed to be sure, and 200 ms before that
+
+
+def create_app(transcribe=transcribe, run=run_agent, speak=speak) -&gt; FastAPI:
+    app = FastAPI()
+
+    @app.websocket("/ws")
+    async def ws(sock: WebSocket) -&gt; None:
+        await sock.accept()
+        loop = asyncio.get_running_loop()
+        endpointer = Endpointer()
+        preroll: deque[bytes] = deque(maxlen=PREROLL_FRAMES)
+        turn_audio = bytearray()
+        stop = threading.Event()
+        running: asyncio.Task | None = None
+
+        def send_audio(chunk: bytes) -&gt; None:
+            # Called from the worker thread; the socket lives on the event loop (lesson 28).
+            asyncio.run_coroutine_threadsafe(sock.send_bytes(chunk), loop).result()
+
+        async def run_turn(pcm: bytes) -&gt; None:
+            await sock.send_text(json.dumps({"type": "state", "value": "thinking"}))
+            turn = await asyncio.to_thread(
+                voice_turn, pcm, default_registry(), transcribe=transcribe, run=run, speak=speak,
+                on_audio=send_audio, should_stop=stop.is_set)
+            t = turn.timings
+            print(f"stt {t.stt_ms} ms + agent {t.agent_ms} ms + tts {t.tts_first_ms} ms"
+                  f" = first audio after {t.first_audio_ms} ms (total {t.total_ms} ms)")
+            await sock.send_text(json.dumps({"type": "turn", **turn.model_dump(),
+                                             "first_audio_ms": t.first_audio_ms}))
+
+        while True:
+            message = await sock.receive()
+            if message["type"] == "websocket.disconnect":
+                stop.set()
+                return
+            if message.get("text") is not None:
+                if json.loads(message["text"]).get("type") == "barge_in":
+                    stop.set()
+                continue
+            frame = message["bytes"]
+            if len(frame) != FRAME_BYTES:
+                continue
+            state = endpointer.feed(list(struct.unpack("&lt;320h", frame)))
+            if state == "silence":
+                preroll.append(frame)
+                continue
+            if not turn_audio:  # the turn has just started
+                turn_audio.extend(b"".join(preroll))
+                preroll.clear()
+                await sock.send_text(json.dumps({"type": "state", "value": "speech"}))
+            turn_audio.extend(frame)
+            if state == "end_of_turn":
+                pcm = bytes(turn_audio)
+                turn_audio.clear()
+                if running is not None and not running.done():
+                    stop.set()  # one turn at a time: the new one replaces the old one
+                    await running
+                stop.clear()
+                running = asyncio.create_task(run_turn(pcm))
+
+    app.mount("/", StaticFiles(directory="web", html=True))
+    return app
+
+
+if os.environ.get("NOD_FAKE"):
+    from nod.fakes import fake_run, fake_speak, fake_transcribe
+    app = create_app(fake_transcribe, fake_run, fake_speak)
+else:
+    app = create_app()</code></pre>
+<p>The agent is ordinary blocking code, so the turn runs in a worker thread and hands each chunk back to the event loop, which owns the socket. That is the bridge from <a href="0028-connect-the-agent-to-mcp.html">lesson 28</a>, pointing the other way. The receive loop stays free while a turn runs, which is what lets a <code>barge_in</code> message get through. The pre-roll matters: the endpointer needs 200 ms to be sure, and without the buffer those 200 ms, your first word, would never reach the transcriber.</p>
+</li>
+
+<li>
+<p>The page is two small files. <code>web/mic-worklet.js</code> runs on the audio thread:</p>
+<pre><code>// Runs on the audio thread. Turns the browser's 128-sample blocks into
+// 20 ms frames of 320 signed 16-bit samples and posts each one to the page.
+class MicFrames extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.frame = new Int16Array(320);
+    this.filled = 0;
+  }
+
+  process(inputs) {
+    const channel = inputs[0][0]; // first input, first channel: Float32Array, -1 to 1
+    if (!channel) return true;    // no microphone data yet
+    for (const sample of channel) {
+      const clipped = Math.max(-1, Math.min(1, sample));
+      this.frame[this.filled++] = Math.round(clipped * 32767);
+      if (this.filled === 320) {
+        this.port.postMessage(this.frame.slice().buffer);
+        this.filled = 0;
+      }
+    }
+    return true; // keep the processor alive
+  }
+}
+
+registerProcessor("mic-frames", MicFrames);</code></pre>
+<p>And <code>web/index.html</code>:</p>
+<pre><code>&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;meta charset="utf-8"&gt;
+&lt;title&gt;Nod&lt;/title&gt;
+&lt;style&gt;
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+  #state { font-weight: 600; }
+  #log p { margin: .3rem 0; }
+  .you { color: #555; }
+  .time { font: 13px ui-monospace, monospace; color: #777; }
+&lt;/style&gt;
+&lt;h1&gt;Nod&lt;/h1&gt;
+&lt;p&gt;&lt;button id="start"&gt;Start listening&lt;/button&gt; &lt;span id="state"&gt;off&lt;/span&gt;&lt;/p&gt;
+&lt;p&gt;This voice is generated by AI.&lt;/p&gt;
+&lt;div id="log"&gt;&lt;/div&gt;
+
+&lt;script type="module"&gt;
+const stateEl = document.querySelector("#state");
+const logEl = document.querySelector("#log");
+const say = (cls, text) =&gt; {
+  const p = document.createElement("p");
+  p.className = cls;
+  p.textContent = text;
+  logEl.prepend(p);
+};
+
+// ---- playback: 24 kHz PCM chunks, queued one after another --------------
+const out = new AudioContext({ sampleRate: 24000 });
+const playing = new Set();
+let playAt = 0;
+
+function play(arrayBuffer) {
+  const pcm = new Int16Array(arrayBuffer);
+  const buffer = out.createBuffer(1, pcm.length, 24000);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i &lt; pcm.length; i++) channel[i] = pcm[i] / 32768;
+  const node = out.createBufferSource();
+  node.buffer = buffer;
+  node.connect(out.destination);
+  playAt = Math.max(playAt, out.currentTime);
+  node.start(playAt);
+  playAt += buffer.duration;
+  playing.add(node);
+  node.onended = () =&gt; playing.delete(node);
+}
+
+function stopPlayback() {
+  for (const node of playing) node.stop();
+  playing.clear();
+  playAt = 0;
+}
+
+// ---- barge-in: loud for 200 ms while Nod is talking ----------------------
+const BARGE_THRESHOLD = 1500; // higher than the server's 500: the speaker leaks into the mic
+let loudFrames = 0;
+
+function rms(samples) {
+  let sum = 0;
+  for (const s of samples) sum += s * s;
+  return Math.sqrt(sum / samples.length);
+}
+
+function checkBargeIn(frame, ws) {
+  if (playing.size === 0) { loudFrames = 0; return; }
+  loudFrames = rms(new Int16Array(frame)) &gt;= BARGE_THRESHOLD ? loudFrames + 1 : 0;
+  if (loudFrames &gt;= 10) {
+    stopPlayback();
+    ws.send(JSON.stringify({ type: "barge_in" }));
+    loudFrames = 0;
+  }
+}
+
+// ---- capture: microphone -&gt; 16 kHz -&gt; worklet -&gt; WebSocket ---------------
+async function start() {
+  await out.resume(); // browsers only allow audio after a click
+  const ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = "arraybuffer";
+  ws.onmessage = (event) =&gt; {
+    if (event.data instanceof ArrayBuffer) return play(event.data);
+    const message = JSON.parse(event.data);
+    if (message.type === "state") stateEl.textContent = message.value;
+    if (message.type === "turn") {
+      stateEl.textContent = "listening";
+      const t = message.timings;
+      say("time", `stt ${t.stt_ms} ms + agent ${t.agent_ms} ms + tts ${t.tts_first_ms} ms = first audio after ${message.first_audio_ms} ms`);
+      say("nod", `Nod: ${message.answer}`);
+      say("you", `You: ${message.transcript}`);
+    }
+  };
+  ws.onclose = () =&gt; { stateEl.textContent = "disconnected"; };
+  await new Promise((resolve, reject) =&gt; { ws.onopen = resolve; ws.onerror = reject; });
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+  });
+  const mic = new AudioContext({ sampleRate: 16000 }); // the browser resamples for us
+  await mic.audioWorklet.addModule("mic-worklet.js");
+  const frames = new AudioWorkletNode(mic, "mic-frames");
+  frames.port.onmessage = (event) =&gt; {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    ws.send(event.data); // 640 bytes: one 20 ms frame
+    checkBargeIn(event.data, ws);
+  };
+  mic.createMediaStreamSource(stream).connect(frames);
+  stateEl.textContent = "listening";
+}
+
+document.querySelector("#start").addEventListener("click", (event) =&gt; {
+  event.target.disabled = true;
+  start().catch((error) =&gt; { stateEl.textContent = `error: ${error.message}`; });
+});
+&lt;/script&gt;
+&lt;/html&gt;</code></pre>
+<p>Asking for an <code>AudioContext</code> at 16,000 Hz makes the browser resample the microphone for you (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/AudioContext">MDN: AudioContext options</a>). The line saying the voice is generated by AI is there because OpenAI's usage policies ask you to tell listeners so (see the note at the top of the text to speech guide).</p>
+</li>
+
+<li>
+<p>First with the fakes. In WSL2:</p>
+<pre><code>NOD_FAKE=1 uv run uvicorn nod.server:app --port 8010</code></pre>
+<p>Open <code>http://localhost:8010</code> in Chrome or Edge on Windows, press the button, allow the microphone and say a sentence. You should see the state go from <code>listening</code> to <code>speech</code> to <code>thinking</code>, hear a beep for each of three fake sentences, and get three lines: what you said (the fake reports how many seconds it heard), the answer, and the timings.</p>
+<p>How far this was checked: I ran this page in a real headless Chromium with a recorded sound file standing in for the microphone. It sent 50 frames a second of exactly 640 bytes, the server found the turn, the audio came back and was queued, and a second burst of sound during playback made the page send <code>barge_in</code>. No human voice and no loudspeaker were involved, so the echo between your speaker and your microphone is untested. Wear headphones for the first try.</p>
+<p>Then the real thing. Start ragdocs if you want document questions, then:</p>
+<pre><code>uv run --env-file .env uvicorn nod.server:app --port 8010</code></pre>
+<p>Ask "How many tasks are open?". I could not run this step. You should hear a spoken answer drawn from <code>desk.db</code>, and both the page and the terminal should show a line of the shape <code>stt … ms + agent … ms + tts … ms = first audio after … ms</code>. Write your first three lines down.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>In <code>scripts/try_endpoint.py</code>, change one line to <code>endpointer = Endpointer(hangover_ms=200)</code>. The sentence in those frames has a 200 ms breath in the middle.</p>
+
+<p><strong>Before you run it:</strong> how many times will <code>end_of_turn</code> be printed, and what would Nod have been sent?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>rms: 3000.0 40.0
+    0 ms  silence
+  440 ms  speech
+ 1240 ms  end_of_turn
+ 1260 ms  silence
+ 1440 ms  speech
+ 1840 ms  end_of_turn
+ 1860 ms  silence</code></pre>
+<p>Twice. The breath ended the first turn, so the agent would have been called with half a question, and again with the other half. Each call costs tokens and the first answer would have talked over you. A short hangover feels fast and behaves badly. Put it back to the default, and remember that those 600 ms are part of every wait you measure today.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>With the defaults, a door slams: 5 loud frames, then quiet. What does <code>feed</code> return for those 5 frames?</p>
+    <button><code>"speech"</code> five times, then silence</button>
+    <button><code>"speech"</code> once, on the fifth</button>
+    <button><code>"silence"</code> for all of them</button>
+    <button><code>"end_of_turn"</code> on the last one</button>
+    <p class="explain">A turn needs 200 ms of loud frames in a row, which is 10 frames. Five is a click, so no turn starts and nothing is sent to a model.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why does <code>speak</code> yield chunks instead of returning all the audio at once?</p>
+    <button>The first sound can play sooner</button>
+    <button>Generators use far less OpenAI credit</button>
+    <button>WebSockets cannot carry any large messages</button>
+    <button>Python functions cannot return raw bytes</button>
+    <p class="explain">The wait a person feels ends at the first chunk. Yielding lets that chunk travel while the rest is still being generated. Cost and message size are not the reason.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>The page shows <code>stt 400 + agent 1900 + tts 300</code>. Which change would cut the wait the most?</p>
+    <button>Splitting the answer into more sentences</button>
+    <button>Sending the audio as larger chunks</button>
+    <button>Lowering the endpointer's loudness threshold slightly</button>
+    <button>Fewer model calls inside the agent</button>
+    <p class="explain">The agent is 1,900 of the 2,600 ms. Sentence splitting only helps the <code>tts</code> part, and the threshold does not appear in this sum at all. Always fix the biggest part first.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 28: why does <code>send_audio</code> use <code>asyncio.run_coroutine_threadsafe</code>?</p>
+    <button>It makes sending the audio faster</button>
+    <button>It runs on a worker thread</button>
+    <button>FastAPI forbids awaiting inside its handlers</button>
+    <button>The socket only accepts text there</button>
+    <p class="explain">Retrieval from <a href="0028-connect-the-agent-to-mcp.html">lesson 28</a>: blocking code runs in a worker thread, the socket belongs to the event loop, and <code>run_coroutine_threadsafe</code> is how a thread asks the loop to do something and waits for it.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Write <code>tests/test_endpoint.py</code> (a click, a breath, <code>end_of_turn</code> exactly once, two turns in a row) and <code>tests/test_voice.py</code> (timings with a fake clock, an empty transcript skips the agent, <code>should_stop</code> ends the audio after one chunk). Add a server test with <code>fastapi.testclient.TestClient</code> and <code>create_app</code> with the fakes: send quiet, loud and quiet frames, expect audio and one <code>turn</code> message.</li>
+<li>Measure your own room. Print <code>rms</code> for three seconds of silence and three of speech, and choose a <code>threshold</code> between them. If the page hears itself, raise <code>BARGE_THRESHOLD</code> or keep the headphones.</li>
+<li>Tell the model it is being read aloud: add to <code>SYSTEM_PROMPT</code> that answers are one to three short sentences with no lists, links or symbols. Then ask ten real questions and put the three timings of each in a table.</li>
+<li>Attack the biggest number. If it is <code>tts</code>, keep one Realtime connection open for the whole turn instead of one per sentence and measure again. If it is <code>agent</code>, count the model calls in the steps.</li>
+<li>Keep spend visible: log <code>Transcript.seconds</code> and the seconds of audio you sent to the page (bytes ÷ 2 ÷ 24,000) per turn, and work out a cost per turn from the <a href="https://developers.openai.com/api/docs/pricing">pricing page</a>. Put the prices in <code>.env</code>, not in code.</li>
+<li><strong>Done when:</strong> ten spoken questions are answered aloud, the tests pass, and your notes have a table of ten time-to-first-audio lines with the median circled.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://developers.openai.com/api/docs/guides/voice-agents">OpenAI: voice agents</a>, which compares the three ways to build one. Yours is the chained pipeline. The others, a Realtime speech-to-speech session and GPT-Live, take speech in and give speech out from one model session. The trade is plain: the wait drops, because there is no separate transcription and no separate speech step, and interruptions are handled for you. In exchange you lose the text in the middle. Your hand-written loop, its step limit, the confirmation and tomorrow's evals on typed transcripts all live in that middle, so know what you would be giving up before you switch. The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the voice pipeline on one screen; <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> covers generators.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the page stays silent, tell me the state it shows and the last line in the terminal, and we will find which of the three parts failed. When you finish, send me your ten timing lines and which part was the biggest. Next is <a href="0030-trace-and-evaluate-the-agent.html">lesson 30: trace and evaluate the agent</a>.</p>
+  <p><button class="mark-done" data-lesson="0029">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

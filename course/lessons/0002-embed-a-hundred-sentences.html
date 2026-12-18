@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 2 · Embed a hundred sentences</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 2 · Week 1, day 2 · about 40 minutes</div>
+  <h1>Embed a hundred sentences</h1>
+  <p class="lede">Your first real Python: a typed script that turns sentences into vectors and writes them as JSON. It is the file the Rust half of this week reads.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>sentences.txt</span><i>→</i>
+  <span class="now">embed.py</span><i>→</i>
+  <span>embeddings.json</span><i>→</i>
+  <span>load</span><i>→</i>
+  <span>cosine</span><i>→</i>
+  <span>top_k</span><i>→</i>
+  <span>CLI</span>
+</div>
+
+<p>An <em>embedding</em> is a list of numbers that stands for the meaning of a piece of text: sentences about the same thing get lists that point in nearly the same direction. Every retrieval system you build in this course starts by making these. Today a small model does it on your laptop, and you write the plumbing around it.</p>
+
+<p><strong>Your win today:</strong> <code>uv run embed.py</code> prints <code>wrote 10 records, 384 dimensions each</code> and leaves an <code>embeddings.json</code> on disk. By tonight the 10 is 100.</p>
+
+<p>You have written small Python scripts. Four things are new: a <code>uv</code> project, type hints, list comprehensions, and the <code>json</code> module.</p>
+
+<h2>1. A uv project is a package.json project</h2>
+
+<table>
+<tr><th>Node</th><th>Python with uv</th></tr>
+<tr><td><code>npm init</code></td><td><code>uv init</code></td></tr>
+<tr><td><code>package.json</code></td><td><code>pyproject.toml</code></td></tr>
+<tr><td><code>package-lock.json</code></td><td><code>uv.lock</code></td></tr>
+<tr><td><code>node_modules/</code></td><td><code>.venv/</code></td></tr>
+<tr><td><code>npm install express</code></td><td><code>uv add fastembed</code></td></tr>
+<tr><td><code>node script.js</code></td><td><code>uv run script.py</code></td></tr>
+</table>
+
+<p><code>uv run</code> first makes sure <code>.venv</code> matches the lockfile, then runs your script inside it, so you never activate anything by hand (<a href="https://docs.astral.sh/uv/guides/projects/">uv: Working on projects</a>).</p>
+
+<h2>2. Type hints are TypeScript types that nobody checks by default</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>function shout(
+  words: string[],
+): string[] {
+  return words.map(
+    (w) =&gt; w.toUpperCase(),
+  );
+}</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>def shout(
+    words: list[str],
+) -&gt; list[str]:
+    return [
+        w.upper() for w in words
+    ]</code></pre></div>
+</div>
+
+<p>Same idea, same places: after each parameter, and after <code>-&gt;</code> for the return value. <code>list[str]</code> is <code>string[]</code>, <code>dict[str, int]</code> is <code>Record&lt;string, number&gt;</code>, <code>str | None</code> is <code>string | null</code>, and <code>-&gt; None</code> is <code>: void</code> (<a href="https://docs.python.org/3/library/typing.html">Python docs: typing</a>).</p>
+
+<p>The difference: TypeScript has a compile step that refuses wrong types. Python has none. The interpreter ignores hints completely; they are for you, your editor, and a separate checker you choose to run. You will see exactly what that means in "Break it on purpose".</p>
+
+<h2>3. A list comprehension is map and filter in one expression</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>names.map((n) =&gt; n.length)
+
+names.filter((n) =&gt; n.length &gt; 1)
+
+names.map((n, i) =&gt; [i, n])</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>[len(n) for n in names]
+
+[n for n in names if len(n) &gt; 1]
+
+list(enumerate(names))</code></pre></div>
+</div>
+
+<p>Read it from the middle: <em>for each n in names</em>, optionally <em>if</em> a test passes, produce the expression on the left (<a href="https://docs.python.org/3/tutorial/datastructures.html#list-comprehensions">Python tutorial 5.1.3</a>). Two helpers appear with it today. <code>enumerate(xs)</code> gives <code>(index, item)</code> pairs. <code>zip(xs, ys)</code> walks two lists in step and gives <code>(x, y)</code> pairs; JavaScript has no built-in for that. With <code>names = ['a', 'bb', 'ccc']</code>:</p>
+
+<pre class="out"><code>[len(n) for n in names]            [1, 2, 3]
+[n for n in names if len(n) &gt; 1]   ['bb', 'ccc']
+list(enumerate(names))             [(0, 'a'), (1, 'bb'), (2, 'ccc')]
+list(zip(names, [1, 2, 3]))        [('a', 1), ('bb', 2), ('ccc', 3)]</code></pre>
+
+<h2>4. json is JSON.stringify and JSON.parse</h2>
+
+<p><code>json.dumps(obj)</code> is <code>JSON.stringify(obj)</code>; <code>json.loads(text)</code> is <code>JSON.parse(text)</code>. A Python <code>dict</code> becomes an object, a <code>list</code> an array, <code>True</code> becomes <code>true</code> and <code>None</code> becomes <code>null</code> (<a href="https://docs.python.org/3/library/json.html">Python docs: json</a>). For files, <code>pathlib.Path</code> does what <code>fs.readFileSync</code> and <code>fs.writeFileSync</code> do: <code>Path("a.txt").read_text()</code> and <code>.write_text(s)</code>.</p>
+
+<h2>Build it</h2>
+
+<p>Type the code. Run after every step.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create the week's repository and the Python project inside it. <code>cargo new</code> comes first because it also creates the git repository; you fill in the Rust side in the next lesson.</p>
+<pre><code>cd ~/learnings/ai-engineer
+cargo new vecsearch
+cd vecsearch
+uv init embed
+cd embed
+uv run main.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>Hello from embed!</code></pre>
+<p>That run created <code>.venv</code> and <code>uv.lock</code>. Delete <code>main.py</code>, and add one line, <code>.venv/</code>, to <code>vecsearch/.gitignore</code> (uv did not write a <code>.gitignore</code> because it found itself inside an existing repository).</p>
+</li>
+
+<li>
+<p>Create <code>sentences.txt</code> with ten lines to start: five about one topic, a blank line, five about another. This is data, so you may paste it.</p>
+<pre><code>The opener hit the first ball for six.
+Rain stopped play after the tenth over.
+The spinner took three wickets before lunch.
+A good yorker is hard to hit.
+The umpire asked for a review.
+
+Soak the dal for thirty minutes before cooking.
+Add the tempering of cumin and garlic at the end.
+A pressure cooker saves time on weeknights.
+Too much turmeric makes the curry bitter.
+Serve the rice hot with a spoon of ghee.</code></pre>
+<p>Now <code>embed.py</code>. The comprehension strips each line and drops the empty one.</p>
+<pre><code>from pathlib import Path
+
+
+def read_sentences(path: Path) -&gt; list[str]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [line.strip() for line in lines if line.strip()]
+
+
+texts = read_sentences(Path("sentences.txt"))
+print(len(texts))
+print(texts[0])</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>10
+The opener hit the first ball for six.</code></pre>
+<p><code>if line.strip()</code> works because an empty string is falsy in Python, as in JavaScript.</p>
+</li>
+
+<li>
+<p>Your turn. Before the real model, write a stand-in so you can test everything else without a download. Requirements:</p>
+<pre><code>def fake_embed(texts: list[str]) -&gt; list[list[float]]:
+    ...</code></pre>
+<ul>
+  <li>One vector per text, each with exactly three floats.</li>
+  <li>The floats are: the length of the text, the number of spaces in it (<code>text.count(" ")</code>), and <code>1.0</code>.</li>
+  <li>One comprehension, no loop statement. <code>float(x)</code> converts an int.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def fake_embed(texts: list[str]) -&gt; list[list[float]]:
+    return [[float(len(text)), float(text.count(" ")), 1.0] for text in texts]</code></pre>
+</details>
+</li>
+
+<li>
+<p>Build the records and write the file. Add <code>import json</code> at the top, delete the three loose lines at the bottom, and add:</p>
+<pre><code>def build_records(texts: list[str], vectors: list[list[float]]) -&gt; list[dict]:
+    return [
+        {"id": i, "text": text, "vector": vector}
+        for i, (text, vector) in enumerate(zip(texts, vectors))
+    ]
+
+
+def main() -&gt; None:
+    texts = read_sentences(Path("sentences.txt"))
+    vectors = fake_embed(texts)
+    records = build_records(texts, vectors)
+    Path("embeddings.json").write_text(json.dumps(records), encoding="utf-8")
+    print(f"wrote {len(records)} records, {len(vectors[0])} dimensions each")
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>wrote 10 records, 3 dimensions each</code></pre>
+<p><code>for i, (text, vector) in enumerate(zip(...))</code> is destructuring, like <code>([i, [text, vector]])</code> in an arrow function's parameters. An f-string, <code>f"...{x}..."</code>, is a template literal. The last two lines mean "run <code>main</code> only when this file is the script being run, not when it is imported". Open <code>embeddings.json</code>; it starts like this:</p>
+<pre class="out"><code>[{"id": 0, "text": "The opener hit the first ball for six.", "vector": [38.0, 7.0, 1.0]}, {"id": 1, ...</code></pre>
+</li>
+
+<li>
+<p>Now the real model. Add the package (I used <code>fastembed</code> 0.9.1):</p>
+<pre><code>uv add fastembed</code></pre>
+<p>Add the import and a constant below the other imports, and the function next to <code>fake_embed</code>:</p>
+<pre><code>from fastembed import TextEmbedding
+
+MODEL_NAME = "BAAI/bge-small-en-v1.5"
+
+
+def embed(texts: list[str]) -&gt; list[list[float]]:
+    model = TextEmbedding(model_name=MODEL_NAME)
+    return [vector.tolist() for vector in model.embed(texts)]</code></pre>
+<p>In <code>main</code>, change <code>fake_embed(texts)</code> to <code>embed(texts)</code> and run. <code>model.embed</code> yields one NumPy array per text; <code>.tolist()</code> turns each into a plain list of floats that <code>json</code> can write (<a href="https://qdrant.github.io/fastembed/">FastEmbed docs</a>).</p>
+<p>I could not run this step for real: the machine these lessons were tested on cannot reach Hugging Face, where the model lives. I tested <code>embed</code> with a stand-in model class instead. On your machine the first run downloads the model (fastembed lists it at about 67 MB) and takes a little while; later runs start in a second or two. The last line should read <code>wrote 10 records, 384 dimensions each</code>, because this model always produces 384 numbers per text (<a href="https://huggingface.co/BAAI/bge-small-en-v1.5">model card</a>).</p>
+</li>
+
+<li>
+<p>Check the file from outside the script, the way the Rust program will see it.</p>
+<pre><code>uv run python -c "import json; d = json.load(open('embeddings.json')); print(len(d), len(d[0]['vector']))"</code></pre>
+<p>With the fake embedder this printed <code>10 3</code> for me. With the real one you should see <code>10 384</code>. Paste me what you get.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>In <code>main</code>, pass a plain string where the hint says <code>Path</code>:</p>
+
+<pre><code>texts = read_sentences("sentences.txt")</code></pre>
+
+<p><strong>Before you run it:</strong> the hint says <code>path: Path</code> and you gave a <code>str</code>. Does Python refuse to start? Does it run and work anyway? Something else?</p>
+
+<details>
+<summary>Then run <code>uv run embed.py</code> and compare</summary>
+<pre class="err"><code>Traceback (most recent call last):
+  File "/home/user/scratch/a/l2/embed/embed.py", line 39, in &lt;module&gt;
+    main()
+    ~~~~^^
+  File "/home/user/scratch/a/l2/embed/embed.py", line 31, in main
+    texts = read_sentences("sentences.txt")
+  File "/home/user/scratch/a/l2/embed/embed.py", line 10, in read_sentences
+    lines = path.read_text(encoding="utf-8").splitlines()
+            ^^^^^^^^^^^^^^
+AttributeError: 'str' object has no attribute 'read_text'</code></pre>
+<p>(The file path is from my test machine; yours will differ.) Python started happily and only failed when it reached the line that used the value. Nothing checked the hint. Read a traceback from the bottom up: the last line is the error, the lines above are the call stack. To get TypeScript's behaviour you run a checker yourself. One option is Astral's <code>ty</code> (still pre-release; <code>mypy</code> and <code>pyright</code> are the established ones):</p>
+<pre><code>uvx ty check embed.py</code></pre>
+<span class="cap">First lines of the output (ty 0.0.112)</span>
+<pre class="err"><code>error[invalid-argument-type]: Argument to function `read_sentences` is incorrect
+  --&gt; embed.py:31:28
+   |
+31 |     texts = read_sentences("sentences.txt")
+   |                            ^^^^^^^^^^^^^^^ Expected `Path`, found `Literal["sentences.txt"]`</code></pre>
+<p>Same bug, found without running the program. Put <code>Path(...)</code> back. In the next lesson you meet a compiler that does this on every build, and checks far more than types.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>A function is hinted <code>path: Path</code> and you call it with a <code>str</code>. What does plain <code>uv run</code> do?</p>
+    <button>Refuses to start the script</button>
+    <button>Converts the string for you</button>
+    <button>Runs until that value misbehaves</button>
+    <button>Prints a warning then continues</button>
+    <p class="explain">Hints are not enforced at run time. The failure comes later, as an <code>AttributeError</code>, when a <code>Path</code> method is called on the string.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>What is <code>[n for n in names if len(n) &gt; 1]</code> in TypeScript?</p>
+    <button><code>names.filter((n) =&gt; n.length &gt; 1)</code></button>
+    <button><code>names.map((n) =&gt; n.length &gt; 1)</code></button>
+    <button><code>names.find((n) =&gt; n.length &gt; 1)</code></button>
+    <button><code>names.some((n) =&gt; n.length &gt; 1)</code></button>
+    <p class="explain">The <code>if</code> part filters; the expression on the left (<code>n</code> itself) is what is kept.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>What does <code>list(zip(["a", "b"], [1, 2]))</code> produce?</p>
+    <button><code>["a", "b", 1, 2]</code></button>
+    <button><code>[["a", "b"], [1, 2]]</code></button>
+    <button><code>{"a": 1, "b": 2}</code></button>
+    <button><code>[("a", 1), ("b", 2)]</code></button>
+    <p class="explain"><code>zip</code> walks both lists in step and pairs the items up. You used it to pair each text with its vector.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 1: where does a package added with <code>uv add</code> get installed?</p>
+    <button>Globally, for every project</button>
+    <button>In that project's <code>.venv</code></button>
+    <button>Inside the <code>uv.lock</code> file</button>
+    <button>Under your home directory</button>
+    <p class="explain">This reaches back to the prediction in lesson 1: each project has its own environment, like <code>node_modules</code>, and the import fails outside it.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Grow <code>sentences.txt</code> to exactly 100 lines: ten topics, ten sentences each, in blocks. Write them yourself, in your own words, about things you know (cricket, cooking, trains, your old job, Rust). Blocks matter: in lesson 5 you will ask for the neighbours of sentence 17 and want to see its own block come back.</li>
+  <li>Run <code>embed.py</code> again and confirm <code>wrote 100 records, 384 dimensions each</code>. Check the size of <code>embeddings.json</code>; expect roughly a megabyte.</li>
+  <li>Add a <code>dimensions</code> check of your own: after embedding, <code>assert</code> that every vector has the same length as the first, using <code>all(...)</code> with a comprehension inside.</li>
+  <li>Read chapters 1 to 4 of the <a href="https://doc.rust-lang.org/book/">Rust Book</a>. Chapters 1 to 3 are revision for you. Read chapter 4 slowly, then do <a href="0003-borrow-dont-take.html">lesson 3</a>, which is today's second lesson and the one to give your best hour to.</li>
+  <li>Commit: <code>embed/pyproject.toml</code>, <code>embed/uv.lock</code>, <code>embed.py</code>, <code>sentences.txt</code> and <code>embeddings.json</code> (keeping the JSON in the repository lets someone try the Rust tool without installing Python).</li>
+</ul>
+
+<p><strong>Done when:</strong> <code>embeddings.json</code> holds 100 records of 384 floats each, and the check command in step 6 prints <code>100 384</code>.</p>
+
+<h2>Read next</h2>
+
+<p>The primary source for today's Python is the official tutorial, <a href="https://docs.python.org/3/tutorial/datastructures.html">chapter 5: Data structures</a>. Read 5.1 (lists and comprehensions), 5.3 (tuples) and 5.5 (dictionaries). It is the fastest way to stop translating from JavaScript in your head.</p>
+
+<p>Keep <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> open while you code.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the model download fails, a traceback makes no sense, or you want to know why Python does something differently from TypeScript, ask in the chat. When your file has 100 records, tell me the size of the file and what your prediction was, then go on to <a href="0003-borrow-dont-take.html">lesson 3: borrow, don't take</a>.</p>
+  <p><button class="mark-done" data-lesson="0002">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

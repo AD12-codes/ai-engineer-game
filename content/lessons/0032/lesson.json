@@ -1,102 +1,134 @@
 {
-  "title": "Dataset and baselines",
-  "summary": "The ticket-to-JSON task fixed as a schema, a seeded and leak-checked split into train, val and test files in chat format, and a strict scorer that every later model is measured with.",
+  "title": "Frames, labels and a clean split",
+  "summary": "Record webcam sessions, have Claude label each frame with an observable state, reduce landmarks to twelve features, and split by session so the scores can be trusted.",
   "concepts": [
-    "the task as a schema",
-    "train, val and test have different jobs",
-    "de-duplicate before splitting",
-    "fixed-seed shuffle",
-    "strict parsing and per-field rates",
-    "baselines before training"
+    "distillation: a teacher labels, a student serves",
+    "observable states, not feelings",
+    "features that ignore position and distance",
+    "splitting by session",
+    "baselines and a scorer"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "python",
-      "title": "Split the data without leaking",
+      "title": "Split by session without leaking",
       "hints": [
-        "`dedupe` needs a `seen` set and an output list. For each example compute `key = normalise(ex[\"ticket\"])`; append the example only when the key is new, then add the key.",
-        "`split` starts with `rows = examples[:]` and `random.Random(seed).shuffle(rows)`. With `n = len(rows) // 10`, the three slices are `rows[:n]`, `rows[n : 2 * n]` and `rows[2 * n :]`.",
-        "For the check, build `keys = {name: {normalise(ex[\"ticket\"]) for ex in rows} for name, rows in parts.items()}`, then for each pair `shared = keys[a] & keys[b]` and raise `ValueError(f\"leakage: {len(shared)} tickets are in both {a} and {b}\")` if it is not empty."
+        "Start `split_sessions` with `names = sorted(set(sessions))`. Check the count and raise `ValueError` before you shuffle.",
+        "After `random.Random(seed).shuffle(names)` the three parts are slices: `names[:n_test]`, `names[n_test:n_test + n_val]` and `names[n_test + n_val:]`. Sort each one.",
+        "In `check_no_leak`, build one set per part with `{row[\"session\"] for row in rows}`, then for each of the three pairs compute `shared = seen[a] & seen[b]` and raise if it is not empty."
       ]
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Score predictions strictly",
+      "title": "Yaw, pitch and roll from three points",
       "hints": [
-        "In `parse`, wrap `json.loads(raw.strip())` in `try` / `except json.JSONDecodeError: return None`. Then check `isinstance(obj, dict)` before you look at any key.",
-        "`set(obj) != {\"intent\", \"priority\", \"product\", \"summary\"}` catches missing and extra keys together. After that, check `obj[\"intent\"] in INTENTS`, `obj[\"priority\"] in PRIORITIES`, the type of `product`, and the type and length of `summary`.",
-        "In `score`, loop over `gold.items()`, call `parse(preds.get(id_, \"\"))` and `continue` when it is `None`. `exact` gains one when intent and priority are both right. Finish with `{name: value / len(gold) for name, value in counts.items()}`."
-      ]
+        "Pick out `r = face[33]`, `l = face[263]` and `nose = face[1]`, then `eye = math.hypot(l[0] - r[0], l[1] - r[1])`. Return the zeros before you divide by anything.",
+        "`ux, uy = (l[0] - r[0]) / eye, (l[1] - r[1]) / eye` and `vx, vy = -uy, ux`. The vector `n` is the nose minus the midpoint `((l[0] + r[0]) / 2, (l[1] + r[1]) / 2)`.",
+        "`yaw = (nx * ux + ny * uy) / eye` and `pitch = (nx * vx + ny * vy) / eye`. In `turn`, check for a missing face first, then compare `head_pose(face)[0]` with `limit` and `-limit`."
+      ],
+      "lab": {
+        "instrument": "face",
+        "entry": "lab_step",
+        "title": "Read your own head turn",
+        "intro": "Your yaw now runs on your own face. Three landmarks decide whether your head points at the screen, to one side, or is not in the picture at all.",
+        "steps": [
+          {
+            "prompt": "Look at the screen and keep your head still.",
+            "seconds": 5,
+            "rule": {
+              "mostly": "centre",
+              "min": 0.7,
+              "field": "state"
+            }
+          },
+          {
+            "prompt": "Turn your head well to one side, as if reading something on the wall, then come back.",
+            "seconds": 7,
+            "rule": {
+              "eventually": true,
+              "field": "turned"
+            }
+          },
+          {
+            "prompt": "Cover the camera with your hand, or lean right out of the picture.",
+            "seconds": 7,
+            "rule": {
+              "eventually": "absent",
+              "field": "state"
+            }
+          }
+        ]
+      }
     }
   ],
   "exam": [
     {
-      "q": "The schema declares `product: str | None` with no default and sets `extra=\"forbid\"`. Which reply passes the strict `parse`?",
+      "q": "Mirror's five labels are `focused`, `away`, `down`, `slouch` and `absent`. What does `focused` mean?",
       "options": [
-        "`{\"intent\": \"refund\", \"priority\": \"high\", \"summary\": \"Wants a refund.\"}`",
-        "`{\"intent\": \"refund\", \"priority\": \"high\", \"product\": null, \"summary\": \"Wants a refund.\", \"confidence\": 0.9}`",
-        "`{\"intent\": \"refund\", \"priority\": \"urgent\", \"product\": null, \"summary\": \"Wants a refund.\"}`",
-        "`{\"intent\": \"refund\", \"priority\": \"high\", \"product\": null, \"summary\": \"Wants a refund.\"}`"
-      ],
-      "answer": 3,
-      "explain": "A field typed `str | None` with no default is **required and nullable**: the key must be present, and `null` is a fine value. That is zod's `.nullable()`, not `.optional()`, so the reply without `product` fails. `extra=\"forbid\"` rejects the unknown `confidence` key, and `urgent` is not in the `Priority` literal (`low`, `medium`, `high`)."
-    },
-    {
-      "q": "A predictions file for 25 test rows contains 2 replies that are not valid JSON. Of the 23 valid replies, 20 have the right intent. What does `score` report in the `intent` column, and why?",
-      "options": [
-        "`0.800`: every column divides by all 25 rows, so an unusable reply counts as a wrong intent",
-        "`0.870`: intent accuracy is measured over the 23 replies that could be parsed",
-        "`0.920`: the two invalid replies are the only ones counted as wrong",
-        "`0.720`: invalid replies are subtracted once for validity and once more for intent"
-      ],
-      "answer": 0,
-      "explain": "`score` sets `n = len(gold)` and divides every count by it: 20 / 25 = 0.800. Dividing by 23 (0.870) would describe a model that looks better the more garbage it emits, because garbage would leave the denominator. 0.920 is the `valid_json` rate (23 / 25), not intent. Nothing is subtracted twice; an invalid reply simply adds nothing to any column."
-    },
-    {
-      "q": "What does this print?\n\n```python\ndef normalise(text):\n    return \" \".join(text.lower().split())\n\na = {normalise(t) for t in [\"Refund me\", \"refund  me\", \"Where is it?\"]}\nb = {normalise(t) for t in [\"REFUND ME\", \"Cancel\"]}\nprint(len(a), len(a & b))\n```",
-      "options": [
-        "`3 0`",
-        "`3 1`",
-        "`2 1`",
-        "`2 2`"
-      ],
-      "answer": 2,
-      "explain": "Braces with a `for` build a **set**, and a set holds each value once. `\"Refund me\"` and `\"refund  me\"` both normalise to `\"refund me\"`, so `a` has 2 members. `&` is intersection: only `\"refund me\"` is in both, so its length is 1. Answering `3` treats the braces as a list, and `0` forgets that `normalise` lower-cases. This is exactly how `check_no_leakage` finds a ticket that sits in two files."
-    },
-    {
-      "q": "Your teammate changes `random.Random(seed).shuffle(rows)` to `random.shuffle(rows)` in `split`, \"because it is shorter\". What is the practical damage?",
-      "options": [
-        "Duplicates can now land in both train and test, because only a seeded shuffle keeps copies together",
-        "Each run may put different tickets in test, so scores from different days are measured on different test sets",
-        "The split stops being 80/10/10, because the global generator does not shuffle evenly",
-        "Nothing changes: the module-level function uses seed 42 unless told otherwise"
+        "The person is paying attention to their work",
+        "The person is facing the screen and sitting upright",
+        "The person is calm and not under stress",
+        "The person's eyes are fixed on one point"
       ],
       "answer": 1,
-      "explain": "A `random.Random(42)` object gives the same shuffle for the same input every time, so `test.jsonl` holds the same tickets on every run and a score from last week can be compared with today's. The module-level generator is seeded differently on each start of Python, so the test set would move, and rows that were test last week could be training rows now. The seed has nothing to do with duplicates (that is `dedupe`'s job) or with the sizes (those come from the slices)."
+      "explain": "Every label is a position of a head and shoulders that a camera can see. `focused` is a name for \"facing the screen, upright\" and says nothing about attention, mood or stress. Reading inner states from a face is unreliable, and inferring emotions at work or in education is restricted by law in the EU, so Mirror does not claim to."
     },
     {
-      "q": "Before any training you measure two prompt-only baselines on the test set:\n\n```\nrun                         n valid_json     intent   priority    product      exact\nlarge                     100      0.990      0.640      0.610      0.930      0.450\nbase                      100      0.870      0.580      0.570      0.810      0.390\n```\n\nWhat is the most useful reading?",
+      "q": "The split wrote these files. What is wrong?\n\n```\ntrain  600 frames  sessions ['s01', 's02', 's03', 's05']\nval    150 frames  sessions ['s02']\ntest   150 frames  sessions ['s04']\n```",
       "options": [
-        "Fine-tune straight away: the small model is close to the large one, so it only needs a few epochs",
-        "The scorer is broken, since a large model should score near 1.000 on every column",
-        "Switch to a bigger base model, because 0.390 exact is too low a floor to train from",
-        "The task itself is unclear: check the labelling rules and the prompt before spending GPU time"
-      ],
-      "answer": 3,
-      "explain": "The large model with a prompt is the ceiling you hope to reach cheaply. When a strong model writes valid JSON (0.990) yet agrees with your labels on intent only 64% of the time, the likeliest cause is that the labels or the instructions are ambiguous, and fine-tuning on unclear labels will not help. A small gap between the two rows is good news only when the ceiling is high. Nothing here suggests a scorer bug: validity and product are scored sensibly."
-    },
-    {
-      "q": "You tried rank 8 and rank 16, and 2 and 3 epochs, and each time picked the setting with the best score on `test.jsonl`. You then report that best test score in the README. What is wrong with the number?",
-      "options": [
-        "Nothing, as long as none of the test tickets appears in the training file",
-        "It is too low, because the test set is smaller than the validation set",
-        "It is optimistic: the test set was used to make choices, so it no longer estimates performance on unseen tickets",
-        "It is meaningless, because test scores can only be compared between different base models"
+        "Val and test are too small compared with train",
+        "The session `s06` is missing from every part",
+        "Session `s02` is in both train and val",
+        "Test should hold more sessions than val"
       ],
       "answer": 2,
-      "explain": "Picking the best of several runs by test score fits your choices to those particular tickets, a little of the test set leaks into the model through you, and the winning number is partly luck. That is why the three files have three jobs: train for the weights, **val** for choices such as rank and epochs, test for the one number you report. De-duplication prevents a different kind of leak (the same ticket in two files); it does not make this one safe."
+      "explain": "A session must sit in exactly one part. Frames from `s02` are near copies of each other, so a model trained on some of them is being validated on pictures it has in effect already seen, and the val score will be too high. `check_no_leak` exists to raise on exactly this."
+    },
+    {
+      "q": "A hand-written rule never predicts `slouch`. The scorer prints this row for it:\n\n```\n             prec recall     f1    n\n  slouch     0.00   0.00   0.00   28\n```\n\nWhy is the precision 0.00 and not an error?",
+      "options": [
+        "Precision divides by the number of times the model said the label, which is zero, and the scorer returns 0.0 for that",
+        "Precision divides by the 28 real slouch frames, and none were found",
+        "The scorer skips any class with fewer than 30 frames",
+        "Precision and recall are always equal when recall is zero"
+      ],
+      "answer": 0,
+      "explain": "Precision is hits divided by how often the model **said** the label (a column total). The rule never says `slouch`, so that is 0 divided by 0, and the scorer defines the result as 0.0. Recall divides by the 28 real frames (the row total), which is the second option's formula, and it is also zero here because no frame was found."
+    },
+    {
+      "q": "You sit twice as far from the camera. Which of these features changes?\n\n```\nyaw       = dot(n, u) / eye\nmouth_open = dist(F[13], F[14]) / eye\nface_size = eye\nroll      = atan2(L.y - R.y, L.x - R.x)\n```",
+      "options": [
+        "`yaw`, because the nose moves less far in the image",
+        "`mouth_open`, because the lips are closer together in the image",
+        "`roll`, because the eye line is shorter",
+        "`face_size`, because it is the eye distance itself"
+      ],
+      "answer": 3,
+      "explain": "At twice the distance every length in the image halves. `yaw` and `mouth_open` are one length divided by another, so the halving cancels. `roll` is an angle, which does not depend on size. `face_size` is the eye distance with nothing to cancel it, so it halves. It is the one feature that still knows how far away you sat."
+    },
+    {
+      "q": "Claude labelled 900 frames. You label 100 of them by hand without seeing Claude's answers, and agree on 78. What should you do next?",
+      "options": [
+        "Train the student anyway and let it average out the noise",
+        "Change your hand labels to match, since the larger model is more reliable",
+        "Fix the prompt or the label definitions and label again",
+        "Collect more frames until the agreement rises"
+      ],
+      "answer": 2,
+      "explain": "The student learns to copy the teacher, so the teacher's agreement with you is the ceiling for everything you train. At 78% the fault is in the definitions or the prompt: two states overlap, or the tie-break order is unclear. More frames labelled by the same prompt carry the same confusion, and editing your own labels to match hides the problem instead of fixing it."
+    },
+    {
+      "q": "Why does the split shuffle with `random.Random(42).shuffle(names)` after sorting the names, instead of calling `random.shuffle(names)`?",
+      "options": [
+        "A seeded private generator gives the same split on every run and machine",
+        "`random.shuffle` cannot shuffle a list of strings",
+        "Sorting makes the shuffle faster on long lists",
+        "A private generator produces a more even split"
+      ],
+      "answer": 0,
+      "explain": "The split must be repeatable, or your test session changes between runs and no two scores can be compared. `random.Random(42)` is a generator of your own with a fixed seed, so no other code can disturb it, and sorting first means the result does not depend on the order the frames were loaded in."
     }
   ]
 }

@@ -1,47 +1,42 @@
-// Lesson 36, challenge 1: the generation loop.
+// Lesson 36, challenge 1: the forward pass over slices.
 // Replace each todo!() with your code. Keep the signatures as they are.
 
-pub struct GenParams {
-    pub max_tokens: u32,
-    pub temperature: f32,
+/// GIVEN (lesson 3). Multiply matching positions and add the results.
+fn dot(a: &[f32], b: &[f32]) -> f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum FinishReason {
-    Stop,   // the model ended its answer, or the consumer asked to stop
-    Length, // max_tokens ran out first
+/// GIVEN. A model with one hidden layer. `w1` and `w2` have one row per output.
+pub struct Model {
+    pub mean: Vec<f32>,
+    pub std: Vec<f32>,
+    pub w1: Vec<Vec<f32>>,
+    pub b1: Vec<f32>,
+    pub w2: Vec<Vec<f32>>,
+    pub b2: Vec<f32>,
 }
 
-/// What one generation cost. The text itself went out through the callback.
-#[derive(Debug)]
-pub struct Generation {
-    pub prompt_tokens: u32,
-    pub completion_tokens: u32,
-    pub finish_reason: FinishReason,
+/// One layer: for every row of `w`, dot(row, x) plus that row's bias.
+fn dense(w: &[Vec<f32>], b: &[f32], x: &[f32]) -> Vec<f32> {
+    todo!("one output per row of w")
 }
 
-/// What the loop needs from a model. The real backend wraps llama.cpp; the tests use a fake.
-pub trait Model {
-    /// One score per token id in the vocabulary, for the position after `tokens`.
-    fn logits(&self, tokens: &[u32]) -> Vec<f32>;
-    /// Is this an end-of-generation token?
-    fn is_eog(&self, token: u32) -> bool;
-    /// The text of one token.
-    fn piece(&self, token: u32) -> &str;
+/// Negative numbers become 0.0, in place.
+fn relu(x: &mut [f32]) {
+    todo!("change the numbers where they are")
 }
 
-/// The index of the largest score. On a tie, the lowest index wins.
-fn argmax(logits: &[f32]) -> u32 {
-    todo!("walk the slice and remember the index of the best score so far")
+/// Scores of any size -> probabilities that add up to 1.
+fn softmax(x: &[f32]) -> Vec<f32> {
+    todo!("subtract the largest score, exp, divide by the sum")
 }
 
-/// Greedy generation: pick the top token, emit it, feed it back, until
-/// end-of-generation, a `false` from `on_piece`, or `max_tokens`.
-fn generate(
-    model: &dyn Model,
-    prompt: &[u32],
-    params: &GenParams,
-    on_piece: &mut dyn FnMut(&str) -> bool,
-) -> Generation {
-    todo!("loop while completion_tokens < params.max_tokens")
+/// The index of the largest value. The first one wins a tie.
+fn argmax(x: &[f32]) -> usize {
+    todo!("remember the best index so far")
+}
+
+/// The probabilities for one frame: standardise, dense, relu, dense, softmax.
+fn predict(model: &Model, features: &[f32]) -> Vec<f32> {
+    todo!("five steps, each one a line")
 }

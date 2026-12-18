@@ -1,102 +1,102 @@
 {
-  "title": "OpenAI-compatible streaming",
-  "summary": "Put the OpenAI chat-completions shape in front of your generator, and stream tokens as server-sent events that end with data: [DONE].",
+  "title": "Stream frames over a WebSocket",
+  "summary": "Serve the classifier over HTTP and a WebSocket at camera speed: keep only the newest frame, count the ones dropped, and smooth the label so the state does not flicker.",
   "concepts": [
-    "server-sent events framing",
-    "chat.completion.chunk and delta",
-    "JSON string escaping",
-    "finish_reason and [DONE]",
-    "errors inside a 200 stream",
-    "bounded channels and backpressure"
+    "WebSocket: one open connection, JSON messages",
+    "latest wins: one slot, not a queue",
+    "tokio::sync::watch as the slot",
+    "counting dropped frames",
+    "smoothing with a majority window and hysteresis",
+    "the JavaScript twin of features.py"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "rust",
-      "title": "Frame the stream by hand",
+      "title": "Smooth the label, measure the flicker",
       "hints": [
-        "`json_string`: start a `String`, push `'\"'`, loop over `s.chars()` with a `match`, push the closing quote. Most arms are `out.push_str(\"...\")` with a two-character escape; the last arm is `c => out.push(c)`.",
-        "For the remaining control characters use a match guard placed after the `\\n`, `\\r`, `\\t` arms: `c if (c as u32) < 0x20 => out.push_str(&format!(\"\\\\u{:04x}\", c as u32))`. `sse_event` is one line: `format!(\"data: {data}\\n\\n\")`.",
-        "In `stream_events`, each piece's delta is `format!(\"{{\\\"content\\\":{}}}\", json_string(piece))` (doubled braces print literal braces). Push `sse_event(&chunk(id, created, model, &delta, None))` for each, then the finish chunk with delta `\"{}\"` and `Some(finish)`, then `sse_event(\"[DONE]\")`."
+        "`new` is `Self { window, recent: VecDeque::with_capacity(window), stable: String::new() }`. In `push`, first `if self.recent.len() == self.window { self.recent.pop_front(); }`, then `self.recent.push_back(label.to_string());`.",
+        "Count only the label that just arrived: `let count = self.recent.iter().filter(|l| l.as_str() == label).count();`. It is a strict majority when `count * 2 > self.recent.len()`. Then set `self.stable = label.to_string();`, and end the method with `&self.stable`.",
+        "In `flicker`, copy each result so the borrow of the smoother ends: `let stable = smoother.push(label).to_string();`. Keep `last_stable` from the frame before. For `i > 0`, add 1 to the raw count when `labels[i - 1] != *label` and 1 to the stable count when `stable != last_stable`."
       ]
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Read the stream back into text",
+      "title": "Keep only the newest frame",
       "hints": [
-        "Loop over `body.split(\"\\n\\n\")`. Skip any part that does not `startswith(\"data: \")`, then slice the prefix off: `payload = event[len(\"data: \"):]`.",
-        "Check in this order: `payload == \"[DONE]\"` (set `done`, `break`), then `json.loads(payload)`, then `\"error\" in chunk` (raise `RuntimeError(chunk[\"error\"][\"message\"])`), and only then read `chunk[\"choices\"][0]`.",
-        "`content = choice[\"delta\"].get(\"content\")` gives `None` for the finish chunk and `\"\"` for the role chunk; `if content:` skips both. Record the finish reason with `if choice.get(\"finish_reason\") is not None:`."
+        "Give the mailbox two private fields, the item and a flag: `self._item = None` and `self._full = False`. `put` adds 1 to `self.dropped` when `self._full` is already true, then stores the item and sets the flag. `take` returns the item and clears both.",
+        "In `serve`, keep `free_at = 0` (when the worker is free) and an index `i` into `arrivals`. Each time round the loop produces one answer: put `arrivals[i]`, then `start = max(free_at, arrived)`.",
+        "After computing `start`, put every later frame that arrived by then: `while i < len(arrivals) and arrivals[i][0] <= start: box.put(arrivals[i][1]); i += 1`. Then `free_at = start + service_ms` and `answers.append((box.take(), free_at))`. Return `answers, box.dropped`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "A server builds each event like this, where `piece` is the raw text from the model:\n\n```rust\nformat!(\"data: {{\\\"content\\\":\\\"{}\\\"}}\\n\\n\", piece)\n```\n\nIt works in a demo with the piece `Hello`. Then the model produces a piece that contains a line break followed by another line break. What does the client receive?",
+      "q": "A server puts incoming frames in a queue. Frames arrive at 30 a second and it classifies 20 a second. After the stream has run for 60 seconds, how old is the frame whose answer is being sent?",
       "options": [
-        "One event whose content holds the two line breaks, because SSE payloads may span lines freely",
-        "An event that ends in the middle of the JSON, because a blank line is what terminates an SSE event",
-        "A `400 Bad Request`, because axum validates every event before it is written",
-        "The same text with the line breaks silently dropped by the HTTP layer"
+        "About 0.05 seconds: one prediction's worth",
+        "About 20 seconds, and still growing",
+        "About 10 seconds, and then it levels off",
+        "About 600 seconds: one second for each waiting frame"
       ],
       "answer": 1,
-      "explain": "Server-sent events is a line-based format and a blank line ends an event, so two raw newlines inside the payload cut the JSON in half and the client's `JSON.parse` or `json.loads` fails. Encoding the piece as a JSON string first turns each newline into the two characters `\\n`, which the framing does not care about. Nothing validates the payload for you, and the status line has already been sent by then, so a 400 is impossible."
+      "explain": "In 60 seconds the server has answered 20 x 60 = 1,200 frames, and frame number 1,200 arrived at second 40, so its answer is 20 seconds late. Nothing levels off: the gap grows by a third of a second every second for as long as frames arrive faster than they are served. 600 is the number of frames waiting, not their age. For live video an answer that old is worthless, which is why the server keeps one slot."
     },
     {
-      "q": "A client calls your streaming endpoint like this:\n\n```python\nresponse = httpx.post(url, json={\"stream\": True, \"messages\": too_long})\nassert response.status_code == 200\ntext = \"\".join(delta_contents(response.text))\n```\n\nThe prompt is longer than the model's context window. The assertion passes and `text` is the empty string. Why?",
+      "q": "The reader task sends three frames before the worker wakes up:\n\n```rust\nslot.send(Some((7, frame_a)));\nslot.send(Some((8, frame_b)));\nslot.send(Some((9, frame_c)));\n// only now does the worker run:\nnewest.changed().await;\nlet got = newest.borrow_and_update().clone();\n```\n\n`slot` and `newest` are the two ends of a `tokio::sync::watch` channel. What is `got`, and what happens on the worker's next `changed().await`?",
       "options": [
-        "The server swallowed the error; `GenError::PromptTooLong` is never reported in streaming mode",
-        "httpx converts every 4xx response into a 200 when the content type is `text/event-stream`",
-        "The 200 status line was sent before generation began, so the error could only travel as an event inside the stream",
-        "The generator truncates over-long prompts and answers with nothing"
-      ],
-      "answer": 2,
-      "explain": "With streaming the server answers `200 OK` and opens the response before the generator has counted a single token. When `PromptTooLong` appears, the status cannot be changed, so `stream_chat` sends `data: {\"error\": {...}}` and then `[DONE]`. A client must check each event for an error. The error is reported, just not where a non-streaming client looks; the same request without `stream` gets a real 400."
-    },
-    {
-      "q": "The channel is created with `mpsc::channel::<Event>(32)`. The model produces 100 tokens a second, but the client is on a slow connection and reads 10 events a second. What happens over the next minute?",
-      "options": [
-        "Once 32 events are waiting, `blocking_send` waits, so generation slows to the client's pace",
-        "The channel grows to hold about 5,400 events, then shrinks again after generation ends",
-        "The 33rd event and those after it are dropped, so the client sees gaps in the text",
-        "`blocking_send` returns an error once 32 events are queued, and generation stops early"
-      ],
-      "answer": 0,
-      "explain": "A bounded channel makes the sender wait when it is full. That is backpressure: the slow reader slows the producer down, and at most 32 events are ever queued. An unbounded queue (the usual shape of a JS `EventEmitter` buffer) would grow instead. Nothing is dropped, and a full channel is not an error: `blocking_send` only fails when the receiver has gone away, which is how a disconnect stops the model."
-    },
-    {
-      "q": "The OpenAI Python client sends this body to your server:\n\n```json\n{\"model\": \"gpt-4o\", \"top_p\": 0.9, \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}\n```\n\nYour struct is\n\n```rust\n#[derive(Deserialize)]\nstruct ChatRequest {\n    messages: Vec<ChatMessage>,\n    #[serde(default)]\n    stream: bool,\n    max_tokens: Option<u32>,\n    temperature: Option<f32>,\n}\n```\n\nWhat does serde do?",
-      "options": [
-        "Rejects it: `model` and `top_p` are not fields of the struct",
-        "Rejects it: `stream` is a `bool`, not an `Option<bool>`, so it must be present",
-        "Accepts it, and stores `model` and `top_p` in a hidden map on the struct",
-        "Accepts it: unknown fields are ignored, `stream` is `false`, and both `Option` fields are `None`"
+        "Frame 7; the next two calls return frames 8 and 9 in order",
+        "Frame 7; frames 8 and 9 were refused because the channel was full",
+        "Frame 9; the next call returns frames 7 and 8, oldest last",
+        "Frame 9; the next call waits until a frame newer than 9 is sent"
       ],
       "answer": 3,
-      "explain": "By default serde ignores fields the struct does not name, lets `Option<T>` fields be absent (`None`), and `#[serde(default)]` fills a missing `bool` with `false`. That is what makes the server tolerant of real clients, which send many settings you do not support. Strict rejection is opt-in (`deny_unknown_fields`), the reverse of a strict zod schema. Nothing is kept from the unknown fields."
+      "explain": "A watch channel holds one value and every `send` replaces it, so only frame 9 is left when the worker looks. `borrow_and_update` marks it as seen, and `changed()` then sleeps until something newer arrives. Frames 7 and 8 are gone: the worker sees that from the gap between 9 and the last number it served, and counts them as dropped. Delivering 7, 8, 9 in order is what an `mpsc` queue does, which is exactly what the server must not do with live video."
     },
     {
-      "q": "You ask for `\"max_tokens\": 3` and the last JSON chunk of the stream is\n\n```\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\",\"index\":0}], ...}\n```\n\nYour code then calls `json.loads` on the joined text to get the triage. What should you expect, and why?",
+      "q": "With the fake slowed to 100 ms a frame and frames sent every 33 ms, the client prints:\n\n```\n{\"seq\":1,\"label\":\"focused\",\"confidence\":0.9,\"stable\":\"focused\"}\n{\"seq\":4,\"label\":\"focused\",\"confidence\":0.9,\"stable\":\"focused\"}\n{\"seq\":7,\"label\":\"focused\",\"confidence\":0.9,\"stable\":\"focused\"}\n```\n\nWhat happened to frames 2, 3, 5 and 6?",
       "options": [
-        "It parses: `length` means the answer reached its natural length and then stopped",
-        "It parses: the server closes any open JSON brackets before the last chunk",
-        "It most likely fails: `length` means the token limit cut the JSON off part-way",
-        "It fails: a chunk with an empty `delta` object makes the whole stream invalid"
-      ],
-      "answer": 2,
-      "explain": "`finish_reason` is `stop` when the model ended its answer itself and `length` when it ran into `max_tokens`. In the lesson's three-token run the text ends at `\"priority\": `, which is not valid JSON. A caller that needs a whole JSON object should treat `length` as a failed answer. The empty `delta` is normal: the final chunk carries only the reason. The server never repairs the model's text."
-    },
-    {
-      "q": "In `complete_chat`, the generation runs like this:\n\n```rust\nlet (text, done) = tokio::task::spawn_blocking(move || {\n    // ...\n    let done = generator.generate(&messages, &params, &mut collect)?;\n    Ok::<_, GenError>((text, done))\n})\n.await\n.map_err(|e| ApiError::Internal(e.to_string()))??;\n```\n\nWhat do the two `?` at the end unwrap?",
-      "options": [
-        "The first removes the task's `JoinError` layer; the second removes the closure's own `Result`, converting `GenError` with `From`",
-        "The first unwraps the `Future` that `spawn_blocking` returned; the second unwraps the `Result` inside that future",
-        "Both unwrap the same `Result`; the second is only needed because the closure is declared `move`",
-        "The first retries the blocking task once if it failed; the second gives up and returns the error"
+        "Each was overwritten in the slot by a newer frame before the worker was free, and will never be answered",
+        "They are waiting in the server's queue and their answers will arrive after the test's last frame",
+        "The WebSocket lost them in transit, as a UDP connection would",
+        "The smoother merged each group of three frames into a single reply"
       ],
       "answer": 0,
-      "explain": "Awaiting a `spawn_blocking` handle gives `Result<T, JoinError>`, and here `T` is itself `Result<(String, Done), GenError>`. `map_err` converts the `JoinError` by hand, the first `?` removes that outer layer, and the second `?` removes the inner one, using your `impl From<GenError> for ApiError` to pick 400 or 500. `.await` is what resolves the future, not `?`, and `?` never retries anything: on `Err` it returns early."
+      "explain": "The worker is busy for 100 ms, and three frames arrive in that time. Each one replaces the one before in the slot, so when the worker is free it finds only the newest. The others are counted as dropped and no reply is ever sent for them: the server has no queue to hold them. A WebSocket runs over TCP and does not lose messages. The smoother works on labels after classification and has nothing to do with which frames are served."
+    },
+    {
+      "q": "`stable` changes when a new label holds 8 of the last 15 **answered** frames. At 30 answers a second that takes about 0.27 seconds after you turn your head. A heavier model answers only 10 frames a second. Roughly how long does the change take now, and what is the better design?",
+      "options": [
+        "Still 0.27 seconds, because the browser keeps sending 30 frames a second",
+        "About 0.09 seconds, because fewer frames reach the window",
+        "About 0.8 seconds; size the window in time, not in frames",
+        "It never changes; a window needs at least 30 answers a second"
+      ],
+      "answer": 2,
+      "explain": "The window only sees frames that were classified. Eight answers at 10 a second is 0.8 seconds, three times the delay, although nothing about the smoothing code changed. What the browser sends does not matter: dropped frames never reach the smoother. The lesson's prediction exercise showed the extreme case, where the test ended before a majority formed. A window defined as \"the last half second\" keeps the delay the same at any speed."
+    },
+    {
+      "q": "Inside the reader loop:\n\n```rust\nwhile let Some(Ok(message)) = stream.next().await {\n    let Message::Text(text) = message else { continue };\n    let Ok(frame) = serde_json::from_str::<Frame>(&text) else { continue };\n    // ...\n}\n```\n\nThe browser sends a `Ping` message, then the text `hello`. What does the loop do with them?",
+      "options": [
+        "It panics on the ping, because the pattern `Message::Text` does not match",
+        "It ends the loop at the ping, and the connection closes",
+        "It skips the ping, then stops with an error at `hello`",
+        "It skips both and waits for the next message; the connection stays open"
+      ],
+      "answer": 3,
+      "explain": "`let PATTERN = value else { ... }` binds when the pattern matches and runs the `else` block when it does not, and that block must leave: here with `continue`, which goes to the next turn of the loop. A ping is not `Message::Text`, and `hello` does not parse as a `Frame`, so both are skipped. Nothing panics, because a pattern that fails to match in `let-else` is an ordinary branch. The loop only ends when the stream itself ends or returns an error."
+    },
+    {
+      "q": "The page computes the twelve features in JavaScript, and `features.py` computed them in Python when the dataset was built. Why does the lesson add a test that runs `features.js` over saved landmarks and compares with the features in `data/*.jsonl`?",
+      "options": [
+        "A difference between the two, even one sign, gives the model inputs it was never trained on, and nothing would crash to tell you",
+        "JavaScript numbers are 32-bit, so the test measures how much precision the browser loses",
+        "The test checks that MediaPipe gives the same landmarks in the browser as in Python",
+        "The server rejects feature vectors that were not produced by the tested file"
+      ],
+      "answer": 0,
+      "explain": "The model learned from numbers made by `features.py`. If the page computes `pitch` with a flipped sign, the server still gets twelve floats, still answers with tidy probabilities, and the labels are quietly wrong: training-serving skew, the same bug as skipping the standardising step in lesson 36. Only a comparison with what the training side produced can catch it. JavaScript numbers are 64-bit floats, as Python's are, which is why the twin test can demand agreement to 1e-9. The test does not involve MediaPipe at all: it starts from landmarks that were already captured."
     }
   ]
 }

@@ -1,0 +1,943 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 37 · Stream frames over a WebSocket</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 37 · Week 11, days 71 to 72 · about 45 minutes</div>
+  <h1>Stream frames over a WebSocket</h1>
+  <p class="lede">Yesterday's classifier answers one file of vectors. A camera gives it thirty frames a second and never stops. Today the classifier becomes a server that keeps up with the camera, throws away what is out of date, and reports a state that does not flicker.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Browser: camera, landmarks, 12 features</span><i>→</i>
+  <span class="now">Rust :8002 /ws, latest wins, smoothing</span><i>→</i>
+  <span>Classifier</span><i>→</i>
+  <span>/metrics</span><i>→</i>
+  <span>Nod</span>
+</div>
+
+<p>The browser on Windows owns the camera, as it did for the capture page in <a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a>. It runs MediaPipe, turns each frame into twelve numbers and sends them to the Rust server from <a href="0036-the-forward-pass-in-rust.html">lesson 36</a>. The server answers with the state. In week 12, <a href="0039-nod-looks-before-it-listens.html">Nod</a> reads the same stream to decide when to listen, so the shape of these messages is a contract.</p>
+
+<p><strong>Your win today:</strong> you open <code>http://localhost:8002</code>, and the page shows your state in large letters, live, changing about a quarter of a second after you turn your head and not flickering in between.</p>
+
+<h2>1. One connection that stays open</h2>
+
+<p><code>POST /predict</code> is fine for one frame. For thirty a second it means thirty requests a second, each with its own headers, and no way for the server to speak first. A <em>WebSocket</em> starts as one HTTP request that asks to be upgraded. The server answers <code>101 Switching Protocols</code>, and from then on both sides send <em>messages</em> over the same connection whenever they like
+(<a href="https://www.rfc-editor.org/rfc/rfc6455">RFC 6455</a>). A message arrives whole or not at all, so you do no framing yourself. Yours are JSON text:</p>
+
+<pre><code>browser -&gt; server   {"seq": 41, "features": [12 numbers]}
+server -&gt; browser   {"seq": 41, "label": "away", "confidence": 0.79, "stable": "focused"}</code></pre>
+
+<p><code>seq</code> is a counter the browser chooses. The server copies it into the reply, so the browser can tell which frame an answer belongs to and how long it took. You know the browser side already. The server side in axum has the same two verbs:</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (browser)</span>
+<pre><code>const ws = new WebSocket("ws://localhost:8002/ws");
+ws.onmessage = (event) =&gt; {
+  const reply = JSON.parse(event.data);
+};
+ws.send(JSON.stringify({ seq, features }));</code></pre></div>
+<div><span class="cap">Rust (axum)</span>
+<pre><code>let (mut sink, mut stream) = socket.split();
+while let Some(Ok(message)) = stream.next().await {
+    // one message from the browser
+}
+sink.send(Message::Text(text.into())).await?;</code></pre></div>
+</div>
+
+<p>There are no callbacks on the Rust side. Reading is a loop that awaits the next message, and <code>split</code> cuts the socket into a reading half and a writing half, so that two tasks can own one each
+(<a href="https://docs.rs/axum/latest/axum/extract/ws/index.html">axum docs: extract::ws</a>). You need two tasks because of the next idea.</p>
+
+<h2>2. Latest wins: do not queue live video</h2>
+
+<p>Suppose frames arrive faster than the server answers them. That will happen: a bigger model, a busy machine, a browser tab that wakes up and sends a burst. The reflex from every other service you have built is a queue. Work it through. Frames come in at 30 a second and you can serve 10 a second. After one second, 20 frames are waiting. After a minute, 1,200, and the answer you are sending describes where your head was two minutes ago. Every answer is correct and every answer is useless. A queue is right when each item matters (an order, a payment). For live video only the newest frame matters, and an old frame has no value at all.</p>
+
+<p>So the server keeps <strong>one slot</strong>. A new frame overwrites whatever is in it. The worker takes what is in the slot when it is free. Frames that were overwritten are <em>dropped</em>, and you count them, because a rising drop count is how you see the server falling behind.</p>
+
+<p>Tokio has this slot ready made. A <code>tokio::sync::watch</code> channel holds a single value, and sending replaces it
+(<a href="https://docs.rs/tokio/latest/tokio/sync/watch/index.html">tokio docs: sync::watch</a>):</p>
+
+<pre><code>let (slot, mut newest) = watch::channel(None);
+
+slot.send(Some(frame));               // the reader: overwrite, never wait
+newest.changed().await;               // the worker: sleep until something new is there
+newest.borrow_and_update().clone();   //             then take the newest</code></pre>
+
+<p>The reader task does nothing but pull messages off the socket and overwrite the slot, so the socket never backs up. The worker task classifies and replies. The reader numbers the frames 1, 2, 3 as they arrive. If the worker last served number 4 and now finds number 9 in the slot, five frames were dropped. That subtraction is the whole of the counting.</p>
+
+<h2>3. Smoothing: the state must not flicker</h2>
+
+<p>A classifier judges each frame alone. Near a boundary (head half turned) it will say <code>focused, away, focused, focused, away</code> on consecutive frames. Show that on screen and it flickers. Feed it to Nod and the microphone opens and closes five times a second.</p>
+
+<p>So each reply carries two labels. <code>label</code> is this frame's raw answer. <code>stable</code> is what the rest of the system should act on, and its rule is:</p>
+
+<ul>
+  <li>Keep the last 15 labels (half a second at 30 frames a second).</li>
+  <li><code>stable</code> changes to a label only when that label holds a <strong>strict majority</strong> of the window: 8 of 15.</li>
+  <li>Otherwise <code>stable</code> stays what it was. That stickiness is called <em>hysteresis</em>: when the window is a tie or a mess, nothing changes.</li>
+</ul>
+
+<p class="note"><strong>What this rule does not fix:</strong> 15 is odd, so between two labels there is never a tie. A raw label that alternated on every single frame would tip the window 8 to 7 and back, and <code>stable</code> would follow. Real boundaries do not alternate that cleanly. If yours does, demand a wider margin, such as 10 of 15, and pay for it in delay.</p>
+
+<p>The price is delay. After you really turn away, eight frames must agree before <code>stable</code> follows, which is 8 / 30 = 0.27 seconds. You are trading a quarter of a second for a signal other code can trust. The window is counted in <em>answered</em> frames, which will matter in today's prediction exercise.</p>
+
+<h2>Build it</h2>
+
+<p>Versions I ran this with: Rust 1.100.1, axum 0.8.9 (feature <code>ws</code>), tokio 1.54.2, futures-util 0.3.34, serde 1.0.230, serde_json 1.0.157; for tests tokio-tungstenite 0.30.0, tower 0.5.3, http-body-util 0.1.5; Node 26 for the two small scripts; <code>@mediapipe/tasks-vision</code> 1.4.0 in the page. Work in <code>mirror/server/</code> and commit yesterday's CLI first.</p>
+
+<p><strong>What I could not run:</strong> the page with a camera. There is none on the machine I prepared this on. Everything else below was run: the server, its 16 tests, curl, a Node script that plays the browser's part over a real WebSocket, and the feature code against Python. The page's script was only parsed, not executed. So the camera step has no transcript, and it is the step most likely to need a fix. Tell me what you see.</p>
+
+<ol class="steps">
+
+<li>
+<p>Add the dependencies.</p>
+<pre><code>cargo add axum --features ws
+cargo add tokio --features full
+cargo add futures-util
+cargo add --dev tokio-tungstenite http-body-util
+cargo add --dev tower --features util</code></pre>
+<p><code>futures-util</code> brings <code>split</code>, <code>next</code> and <code>send</code> for the socket. <code>tokio-tungstenite</code> is a WebSocket <em>client</em>; the tests use it to talk to your server.</p>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Create <code>src/smooth.rs</code> with the struct, and write <code>push</code>.</p>
+<pre><code>//! Smoothing: the label the rest of the system sees must not flicker.
+
+use std::collections::VecDeque;
+
+/// Remembers the last `window` labels and reports a stable one.
+/// The stable label changes only when another label holds a strict majority
+/// of the window. Until then it stays what it was: that is the hysteresis.
+pub struct Smoother {
+    window: usize,
+    recent: VecDeque&lt;String&gt;,
+    stable: String,
+}
+
+impl Smoother {
+    pub fn new(window: usize) -&gt; Self {
+        Self { window, recent: VecDeque::with_capacity(window), stable: String::new() }
+    }    /// Record one frame's label and return the stable label after it.
+    pub fn push(&amp;mut self, label: &amp;str) -&gt; &amp;str {
+        todo!()
+    }
+}</code></pre>
+<ul>
+  <li>If the window is full, forget the oldest label (<code>pop_front</code>), then add the new one (<code>push_back</code>). A <code>VecDeque</code> is a queue that is cheap at both ends.</li>
+  <li>Count how often <code>label</code> occurs in the window. If that is more than half of what the window holds now (<code>count * 2 &gt; len</code>), it becomes the stable label.</li>
+  <li>Only the label that just arrived can have <em>gained</em> a majority, so you never need to count the others.</li>
+  <li>Return <code>&amp;self.stable</code>. The first label ever pushed is 1 of 1, a majority, so it is stable at once.</li>
+  <li>These tests go at the end of the file and must pass:</li>
+</ul>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_label_is_stable_at_once() {
+        let mut s = Smoother::new(15);
+        assert_eq!(s.push("focused"), "focused");
+    }
+
+    #[test]
+    fn a_short_blip_does_not_change_it() {
+        let mut s = Smoother::new(15);
+        for _ in 0..15 {
+            s.push("focused");
+        }
+        for _ in 0..7 {
+            assert_eq!(s.push("away"), "focused", "7 of 15 is not a majority");
+        }
+        assert_eq!(s.push("away"), "away", "8 of 15 is");
+    }
+
+    #[test]
+    fn no_majority_means_no_change() {
+        let mut s = Smoother::new(5);
+        for label in ["down", "down", "down", "away", "slouch", "away", "slouch", "focused"] {
+            assert_eq!(s.push(label), "down", "after {label}");
+        }
+    }
+}</code></pre>
+<details><summary>Compare with my version</summary>
+<pre><code>    /// Record one frame's label and return the stable label after it.
+    pub fn push(&amp;mut self, label: &amp;str) -&gt; &amp;str {
+        if self.recent.len() == self.window {
+            self.recent.pop_front(); // forget the oldest
+        }
+        self.recent.push_back(label.to_string());
+
+        // Only the label that just arrived can have gained a majority.
+        let count = self.recent.iter().filter(|l| l.as_str() == label).count();
+        if count * 2 &gt; self.recent.len() &amp;&amp; self.stable != label {
+            self.stable = label.to_string();
+        }
+        &amp;self.stable
+    }</code></pre>
+<p>The return type <code>&amp;str</code> borrows from <code>self</code>, not from <code>label</code>: with <code>&amp;mut self</code> among the parameters, Rust ties an unnamed output lifetime to <code>self</code> (<a href="0005-top-k-from-the-command-line.html">lesson 5</a> named lifetimes once).</p>
+</details>
+</li>
+
+<li>
+<p>Create <code>src/api.rs</code>. First half: state, the error type from <a href="0020-rerank-and-switch-python-over.html">lesson 20</a>, and <code>/predict</code>. Note <code>classify</code>: it is the one door to the model, and both endpoints go through it.</p>
+<pre><code>//! The HTTP and WebSocket layer. It knows a `dyn Classifier`, never which one.
+
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::watch;
+
+use crate::classifier::{Classifier, N_FEATURES, Prediction};
+use crate::smooth::Smoother;
+
+/// How many frames the smoother looks back over: half a second at 30 frames a second.
+const WINDOW: usize = 15;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub classifier: Arc&lt;dyn Classifier&gt;,
+}
+
+#[derive(Debug)]
+pub enum ApiError {
+    BadRequest(String),
+    Task(tokio::task::JoinError),
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -&gt; Response {
+        let (status, message) = match self {
+            ApiError::BadRequest(msg) =&gt; (StatusCode::BAD_REQUEST, msg),
+            ApiError::Task(err) =&gt; {
+                eprintln!("task error: {err}");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+            }
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+impl From&lt;tokio::task::JoinError&gt; for ApiError {
+    fn from(err: tokio::task::JoinError) -&gt; Self {
+        ApiError::Task(err)
+    }
+}
+
+/// The one door to the model, used by /predict and /ws alike.
+async fn classify(state: &amp;AppState, features: Vec&lt;f32&gt;) -&gt; Result&lt;Prediction, ApiError&gt; {
+    if features.len() != N_FEATURES {
+        return Err(ApiError::BadRequest(format!(
+            "features must have {N_FEATURES} numbers, got {}",
+            features.len()
+        )));
+    }
+    let classifier = state.classifier.clone();
+    // The trait does not promise speed, so the server does not assume it.
+    let prediction = tokio::task::spawn_blocking(move || classifier.predict(&amp;features)).await?;
+    Ok(prediction)
+}
+
+async fn health() -&gt; Json&lt;Value&gt; {
+    Json(json!({ "status": "ok" }))
+}
+
+#[derive(Deserialize)]
+struct PredictRequest {
+    features: Vec&lt;f32&gt;,
+}
+
+async fn predict(
+    State(state): State&lt;AppState&gt;,
+    Json(req): Json&lt;PredictRequest&gt;,
+) -&gt; Result&lt;Json&lt;Prediction&gt;, ApiError&gt; {
+    Ok(Json(classify(&amp;state, req.features).await?))
+}</code></pre>
+<p>Is <code>spawn_blocking</code> needed for a model that takes a third of a microsecond? Not for this model. But <code>classify</code> holds a <code>dyn Classifier</code>, and the fake can take 100 ms. The rule from lesson 19 is about what the code <em>may</em> do, so the hop stays. You will measure what it costs tomorrow.</p>
+</li>
+
+<li>
+<p>Second half of <code>src/api.rs</code>: the WebSocket. Read <code>serve_socket</code> against section 2: one slot, a reader that overwrites it, a worker that takes from it.</p>
+<pre><code>/// What the browser sends for every camera frame.
+#[derive(Debug, Clone, Deserialize)]
+struct Frame {
+    seq: u64,
+    features: Vec&lt;f32&gt;,
+}
+
+/// What it gets back.
+#[derive(Serialize)]
+struct Reply&lt;'a&gt; {
+    seq: u64,
+    label: &amp;'a str,
+    confidence: f32,
+    stable: &amp;'a str,
+}
+
+async fn ws(State(state): State&lt;AppState&gt;, upgrade: WebSocketUpgrade) -&gt; Response {
+    // Answer the HTTP request with "101 Switching Protocols", then run
+    // serve_socket on the open connection.
+    upgrade.on_upgrade(move |socket| serve_socket(socket, state))
+}
+
+async fn serve_socket(socket: WebSocket, state: AppState) {
+    let (mut sink, mut stream) = socket.split();
+    // A watch channel holds ONE value: the newest. Sending again overwrites it.
+    // `n` counts the frames this connection has received.
+    let (slot, mut newest) = watch::channel::&lt;Option&lt;(u64, Frame)&gt;&gt;(None);
+
+    // Task 1, the reader: take frames off the socket as fast as they come.
+    let reader = tokio::spawn(async move {
+        let mut n = 0;
+        while let Some(Ok(message)) = stream.next().await {
+            let Message::Text(text) = message else { continue }; // ping, pong, close
+            let Ok(frame) = serde_json::from_str::&lt;Frame&gt;(&amp;text) else { continue };
+            n += 1;
+            if slot.send(Some((n, frame))).is_err() {
+                break; // the worker has gone
+            }
+        }
+        // `slot` is dropped here, which tells the worker to stop.
+    });
+
+    // Task 2, the worker (this function): classify the newest frame, reply, repeat.
+    let mut smoother = Smoother::new(WINDOW);
+    let mut served = 0; // the `n` of the last frame we classified
+    let mut dropped = 0;
+    while newest.changed().await.is_ok() {
+        let Some((n, frame)) = newest.borrow_and_update().clone() else { continue };
+        dropped += n - served - 1; // frames that were overwritten before we looked
+        served = n;
+
+        let text = match classify(&amp;state, frame.features).await {
+            Ok(p) =&gt; {
+                let stable = smoother.push(&amp;p.label);
+                let reply = Reply { seq: frame.seq, label: &amp;p.label, confidence: p.confidence, stable };
+                serde_json::to_string(&amp;reply).expect("a Reply always serialises")
+            }
+            Err(ApiError::BadRequest(msg)) =&gt; json!({ "seq": frame.seq, "error": msg }).to_string(),
+            Err(_) =&gt; break,
+        };
+        if sink.send(Message::Text(text.into())).await.is_err() {
+            break; // the browser has gone
+        }
+    }
+    reader.abort();
+    // Frames that arrived after the last one we classified were never served either.
+    let received = newest.borrow().as_ref().map(|(n, _)| *n).unwrap_or(0);
+    dropped += received - served;
+    println!("connection closed: {received} frames received, {dropped} dropped as stale");
+}
+
+async fn page() -&gt; Html&lt;&amp;'static str&gt; {
+    Html(include_str!("../web/index.html"))
+}
+
+async fn features_js() -&gt; impl IntoResponse {
+    ([(header::CONTENT_TYPE, "text/javascript")], include_str!("../web/features.js"))
+}
+
+pub fn app(state: AppState) -&gt; Router {
+    Router::new()
+        .route("/", get(page))
+        .route("/features.js", get(features_js))
+        .route("/health", get(health))
+        .route("/predict", post(predict))
+        .route("/ws", get(ws))
+        .with_state(state)
+}</code></pre>
+<ul>
+  <li><code>let Message::Text(text) = message else { continue };</code> is <em>let-else</em>: bind if the pattern matches, otherwise leave (<a href="https://doc.rust-lang.org/rust-by-example/flow_control/let_else.html">Rust by Example: let-else</a>). It keeps the happy path unindented.</li>
+  <li><code>Reply&lt;'a&gt;</code> borrows its two strings. One lives in the prediction, the other in the smoother, and neither is copied to build the reply.</li>
+  <li>When the browser leaves, <code>stream.next()</code> returns <code>None</code>, the reader ends and drops <code>slot</code>. That makes <code>changed()</code> return an error, which ends the worker. Nobody has to tell anybody to stop.</li>
+  <li><code>include_str!</code> copies a file into the binary at compile time, so the server ships as one file with its page inside.</li>
+</ul>
+</li>
+
+<li>
+<p>Replace <code>src/main.rs</code>. The CLI from yesterday stays as the two-argument arm. One argument starts the server.</p>
+<pre><code>mod api;
+mod classifier;
+mod nn;
+mod smooth;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use api::AppState;
+use classifier::{Classifier, FakeClassifier, MlpClassifier};
+
+/// One row of parity.json. The file has more fields; serde skips what we do not name.
+#[derive(Deserialize)]
+struct Row {
+    features: Vec&lt;f32&gt;,
+}
+
+/// The path "fake" gives the fake classifier; FAKE_MS makes it slow on purpose.
+fn load_classifier(model_path: &amp;str) -&gt; Result&lt;Arc&lt;dyn Classifier&gt;, String&gt; {
+    if model_path == "fake" {
+        let ms = std::env::var("FAKE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        eprintln!("using the fake classifier, {ms} ms a frame");
+        Ok(Arc::new(FakeClassifier { delay: Duration::from_millis(ms) }))
+    } else {
+        eprintln!("loading {model_path}");
+        Ok(Arc::new(MlpClassifier::load(model_path)?))
+    }
+}
+
+fn classify_file(model_path: &amp;str, vectors_path: &amp;str) -&gt; Result&lt;(), String&gt; {
+    let classifier = load_classifier(model_path)?;
+    let text = std::fs::read_to_string(vectors_path).map_err(|e| format!("{vectors_path}: {e}"))?;
+    let rows: Vec&lt;Row&gt; = serde_json::from_str(&amp;text).map_err(|e| e.to_string())?;
+
+    let start = Instant::now();
+    let predictions: Vec&lt;_&gt; = rows.iter().map(|row| classifier.predict(&amp;row.features)).collect();
+    let took = start.elapsed();
+
+    for p in &amp;predictions {
+        let probs: Vec&lt;String&gt; = p.probs.iter().map(|x| format!("{x:.4}")).collect();
+        println!("{:&lt;8} {:.4}  [{}]", p.label, p.confidence, probs.join(" "));
+    }
+    eprintln!("{} vectors in {:?}: {:?} each", rows.len(), took, took / rows.len() as u32);
+    Ok(())
+}
+
+async fn serve(model_path: &amp;str) -&gt; Result&lt;(), String&gt; {
+    let state = AppState { classifier: load_classifier(model_path)? };
+    let port = std::env::var("PORT").unwrap_or_else(|_| "8002".to_string());
+    let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
+        .await
+        .map_err(|e| format!("port {port}: {e}"))?;
+    println!("mirror listening on http://localhost:{port}");
+    axum::serve(listener, api::app(state)).await.map_err(|e| e.to_string())
+}
+
+#[tokio::main]
+async fn main() {
+    let args: Vec&lt;String&gt; = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [model] =&gt; serve(model).await,
+        [model, vectors] =&gt; classify_file(model, vectors),
+        _ =&gt; Err("usage: mirror-server &lt;model.json | fake&gt; [vectors.json]".to_string()),
+    };
+    if let Err(err) = result {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
+}</code></pre>
+</li>
+
+<li>
+<p>The browser must compute the twelve features exactly as <code>mirror/features.py</code> did when you built the dataset. Same landmark numbers, same formulas, same order. Create <code>web/features.js</code>, <strong>the JavaScript twin of lesson 32's <code>features</code></strong>. If yours in Python differs from what I show here, the Python file wins: port that.</p>
+<pre><code>// The JavaScript twin of mirror/features.py (lesson 32). Same landmarks, same
+// formulas, same order. If you change one file, change the other and run
+// `node web/features.test.mjs`.
+
+export const N_FEATURES = 12;
+
+// MediaPipe face mesh points. "Left" and "right" are the person's own.
+const NOSE_TIP = 1, R_EYE_OUTER = 33, L_EYE_OUTER = 263;
+const R_LID_UP = 159, R_LID_LOW = 145, L_LID_UP = 386, L_LID_LOW = 374;
+const LIP_UP = 13, LIP_LOW = 14;
+// MediaPipe pose points.
+const P_NOSE = 0, P_L_EAR = 7, P_R_EAR = 8, P_L_SHOULDER = 11, P_R_SHOULDER = 12;
+const MIN_VISIBILITY = 0.5, EPS = 1e-6;
+
+const dist = (a, b) =&gt; Math.hypot(a[0] - b[0], a[1] - b[1]);
+
+/** yaw, pitch, roll, eye_open_left, eye_open_right, mouth_open, face_size, face_seen */
+export function faceFeatures(face) {
+  if (!face || face.length &lt; 478) return new Array(8).fill(0);
+  const r = face[R_EYE_OUTER], l = face[L_EYE_OUTER], nose = face[NOSE_TIP];
+  const eye = dist(l, r);
+  if (eye &lt; EPS) return new Array(8).fill(0);
+  const ux = (l[0] - r[0]) / eye, uy = (l[1] - r[1]) / eye; // unit vector along the eye line
+  const nx = nose[0] - (l[0] + r[0]) / 2, ny = nose[1] - (l[1] + r[1]) / 2; // eye midpoint to nose
+  return [
+    (nx * ux + ny * uy) / eye, // yaw
+    (-nx * uy + ny * ux) / eye, // pitch
+    Math.atan2(l[1] - r[1], l[0] - r[0]), // roll
+    dist(face[L_LID_UP], face[L_LID_LOW]) / eye,
+    dist(face[R_LID_UP], face[R_LID_LOW]) / eye,
+    dist(face[LIP_UP], face[LIP_LOW]) / eye,
+    eye, // face_size
+    1,
+  ];
+}
+
+/** shoulder_slope, ear_shoulder_left, ear_shoulder_right, head_forward */
+export function poseFeatures(pose) {
+  if (!pose || pose.length &lt; 33) return new Array(4).fill(0);
+  const ls = pose[P_L_SHOULDER], rs = pose[P_R_SHOULDER];
+  const width = dist(ls, rs);
+  if (Math.min(ls[3], rs[3]) &lt; MIN_VISIBILITY || width &lt; EPS) return new Array(4).fill(0);
+  return [
+    (ls[1] - rs[1]) / width,
+    (ls[1] - pose[P_L_EAR][1]) / width,
+    (rs[1] - pose[P_R_EAR][1]) / width,
+    ((ls[2] + rs[2]) / 2 - pose[P_NOSE][2]) / width,
+  ];
+}
+
+/** face: 478 × [x, y, z] or null. pose: 33 × [x, y, z, visibility] or null. */
+export function features(face, pose) {
+  const f = faceFeatures(face);
+  return [...f.slice(0, 7), ...poseFeatures(pose), f[7]];
+}</code></pre>
+<p>Yesterday you saw what unstandardised input does. A sign error in <code>pitch</code> here would do the same thing, silently. So the twin gets a parity test too. It reads the landmarks of one captured session, computes the features in JavaScript, and compares with the features Python wrote into your dataset files. Create <code>web/features.test.mjs</code>:</p>
+<pre><code>// Twin test: features.js must give what features.py gave for the same landmarks.
+// Run from mirror/server:  node web/features.test.mjs s01
+import { readFileSync } from "node:fs";
+import { features } from "./features.js";
+
+const session = process.argv[2];
+if (!session) throw new Error("usage: node web/features.test.mjs &lt;session&gt;");
+const lines = (path) =&gt; readFileSync(path, "utf8").trim().split("\n").map((l) =&gt; JSON.parse(l));
+
+// What Python computed, by frame id, from the dataset files of lesson 32.
+const python = new Map();
+for (const part of ["train", "val", "test"]) {
+  for (const row of lines(`../data/${part}.jsonl`)) python.set(row.id, row.features);
+}
+
+let checked = 0, worst = 0;
+for (const frame of lines(`../data/raw/${session}/frames.jsonl`)) {
+  const id = `${session}/${String(frame.n).padStart(4, "0")}`;
+  const want = python.get(id);
+  if (!want) continue; // a frame that never got a label is not in the dataset
+  const got = features(frame.face, frame.pose);
+  got.forEach((value, i) =&gt; {
+    const diff = Math.abs(value - want[i]);
+    if (diff &gt; 1e-9) throw new Error(`${id} feature ${i}: JavaScript ${value}, Python ${want[i]}`);
+    worst = Math.max(worst, diff);
+  });
+  checked += 1;
+}
+if (checked === 0) throw new Error(`no frame of ${session} is in the dataset files`);
+console.log(`${checked} frames of ${session}: features.js matches features.py (largest difference ${worst})`);</code></pre>
+</li>
+
+<li>
+<p>Create <code>web/index.html</code>, the live page. It is the capture page from lesson 32 with the upload replaced by a socket. <strong>Use the same two MediaPipe model files and options as your <code>capture.html</code></strong>; a different pose model gives slightly different landmarks, which is skew again.</p>
+<pre><code>&lt;!doctype html&gt;
+&lt;html lang="en"&gt;
+&lt;head&gt;
+&lt;meta charset="utf-8"&gt;
+&lt;meta name="viewport" content="width=device-width, initial-scale=1"&gt;
+&lt;title&gt;Mirror&lt;/title&gt;
+&lt;style&gt;
+  :root { --background: #090a22; --card: #161748; --foreground: #f6f2ff; --muted: #b7b1e6;
+          --primary: #c6b8ff; --line: #34358a; --destructive: #ff7fb1; }
+  body { margin: 0; padding: 24px; background: var(--background); color: var(--foreground);
+         font-family: "DM Sans", system-ui, sans-serif; display: grid; gap: 20px; justify-items: center; }
+  video, .card { width: min(640px, 100%); box-sizing: border-box; border: 2px solid var(--line);
+                 border-radius: 14px; box-shadow: 5px 5px 0 var(--line); }
+  video { transform: scaleX(-1); } /* mirrored for your eyes only; the landmarks are not */
+  .card { background: var(--card); padding: 18px 22px; }
+  #stable { font: 800 56px/1.1 "Baloo 2", system-ui, sans-serif; color: var(--primary); }
+  #raw, #stats { font: 14px/1.6 "JetBrains Mono", ui-monospace, monospace; color: var(--muted); }
+  #stats.down { color: var(--destructive); }
+&lt;/style&gt;
+&lt;/head&gt;
+&lt;body&gt;
+&lt;video id="cam" autoplay playsinline muted&gt;&lt;/video&gt;
+&lt;div class="card"&gt;
+  &lt;div id="stable"&gt;starting&lt;/div&gt;
+  &lt;div id="raw"&gt;loading the landmark models&lt;/div&gt;
+  &lt;div id="stats"&gt;&lt;/div&gt;
+&lt;/div&gt;
+
+&lt;script type="module"&gt;
+import { FilesetResolver, FaceLandmarker, PoseLandmarker }
+  from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/vision_bundle.mjs";
+import { features } from "/features.js";
+
+const WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.4.0/wasm";
+const MODELS = "https://storage.googleapis.com/mediapipe-models";
+const el = (id) =&gt; document.getElementById(id);
+const video = el("cam");
+
+// 1. The socket. It reconnects by itself, so restarting the server does not need a page reload.
+let ws = null;
+let seq = 0;
+let answered = 0;
+let latencyMs = 0;
+const sentAt = new Map(); // seq -&gt; when we sent it
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = (event) =&gt; {
+    const reply = JSON.parse(event.data);
+    if (reply.error) return console.warn(reply.error);
+    answered += 1;
+    latencyMs = performance.now() - sentAt.get(reply.seq);
+    for (const old of sentAt.keys()) if (old &lt;= reply.seq) sentAt.delete(old); // dropped ones never answer
+    el("stable").textContent = reply.stable;
+    el("raw").textContent = `this frame: ${reply.label} (${reply.confidence.toFixed(2)})`;
+  };
+  ws.onclose = () =&gt; setTimeout(connect, 1000);
+}
+
+// 2. One camera frame: landmarks -&gt; twelve numbers -&gt; the server.
+let face, pose;
+const r5 = (v) =&gt; Math.round(v * 1e5) / 1e5;
+function onFrame(now) {
+  const f = face.detectForVideo(video, now).faceLandmarks[0];
+  const p = pose.detectForVideo(video, now).landmarks[0];
+  // Rounded to five decimals, because that is what capture.html stored and features.py saw.
+  const x = features(
+    f ? f.map((q) =&gt; [r5(q.x), r5(q.y), r5(q.z)]) : null,
+    p ? p.map((q) =&gt; [r5(q.x), r5(q.y), r5(q.z), r5(q.visibility)]) : null,
+  );
+  if (ws.readyState === WebSocket.OPEN) {
+    seq += 1;
+    sentAt.set(seq, performance.now());
+    ws.send(JSON.stringify({ seq, features: x }));
+  }
+  video.requestVideoFrameCallback(onFrame); // call me again for the next camera frame
+}
+
+// 3. Once a second: how fast are we going?
+let lastSeq = 0;
+setInterval(() =&gt; {
+  const open = ws &amp;&amp; ws.readyState === WebSocket.OPEN;
+  el("stats").className = open ? "" : "down";
+  el("stats").textContent = open
+    ? `${seq - lastSeq} frames/s sent · ${seq - answered} dropped so far · last round trip ${latencyMs.toFixed(1)} ms`
+    : "server not reachable, retrying";
+  lastSeq = seq;
+}, 1000);
+
+// 4. Start: models, camera, socket, first frame.
+const fileset = await FilesetResolver.forVisionTasks(WASM);
+face = await FaceLandmarker.createFromOptions(fileset, {
+  baseOptions: { modelAssetPath: `${MODELS}/face_landmarker/face_landmarker/float16/1/face_landmarker.task` },
+  runningMode: "VIDEO",
+  numFaces: 1,
+});
+pose = await PoseLandmarker.createFromOptions(fileset, {
+  baseOptions: { modelAssetPath: `${MODELS}/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task` },
+  runningMode: "VIDEO",
+  numPoses: 1,
+});
+video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+await video.play();
+connect();
+video.requestVideoFrameCallback(onFrame);
+&lt;/script&gt;
+&lt;/body&gt;
+&lt;/html&gt;</code></pre>
+<p><code>requestVideoFrameCallback</code> calls you once for each new camera frame, which is the "camera speed" of this lesson
+(<a href="https://developer.mozilla.org/en-US/docs/Web/API/HTMLVideoElement/requestVideoFrameCallback">MDN: requestVideoFrameCallback</a>). The page drops nothing itself. It sends every frame and lets the server decide.</p>
+</li>
+
+<li>
+<p>Add the tests to the end of <code>src/api.rs</code>. The HTTP ones use <code>oneshot</code>, which hands one request straight to the router with no network, like supertest in Express. A WebSocket needs a real connection, so those tests start the server on a free port (port <code>0</code> asks the system to pick one) and connect to it.</p>
+<pre><code>#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt; // .collect() on a response body
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+    use tower::ServiceExt; // .oneshot(): call the router once, no network
+
+    use super::*;
+    use crate::classifier::FakeClassifier;
+
+    fn test_app(delay_ms: u64) -&gt; Router {
+        let fake = FakeClassifier { delay: Duration::from_millis(delay_ms) };
+        app(AppState { classifier: Arc::new(fake) })
+    }
+
+    async fn post_predict(body: &amp;str) -&gt; (StatusCode, Value) {
+        let request = Request::builder()
+            .method("POST")
+            .uri("/predict")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = test_app(0).oneshot(request).await.unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&amp;bytes).unwrap_or(Value::Null))
+    }
+
+    /// Twelve features with the two the fake reads: yaw and face_seen.
+    fn features(yaw: f32, face_seen: f32) -&gt; Value {
+        json!([yaw, 0.4, 0, 0.1, 0.1, 0.02, 0.15, 0, 0.85, 0.85, 0.3, face_seen])
+    }
+
+    #[tokio::test]
+    async fn predict_returns_label_confidence_and_probs() {
+        let body = json!({ "features": features(0.4, 1.0) }).to_string();
+        let (status, value) = post_predict(&amp;body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(value["label"], "away");
+        assert_eq!(value["probs"].as_array().unwrap().len(), 5);
+    }
+
+    #[tokio::test]
+    async fn predict_refuses_the_wrong_number_of_features() {
+        let (status, value) = post_predict(r#"{"features": [1, 2, 3]}"#).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(value["error"], "features must have 12 numbers, got 3");
+    }
+
+    /// The client end of a WebSocket, as tokio-tungstenite types it.
+    type Client = tokio_tungstenite::WebSocketStream&lt;tokio_tungstenite::MaybeTlsStream&lt;tokio::net::TcpStream&gt;&gt;;
+
+    /// Start the real server on a free port and open a WebSocket to it.
+    async fn connect(delay_ms: u64) -&gt; Client {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, test_app(delay_ms)).await.unwrap() });
+        let (socket, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws")).await.unwrap();
+        socket
+    }
+
+    fn frame(seq: u64, yaw: f32) -&gt; ClientMessage {
+        ClientMessage::Text(json!({ "seq": seq, "features": features(yaw, 1.0) }).to_string().into())
+    }
+
+    async fn next_reply(socket: &amp;mut Client) -&gt; Value {
+        let message = socket.next().await.expect("the server closed").unwrap();
+        serde_json::from_str(message.to_text().unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn ws_answers_every_frame_and_smooths_the_label() {
+        let mut socket = connect(0).await;
+        // 15 frames facing the screen, then the head turns away. One at a time: nothing is dropped.
+        for seq in 1..=23 {
+            let yaw = if seq &lt;= 15 { 0.0 } else { 0.4 };
+            socket.send(frame(seq, yaw)).await.unwrap();
+            let reply = next_reply(&amp;mut socket).await;
+            assert_eq!(reply["seq"], seq);
+            assert_eq!(reply["label"], if seq &lt;= 15 { "focused" } else { "away" });
+            // 16..=22 are 1 to 7 "away" in the window of 15: no majority yet.
+            assert_eq!(reply["stable"], if seq &lt;= 22 { "focused" } else { "away" }, "seq {seq}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_drops_stale_frames_when_the_model_is_slow() {
+        let mut socket = connect(50).await; // each prediction takes 50 ms
+        for seq in 1..=10 {
+            socket.send(frame(seq, 0.0)).await.unwrap(); // ten frames at once
+        }
+        let mut seqs = Vec::new();
+        loop {
+            let seq = next_reply(&amp;mut socket).await["seq"].as_u64().unwrap();
+            seqs.push(seq);
+            if seq == 10 {
+                break;
+            }
+        }
+        // The newest frame is always answered. Most of the ones before it are not.
+        assert!(seqs.len() &lt;= 3, "expected at most 3 replies, got {seqs:?}");
+    }
+
+    #[tokio::test]
+    async fn ws_reports_a_frame_of_the_wrong_length() {
+        let mut socket = connect(0).await;
+        socket.send(ClientMessage::Text(r#"{"seq": 7, "features": [1, 2]}"#.into())).await.unwrap();
+        let reply = next_reply(&amp;mut socket).await;
+        assert_eq!(reply, json!({ "seq": 7, "error": "features must have 12 numbers, got 2" }));
+    }
+}</code></pre>
+<pre><code>cargo test</code></pre>
+<span class="cap">Expected (last line)</span>
+<pre class="out"><code>test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s</code></pre>
+</li>
+
+<li>
+<p>Start the server on your model and call it from a second terminal.</p>
+<pre><code>cargo run -- ../model.json</code></pre>
+<pre><code>curl -s localhost:8002/health
+curl -s localhost:8002/predict -H 'content-type: application/json' \
+  -d '{"features": [-0.282, 0.427, -0.092, 0.086, 0.093, 0.031, 0.136, 0.041, 0.88, 0.779, 0.476, 1.0]}'
+curl -s -i localhost:8002/predict -H 'content-type: application/json' -d '{"features": [0.1, 0.2]}'</code></pre>
+<span class="cap">My run (stand-in model; the third response without its date header)</span>
+<pre class="out"><code>{"status":"ok"}
+{"label":"away","confidence":0.54922533,"probs":[0.09891948,0.54922533,0.014672798,0.31573278,0.02144966]}
+HTTP/1.1 400 Bad Request
+content-type: application/json
+content-length: 48
+
+{"error":"features must have 12 numbers, got 2"}</code></pre>
+</li>
+
+<li>
+<p>Now the socket, without a camera. Create <code>web/try.mjs</code>. Node has <code>WebSocket</code> built in, so this is the browser's half of the conversation in twenty lines: 20 frames facing the screen, then 20 turned away, at 30 a second.</p>
+<pre><code>// Drive /ws without a camera: node web/try.mjs
+// 20 frames facing the screen, then 20 turned away, 30 frames a second.
+import { readFileSync } from "node:fs";
+
+const rows = JSON.parse(readFileSync("../data/parity.json", "utf8"));
+const focused = rows.find((r) =&gt; r.label === "focused").features;
+const away = rows.find((r) =&gt; r.label === "away").features;
+
+const ws = new WebSocket("ws://localhost:8002/ws");
+ws.onmessage = (event) =&gt; console.log(event.data);
+ws.onopen = () =&gt; {
+  let seq = 0;
+  const timer = setInterval(() =&gt; {
+    seq += 1;
+    ws.send(JSON.stringify({ seq, features: seq &lt;= 20 ? focused : away }));
+    if (seq === 40) {
+      clearInterval(timer);
+      setTimeout(() =&gt; ws.close(), 200);
+    }
+  }, 33);
+};</code></pre>
+<pre><code>node web/try.mjs</code></pre>
+<span class="cap">My run (lines 1, 2, 20 to 29 and 40 of 40)</span>
+<pre class="out"><code>{"seq":1,"label":"focused","confidence":0.58448005,"stable":"focused"}
+{"seq":2,"label":"focused","confidence":0.58448005,"stable":"focused"}
+{"seq":20,"label":"focused","confidence":0.58448005,"stable":"focused"}
+{"seq":21,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":22,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":23,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":24,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":25,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":26,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":27,"label":"away","confidence":0.5469541,"stable":"focused"}
+{"seq":28,"label":"away","confidence":0.5469541,"stable":"away"}
+{"seq":29,"label":"away","confidence":0.5469541,"stable":"away"}
+{"seq":40,"label":"away","confidence":0.5469541,"stable":"away"}</code></pre>
+<p>The head turns at frame 21. <code>label</code> follows at once. <code>stable</code> waits for the eighth "away" in the window, frame 28. The server's terminal says:</p>
+<pre class="out"><code>connection closed: 40 frames received, 0 dropped as stale</code></pre>
+</li>
+
+<li>
+<p>Check the twin against one of your captured sessions (use a session name from <code>data/raw/</code>):</p>
+<pre><code>node web/features.test.mjs s01</code></pre>
+<span class="cap">My run (made-up landmarks, with missing faces and poses mixed in)</span>
+<pre class="out"><code>54 frames of s01: features.js matches features.py (largest difference 3.552713678800501e-15)</code></pre>
+<p>To see that the test has teeth, I flipped one sign in <code>pitch</code> and it stopped at the first frame with <code>s01/0001 feature 1: JavaScript -0.2498599118922424, Python 1.8986507647277908</code>.</p>
+</li>
+
+<li>
+<p>The real thing. On Windows, open <code>http://localhost:8002</code> in Chrome or Edge and allow the camera. WSL2 forwards <code>localhost</code>, and <code>localhost</code> counts as a secure page, so the camera is permitted. I could not run this step. What should happen: after a few seconds of model download the video appears, the large word shows your state, the line under it shows this frame's raw label and confidence, and the last line shows frames per second, drops and the round trip in milliseconds. Turn your head and watch the raw label change first and the large word follow. If the page stays on "loading the landmark models", open the browser console and send me the first error.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Stop the server and start the fake, slowed down to 100 ms a frame. That is a model three times slower than the camera.</p>
+
+<pre><code>FAKE_MS=100 cargo run -- fake
+node web/try.mjs</code></pre>
+
+<p><strong>Before you run the second command,</strong> write down three things. Roughly how many of the 40 frames get an answer? Which <code>seq</code> numbers? And at which frame does <code>stable</code> change to "away"?</p>
+
+<details>
+<summary>Run it and compare</summary>
+<pre class="out"><code>{"seq":1,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":4,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":7,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":10,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":13,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":16,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":19,"label":"focused","confidence":0.9,"stable":"focused"}
+{"seq":22,"label":"away","confidence":0.9,"stable":"focused"}
+{"seq":25,"label":"away","confidence":0.9,"stable":"focused"}
+{"seq":28,"label":"away","confidence":0.9,"stable":"focused"}
+{"seq":31,"label":"away","confidence":0.9,"stable":"focused"}
+{"seq":34,"label":"away","confidence":0.9,"stable":"focused"}
+{"seq":37,"label":"away","confidence":0.9,"stable":"focused"}
+{"seq":40,"label":"away","confidence":0.9,"stable":"focused"}</code></pre>
+<pre class="out"><code>connection closed: 40 frames received, 26 dropped as stale</code></pre>
+<p>Fourteen answers, every third frame, and each one is about the newest frame at that moment: latest wins. The last frame, 40, is always answered. No answer is ever more than one prediction old, however long this runs.</p>
+<p>The surprise is the last column. <code>stable</code> <em>never</em> changes. The window holds answered frames, and only seven "away" answers arrived against seven "focused": a tie, so hysteresis holds. At full speed the change took 8 frames, a quarter of a second. Here it would take 8 answers, most of a second. A slow model does not only answer late. It also stretches every delay that is counted in frames. If you ever serve a slower model, size the window in time, not in frames. Restart the server with your model.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>Frames arrive at 30 a second and the server classifies 10 a second. What does a queue do?</p>
+    <button>Drops the oldest frames automatically</button>
+    <button>Answers correctly but ever later</button>
+    <button>Speeds the classifier up threefold</button>
+    <button>Closes the connection when full</button>
+    <p class="explain">Twenty more frames wait every second, so each answer describes an older moment than the last. For live video an old answer is worthless, which is why the server keeps one slot and not a queue.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>The worker last served frame number 4 and finds number 9 in the slot. How many were dropped?</p>
+    <button>None; all five were queued</button>
+    <button>Five, frames 5 to 9</button>
+    <button>Nine, frames 1 to 9</button>
+    <button>Four, frames 5 to 8</button>
+    <p class="explain">9 - 4 - 1 = 4. Frames 5, 6, 7 and 8 were each overwritten before the worker looked. Frame 9 is the one being served now.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The window holds 15 labels: 8 "focused" then 7 "away". <code>stable</code> is "focused". One more "away" arrives. What is <code>stable</code>?</p>
+    <button>"away": it now holds 8</button>
+    <button>"focused": 8 is a tie</button>
+    <button>"focused": it needs all 15</button>
+    <button>"away": the newest label wins</button>
+    <p class="explain">The oldest label, a "focused", leaves the window, so it holds 7 "focused" and 8 "away". Eight of 15 is a strict majority. The newest label alone never wins; that would be no smoothing at all.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 19: why does <code>classify</code> call the model through <code>spawn_blocking</code>?</p>
+    <button>WebSockets require a second thread</button>
+    <button>Trait objects cannot be awaited</button>
+    <button>Slow work stalls async threads</button>
+    <button>The model needs mutable access</button>
+    <p class="explain">Retrieval from <a href="0019-async-rust-and-an-embed-service.html">lesson 19</a>: code that computes or sleeps without awaiting occupies a runtime thread. The trait allows a slow classifier, so the call goes to the blocking pool and the reader task stays free to overwrite the slot.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today and tomorrow</h2>
+
+<ul>
+  <li><strong>Day 71:</strong> get <code>/predict</code>, <code>/ws</code> and all 16 tests working on your model, and run <code>try.mjs</code>. Run the twin test on two sessions, one of them from a different day.</li>
+  <li><strong>Day 72:</strong> the live page. Act out all five states and write down, for each, whether <code>stable</code> gets there and how long it takes. The states the model confused in <a href="0034-evaluate-and-read-the-errors.html">lesson 34</a> will be the slow ones.</li>
+  <li>Measure the flicker you removed. In the page, count how often <code>reply.label</code> changes and how often <code>reply.stable</code> changes over one minute of normal work. Put both numbers in <code>RUNS.md</code>.</li>
+  <li>Try <code>WINDOW</code> at 5 and at 45. Feel the trade between flicker and delay, then choose and write one sentence saying why.</li>
+  <li>Note the frames per second the page reaches on your machine. If it is well under 30, the landmark models are the limit, not your server. The page's last line tells you which.</li>
+  <li><strong>Done when:</strong> the page shows your live state for all five states, the twin test passes on two sessions, and the flicker numbers are written down.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The tokio documentation for <a href="https://docs.rs/tokio/latest/tokio/sync/watch/index.html"><code>sync::watch</code></a>. It is short, and it describes the channel you used as the slot, including what receivers see when the sender is dropped. Then MDN's <a href="https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API/Writing_WebSocket_client_applications">Writing WebSocket client applications</a> for the browser side.</p>
+
+<p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (axum, shared state), <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. The camera page is the part I could not test, so send me whatever the browser console says if it does not start. Next is <a href="0038-load-test-and-metrics.html">lesson 38: load test and metrics</a>.</p>
+  <p><button class="mark-done" data-lesson="0037">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

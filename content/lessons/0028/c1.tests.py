@@ -127,12 +127,12 @@ def test_error_reaches_the_registry_as_not_ok():
 def test_two_servers_one_registry():
     """Tools from two servers share a registry and each call reaches the right server."""
     docs = docs_server()
-    crm = FakeClient("crm", [ToolSpec("lookup_customer", "Find a customer.", {"type": "object"})],
-                     {"lookup_customer": lambda args: CallResult([Block("text", "Asha Rao, id 3")])})
+    calendar = FakeClient("calendar", [ToolSpec("next_event", "The next event in the calendar.", {"type": "object"})],
+                          {"next_event": lambda args: CallResult([Block("text", "AIF-C01 exam, Saturday 10:00")])})
     registry = ToolRegistry()
     register_mcp_tools(docs, registry)
-    register_mcp_tools(crm, registry)
-    assert registry.call("lookup_customer", {"name": "Asha"}) == ("Asha Rao, id 3", True)
+    register_mcp_tools(calendar, registry)
+    assert registry.call("next_event", {"after": "today"}) == ("AIF-C01 exam, Saturday 10:00", True)
     assert registry.call("search_docs", {"query": "KYC"})[1] is True
-    assert crm.calls == [("lookup_customer", {"name": "Asha"})], f"the crm server should see only its own tool, it saw {crm.calls!r}"
+    assert calendar.calls == [("next_event", {"after": "today"})], f"the calendar server should see only its own tool, it saw {calendar.calls!r}"
     assert docs.calls == [("search_docs", {"query": "KYC"})], f"the docs server should see only its own tool, it saw {docs.calls!r}"

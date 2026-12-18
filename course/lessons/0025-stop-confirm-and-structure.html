@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 25 · Stop, confirm and structure</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 25 · Week 6, day 38 · about 40 minutes</div>
+  <h1>Stop, confirm and structure</h1>
+  <p class="lede">A loop that only the model can end is not yours. Today it gets a step limit, a person's veto over anything that writes, and an answer your code can read.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Voice in (week 8)</span><i>→</i>
+  <span>Loop: model ⇄ tool</span><i>→</i>
+  <span>Tool registry</span><i>→</i>
+  <span class="now">Limits and confirmation</span><i>→</i>
+  <span>MCP server (Rust)</span><i>→</i>
+  <span>Voice out (week 8)</span><i>→</i>
+  <span>Thumbs-up and evals (week 8)</span>
+</div>
+
+<p>In lesson 23 you watched the loop run 200 times because nothing told it to stop. In lesson 24 every tool was read-only. Today the agent gets its first tools that change something: it can add a task, tick one off and delete one. That is exactly when you need the controls. The function you finish today, <code>run_agent</code>, keeps this signature for the rest of the project.</p>
+
+<p><strong>Your win today:</strong> the agent wants to add a task to your list, your terminal asks <code>Allow? [y/N]</code>, and whichever you answer, you get back one JSON object with the answer, every step, why it stopped and what it cost in tokens.</p>
+
+<h2>1. Three ways a run ends</h2>
+
+<table>
+<tr><th><code>stopped_reason</code></th><th>What happened</th><th>What the caller should do</th></tr>
+<tr><td><code>final_answer</code></td><td>The model called the <code>final_answer</code> tool with valid fields</td><td>Use the answer</td></tr>
+<tr><td><code>end_turn</code></td><td>The model replied in plain text</td><td>Use it, with less trust: no sources, no confidence</td></tr>
+<tr><td><code>max_steps</code></td><td>The limit was reached first</td><td>Report a failure; never present a half-finished run as an answer</td></tr>
+</table>
+
+<p>A step here is one model call. The limit caps cost and turns an endless loop into a normal return value that an eval can count. Anthropic's guide makes the same point about stopping conditions such as a maximum number of iterations (<a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>).</p>
+
+<h2>2. Confirmation is a callback, and the default is no</h2>
+
+<p>The loop cannot know whether it is running in a terminal, a web app or CI. So it does not ask the question itself; it calls a function you pass in. In the terminal that function prints and reads a line. In CI it always returns <code>False</code>. If you forget to pass one, the default refuses.</p>
+
+<p>In <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a> the same callback speaks the question and waits for a thumbs-up held in front of the camera, and the loop does not change by a line. Refusing by default matters more once the agent has a voice. A typed task comes only from you, but a microphone hears everything in the room, including a video that is playing or a document read aloud, so "delete task 3" may not be your request at all.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>type Confirm =
+  (tool: string, args: object) =&gt; boolean;
+
+const denyAll: Confirm = () =&gt; false;
+
+function runAgent(task: string,
+  opts: { confirm?: Confirm } = {}) {
+  const confirm = opts.confirm ?? denyAll;
+}</code></pre>
+</div>
+<div><span class="cap">Python</span>
+<pre><code>Confirm = Callable[[str, dict], bool]
+
+def deny_all(tool_name, args) -&gt; bool:
+    return False
+
+def run_agent(task, tools, max_steps=8,
+              *, model=call_model,
+              confirm=deny_all): ...</code></pre>
+</div>
+</div>
+
+<p>The bare <code>*</code> makes everything after it keyword-only, which is how Python gets the safety of a TypeScript options object. The MCP specification asks for the same control in its own words: "there SHOULD always be a human in the loop with the ability to deny tool invocations" (<a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP specification: tools</a>). You meet MCP next week.</p>
+
+<h2>3. A structured answer is one more tool</h2>
+
+<p>You already have a way to make the model produce JSON that matches a schema: tool use. So define a tool called <code>final_answer</code> whose input schema <em>is</em> the answer, and treat a call to it as the end of the run. The schema comes from a pydantic model, which you met against zod in <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (zod 4)</span>
+<pre><code>const FinalAnswer = z.object({
+  answer: z.string(),
+  sources: z.array(z.string()).default([]),
+  confidence: z.enum(["high", "medium", "low"]),
+});
+z.toJSONSchema(FinalAnswer); // for the model
+FinalAnswer.parse(input);    // on the way back</code></pre>
+</div>
+<div><span class="cap">Python (pydantic 2)</span>
+<pre><code>class FinalAnswer(BaseModel):
+    answer: str
+    sources: list[str] = []
+    confidence: Literal["high", "medium", "low"]
+
+FinalAnswer.model_json_schema()   # for the model
+FinalAnswer.model_validate(input) # on the way back</code></pre>
+</div>
+</div>
+
+<p>If validation fails, the error text goes back as a tool result and the model tries again. That costs a step, which the limit already covers.</p>
+
+<h2>Build it</h2>
+
+<p>Versions used: pydantic 2.14.4 (<code>uv add pydantic</code>). All output below is from real runs with the scripted model.</p>
+
+<ol class="steps">
+
+<li>
+<p>Give the agent three tools that write: add a task, mark one done, delete one. In <code>tools.py</code>, add <code>from datetime import date</code> to the imports, then these functions, and register all three at the end of <code>default_registry</code> (before <code>return registry</code>) with <code>risky=True</code>.</p>
+<pre><code>def _write(sql: str, params: tuple) -&gt; tuple[int, int | None]:
+    """Run one statement that changes the database. Returns (rows changed, id of a new row)."""
+    db = sqlite3.connect(DB_PATH)
+    try:
+        with db:  # commits on success, rolls back on an exception
+            cursor = db.execute(sql, params)
+            return cursor.rowcount, cursor.lastrowid
+    finally:
+        db.close()
+
+
+def add_task(title: str, due: str | None = None) -&gt; str:
+    title = title.strip()
+    if not title:
+        raise ValueError("a task needs a title")
+    _, task_id = _write(
+        "INSERT INTO tasks (title, status, due, created_at) VALUES (?, 'open', ?, ?)",
+        (title, due, date.today().isoformat()),
+    )
+    return f"added task {task_id}: {title}" + (f" (due {due})" if due else "")
+
+
+def complete_task(id: int) -&gt; str:
+    changed, _ = _write("UPDATE tasks SET status = 'done' WHERE id = ?", (id,))
+    if changed == 0:
+        raise ValueError(f"no task with id {id}")
+    return f"task {id} marked done"
+
+
+def delete_task(id: int) -&gt; str:
+    changed, _ = _write("DELETE FROM tasks WHERE id = ?", (id,))
+    if changed == 0:
+        raise ValueError(f"no task with id {id}")
+    return f"task {id} deleted"</code></pre>
+<pre><code>    by_id = {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}
+    registry.register(Tool(
+        "add_task",
+        "Add a task to the user's list. This changes the database.",
+        {"type": "object",
+         "properties": {"title": {"type": "string"},
+                        "due": {"type": "string", "description": "ISO date such as 2027-01-08. Leave out if none."}},
+         "required": ["title"]},
+        add_task,
+        risky=True,
+    ))
+    registry.register(Tool(
+        "complete_task", "Mark one task as done, by id. This changes the database.", by_id, complete_task, risky=True,
+    ))
+    registry.register(Tool(
+        "delete_task", "Delete one task for good, by id. This changes the database.", by_id, delete_task, risky=True,
+    ))</code></pre>
+<p>The <code>?</code> placeholders keep the title out of the SQL text. That is the same rule as in any Node database client. The parameter is called <code>id</code> because that is the name the model sees in the schema. It hides Python's built-in <code>id()</code> inside two three-line functions, which does no harm here.</p>
+</li>
+
+<li>
+<p>Replace the top of <code>agent.py</code> with the types.</p>
+<pre><code>"""The agent loop: model, tools, a step limit, confirmation and a structured answer."""
+from collections.abc import Callable
+from typing import Literal
+
+from pydantic import BaseModel, ValidationError
+
+from nod.llm import Model, call_model
+from nod.tools import ToolRegistry
+
+Confirm = Callable[[str, dict], bool]
+
+
+class FinalAnswer(BaseModel):
+    answer: str
+    sources: list[str] = []
+    confidence: Literal["high", "medium", "low"]
+
+
+class Step(BaseModel):
+    tool: str
+    args: dict
+    result: str
+    ok: bool
+
+
+class AgentResult(BaseModel):
+    answer: str
+    sources: list[str] = []
+    confidence: str | None = None
+    steps: list[Step]
+    stopped_reason: Literal["final_answer", "end_turn", "max_steps"]
+    input_tokens: int
+    output_tokens: int
+
+
+FINAL_ANSWER_SPEC = {"toolSpec": {
+    "name": "final_answer",
+    "description": "Give the final answer. Call this exactly once, when you are done.",
+    "inputSchema": {"json": FinalAnswer.model_json_schema()},
+}}
+
+
+def deny_all(tool_name: str, args: dict) -&gt; bool:
+    return False</code></pre>
+</li>
+
+<li>
+<p>Replace <code>run_agent</code>. The <code>while True</code> is now a <code>for</code>, and each tool request takes one of four paths.</p>
+<pre><code>def run_agent(
+    task: str,
+    tools: ToolRegistry,
+    max_steps: int = 8,
+    *,
+    model: Model = call_model,
+    confirm: Confirm = deny_all,
+) -&gt; AgentResult:
+    specs = tools.specs() + [FINAL_ANSWER_SPEC]
+    messages = [{"role": "user", "content": [{"text": task}]}]
+    steps: list[Step] = []
+    tokens = {"in": 0, "out": 0}
+
+    def done(reason: str, answer: str = "", sources: list[str] | None = None, confidence: str | None = None):
+        return AgentResult(answer=answer, sources=sources or [], confidence=confidence, steps=steps,
+                           stopped_reason=reason, input_tokens=tokens["in"], output_tokens=tokens["out"])
+
+    for _ in range(max_steps):
+        response = model(messages, specs)
+        tokens["in"] += response["usage"]["inputTokens"]
+        tokens["out"] += response["usage"]["outputTokens"]
+        message = response["output"]["message"]
+        messages.append(message)
+
+        uses = [block["toolUse"] for block in message["content"] if "toolUse" in block]
+        if not uses:
+            text = "".join(block.get("text", "") for block in message["content"])
+            return done("end_turn", text)
+
+        results = []
+        for use in uses:
+            name, args = use["name"], use["input"]
+            if name == "final_answer":
+                try:
+                    final = FinalAnswer.model_validate(args)
+                except ValidationError as exc:
+                    text, ok = f"error: final_answer did not match the schema: {exc}", False
+                else:
+                    return done("final_answer", final.answer, final.sources, final.confidence)
+            else:
+                tool = tools.get(name)
+                if tool is not None and tool.risky and not confirm(name, args):
+                    text, ok = "refused: a person did not approve this action. Do not retry it.", False
+                else:
+                    text, ok = tools.call(name, args)
+            steps.append(Step(tool=name, args=args, result=text, ok=ok))
+            results.append({"toolResult": {
+                "toolUseId": use["toolUseId"],
+                "content": [{"text": text}],
+                "status": "success" if ok else "error",
+            }})
+        messages.append({"role": "user", "content": results})
+
+    return done("max_steps")</code></pre>
+<p>A refusal is not an exception. It is a tool result, so the model learns that the action did not happen and can say so.</p>
+</li>
+
+<li>
+<p>Create <code>scripts/try_agent.py</code>. Write <code>ask_on_terminal</code> yourself: signature <code>def ask_on_terminal(tool_name: str, args: dict) -> bool</code>; it shows the tool and its arguments, reads one line with <code>input()</code>, and returns <code>True</code> only for <code>y</code> (any case, spaces ignored). An empty line must mean no.</p>
+<details><summary>Compare with my version</summary>
+<pre><code>def ask_on_terminal(tool_name: str, args: dict) -&gt; bool:
+    reply = input(f"The agent wants to run {tool_name}({args}). Allow? [y/N] ")
+    return reply.strip().lower() == "y"</code></pre>
+</details>
+<p>Then the rest of the script:</p>
+<pre><code>from nod.agent import run_agent
+from nod.fake_model import ScriptedModel, tool_use
+from nod.tools import default_registry
+
+model = ScriptedModel([
+    tool_use("sql_query", sql="SELECT id, title FROM tasks WHERE title LIKE '%domain%'"),
+    tool_use("add_task", title="Renew the domain", due="2027-01-08"),
+    tool_use("final_answer", answer="I added a task to renew the domain, due on Friday 8 January.",
+             sources=["tasks table"], confidence="high"),
+])
+result = run_agent("Add a task to renew the domain by Friday.", default_registry(), model=model, confirm=ask_on_terminal)
+print(result.model_dump_json(indent=2))</code></pre>
+<p>The first step is the model checking that the task is not already on the list. The result will be an empty <code>rows</code> list.</p>
+</li>
+
+<li>
+<p>Run <code>uv run python -m scripts.try_agent</code> and answer <code>n</code>.</p>
+<span class="cap">Expected after the prompt (scripted model, answered n)</span>
+<pre class="out"><code>{
+  "answer": "I added a task to renew the domain, due on Friday 8 January.",
+  "sources": [
+    "tasks table"
+  ],
+  "confidence": "high",
+  "steps": [
+    {
+      "tool": "sql_query",
+      "args": {
+        "sql": "SELECT id, title FROM tasks WHERE title LIKE '%domain%'"
+      },
+      "result": "{\"columns\": [\"id\", \"title\"], \"rows\": [], \"truncated\": false}",
+      "ok": true
+    },
+    {
+      "tool": "add_task",
+      "args": {
+        "title": "Renew the domain",
+        "due": "2027-01-08"
+      },
+      "result": "refused: a person did not approve this action. Do not retry it.",
+      "ok": false
+    }
+  ],
+  "stopped_reason": "final_answer",
+  "input_tokens": 300,
+  "output_tokens": 60
+}</code></pre>
+<p>Look at the answer: it claims a task was added, and the steps show it was refused. A script cannot react to the refusal; a real model usually does, but not always. Now imagine that answer read aloud to you in week 8: you would believe it. An answer that contradicts its own steps is exactly what the evals in <a href="0030-trace-and-evaluate-the-agent.html">lesson 30</a> will check. Run it again and answer <code>y</code>: the second step's result becomes <code>added task 9: Renew the domain (due 2027-01-08)</code>. Rebuild the database afterwards with <code>make_db.py</code>.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<pre><code>calls = 0
+def stubborn(messages, specs):
+    global calls
+    calls += 1
+    return tool_use("sql_query", sql="SELECT 1")
+
+r = run_agent("Count my open tasks.", default_registry(), max_steps=3, model=stubborn)
+print(calls, r.stopped_reason, repr(r.answer), len(r.steps), r.input_tokens)</code></pre>
+
+<p><strong>Before you run it:</strong> write down all five values.</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>3 max_steps '' 3 300</code></pre>
+<p>Three model calls, three tool calls, an empty answer and an honest reason. The 300 input tokens are the fake's 100 per call; with a real model you paid for all of them and got nothing, which is why <code>max_steps</code> belongs in every cost estimate.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="3">
+    <p><code>run_agent</code> is called without a <code>confirm</code> argument and the model requests a risky tool. What happens?</p>
+    <button>The tool runs without asking</button>
+    <button>The loop raises an exception</button>
+    <button>The terminal prompts for approval</button>
+    <button>The tool call is refused</button>
+    <p class="explain">The default is <code>deny_all</code>. Forgetting to wire up confirmation must fail safe.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>What does <code>max_steps</code> count?</p>
+    <button>Tool calls that returned errors</button>
+    <button>Calls made to the model</button>
+    <button>Messages in the conversation list</button>
+    <button>Tokens the model has produced</button>
+    <p class="explain">One iteration of the <code>for</code> loop is one model call. A single call may request several tools.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The model calls <code>final_answer</code> with <code>confidence: "certain"</code>. What does the loop do?</p>
+    <button>Returns the validation error to it</button>
+    <button>Accepts it and ends the run</button>
+    <button>Quietly changes the value to "high"</button>
+    <button>Stops at once with reason <code>max_steps</code></button>
+    <p class="explain"><code>model_validate</code> raises, the message goes back as an error tool result, and the model gets another step to correct it.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 7: what do zod and pydantic both do that a TypeScript <code>interface</code> cannot?</p>
+    <button>Generate SQL tables from types</button>
+    <button>Make code run noticeably faster</button>
+    <button>Check data shapes at runtime</button>
+    <button>Remove the need for tests</button>
+    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>: interfaces are erased at compile time; zod and pydantic validate real values while the program runs. Here the value comes from a model.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Write <code>tests/test_agent.py</code> with a fixture that copies the database to <code>tmp_path</code>. Cover: SQL then a structured answer; plain text ends with <code>end_turn</code>; <code>max_steps</code>; a bad <code>final_answer</code> goes back to the model; a risky tool refused (assert the tasks table still has eight rows); a risky tool confirmed (assert the new row is there).</li>
+<li>Add a line to <code>SYSTEM_PROMPT</code> telling the model to finish by calling <code>final_answer</code> and to report refused actions honestly. Run five tasks on Bedrock and count how often it ends with <code>end_turn</code> instead.</li>
+<li>Add a small CLI: <code>uv run python -m nod "what is due this week"</code> that uses <code>ask_on_terminal</code> and prints the result JSON.</li>
+<li>Tomorrow (day 39) is exam review plus your first ten eval tasks; Saturday is the AIF-C01 exam. Tonight, write down three tasks the agent got wrong today. They are your first eval tasks.</li>
+<li><strong>Done when:</strong> the six tests pass, the CLI works against Bedrock, and no code path can write to the database without <code>confirm</code> returning <code>True</code>.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>, the section on agents: when to use them, and why stopping conditions and human checkpoints matter. The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> lists the three stop reasons and the result type.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a line here is unclear, an error makes no sense, or you are unsure which of your future tools count as risky, ask in the chat. When you finish, tell me your five predicted values and how often the real model skipped <code>final_answer</code>. Next week starts with <a href="0026-an-mcp-server-in-rust.html">lesson 26: an MCP server in Rust</a>.</p>
+  <p><button class="mark-done" data-lesson="0025">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

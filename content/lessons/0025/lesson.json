@@ -52,10 +52,10 @@
         "Raising would count as a step, and the refusal should not use up the step limit"
       ],
       "answer": 0,
-      "explain": "A refusal is information the model needs: with it, the model can say \"I could not save the note\". An exception would throw away the steps and tokens gathered so far and give the caller a crash instead of an `AgentResult`. Nothing retries automatically: the model decides what to do next, and the refusal text even tells it not to retry. Python exceptions cross function boundaries perfectly well; the registry catches them on purpose."
+      "explain": "A refusal is information the model needs: with it, the model can say \"I could not add the task\". An exception would throw away the steps and tokens gathered so far and give the caller a crash instead of an `AgentResult`. Nothing retries automatically: the model decides what to do next, and the refusal text even tells it not to retry. Python exceptions cross function boundaries perfectly well; the registry catches them on purpose."
     },
     {
-      "q": "The signature is:\n\n```python\ndef run_agent(task, tools, max_steps=8, *, model=call_model, confirm=deny_all): ...\n```\n\nA colleague writes `run_agent(\"Escalate ticket 2\", registry, 8, my_model, ask_on_terminal)`. What happens?",
+      "q": "The signature is:\n\n```python\ndef run_agent(task, tools, max_steps=8, *, model=call_model, confirm=deny_all): ...\n```\n\nA colleague writes `run_agent(\"Delete task 3\", registry, 8, my_model, ask_on_terminal)`. What happens?",
       "options": [
         "It runs, with `my_model` as the model and `ask_on_terminal` as confirm, because the order matches",
         "It runs, but both extra arguments are ignored and the defaults are used",
@@ -66,9 +66,9 @@
       "explain": "A bare `*` in a parameter list makes every parameter after it keyword-only. Python raises `TypeError: run_agent() takes from 2 to 3 positional arguments but 5 were given` before the function body runs. Python never ignores or reorders surplus positional arguments. This is how Python gets the safety of a TypeScript options object: a callback that guards writes cannot be passed in the wrong slot."
     },
     {
-      "q": "In CI, `confirm` always returns `False`. A scripted model asks for `add_ticket_note`, then calls `final_answer` with `\"I saved an escalation note.\"`. The result has `stopped_reason == \"final_answer\"`. What is the correct reading of this run?",
+      "q": "In CI, `confirm` always returns `False`. A scripted model asks for `add_task`, then calls `final_answer` with `\"I added a task to renew the domain.\"`. The result has `stopped_reason == \"final_answer\"`. What is the correct reading of this run?",
       "options": [
-        "The note was saved, because a run can only end with `final_answer` after every tool succeeded",
+        "The task was added, because a run can only end with `final_answer` after every tool succeeded",
         "The answer contradicts the steps: the step shows `ok: false`, and it takes an eval to catch that",
         "The loop is broken: it should have changed `stopped_reason` to `max_steps` after a refusal",
         "The validator is broken: it should have rejected an answer that mentions a refused action"
@@ -88,7 +88,7 @@
       "explain": "`\"certain\"` is not one of the three `Literal` values, so `model_validate` raises and the `except` branch runs; the `else` branch (C) only runs when nothing was raised. The loop then falls through to D, sends the error as a tool result and calls the model again, which costs one step. pydantic does not guess a near value, and nothing ends the run here."
     },
     {
-      "q": "A run comes back with `stopped_reason == \"end_turn\"` and the answer `\"The refund was issued on Tuesday.\"`. How should the calling code treat it?",
+      "q": "A run comes back with `stopped_reason == \"end_turn\"` and the answer `\"You studied for 165 minutes on Tuesday.\"`. How should the calling code treat it?",
       "options": [
         "As a failure, exactly like `max_steps`: plain text is never a usable answer",
         "As more reliable than `final_answer`, because the model wrote it freely without a schema in the way",

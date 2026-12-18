@@ -1,119 +1,85 @@
-import json
+from challenge import Prediction, category, count_groups
 
-from challenge import category, group_errors, report
-
-
-def label(intent="refund", priority="high", product="PayLeaf"):
-    return {"intent": intent, "priority": priority, "product": product, "summary": "A short summary."}
+# Twelve features with mean 0 and std 1, except face_seen, which is nearly always 1.
+MODEL = {"mean": [0.0] * 11 + [0.9], "std": [1.0] * 11 + [0.5]}
+LABELS = ["focused", "away", "down", "slouch", "absent"]
 
 
-def reply(**fields):
-    return json.dumps(label(**fields))
+def row(label, face_seen=1.0, **changes):
+    features = [0.0] * 11 + [face_seen]
+    for index, value in changes.items():
+        features[int(index[1:])] = value  # f2=4.5 sets feature 2
+    return {"features": features, "label": label}
 
 
-def test_a_correct_reply_is_ok():
-    """A reply with the right intent and priority is 'ok', even when product and summary differ."""
-    got = category(label(), reply())
-    assert got == "ok", f"expected 'ok', got {got!r}"
-    other = json.dumps({"intent": "refund", "priority": "high", "product": None, "summary": "Different words."})
-    got = category(label(), other)
-    assert got == "ok", f"only intent and priority decide the category; expected 'ok', got {got!r}"
+def pred(label, confidence=0.9):
+    rest = (1.0 - confidence) / 4
+    return Prediction(label, confidence, [confidence if name == label else rest for name in LABELS])
 
 
-def test_cut_off_and_wrapped_replies_are_not_json():
-    """A reply cut off mid-object, one with prose around the object and an empty reply are all 'not_json'."""
-    cut = reply()[:-12]
-    assert category(label(), cut) == "not_json", f"a cut-off object should be 'not_json', got {category(label(), cut)!r}"
-    prose = "Sure! Here is the JSON:\n" + reply()
-    assert category(label(), prose) == "not_json", f"prose before the object should be 'not_json', got {category(label(), prose)!r}"
-    assert category(label(), "") == "not_json", "an empty reply should be 'not_json'"
+def test_a_correct_frame_is_ok():
+    """When the student agrees with the teacher the category is "ok", whatever else is true."""
+    got = category(row("away", face_seen=0.0, f2=9.0), pred("away", 0.3), MODEL, "down", "low")
+    assert got == "ok", f"the prediction matches the label: expected 'ok', got {got!r}"
 
 
-def test_valid_json_off_schema_is_bad_schema():
-    """Valid JSON with an invented intent, a missing key or the wrong shape is 'bad_schema'."""
-    invented = reply(intent="question")
-    assert category(label(intent="how_to"), invented) == "bad_schema", (
-        f"'question' is not in the intent list, expected 'bad_schema', got {category(label(intent='how_to'), invented)!r}"
-    )
-    missing = json.dumps({"intent": "refund", "priority": "high", "summary": "No product key."})
-    assert category(label(), missing) == "bad_schema", "a missing key is 'bad_schema'"
-    assert category(label(), "[1, 2, 3]") == "bad_schema", "a JSON list parses as JSON but is not the object, so 'bad_schema'"
+def test_no_face_but_the_teacher_saw_a_person():
+    """face_seen 0.0 with a label other than absent is landmarks_failed."""
+    got = category(row("away", face_seen=0.0), pred("absent"), MODEL, None, "high")
+    assert got == "landmarks_failed", f"expected 'landmarks_failed', got {got!r}"
 
 
-def test_wrong_intent_names_gold_then_predicted():
-    """A wrong intent gives 'intent: GOLD -> PREDICTED'."""
-    got = category(label(intent="refund"), reply(intent="billing"))
-    assert got == "intent: refund -> billing", f"expected 'intent: refund -> billing' (gold first), got {got!r}"
+def test_no_face_and_the_teacher_said_absent_is_not_a_landmark_failure():
+    """face_seen 0.0 with the label absent is what an empty frame should look like, so rule 1 does not fire."""
+    got = category(row("absent", face_seen=0.0), pred("away"), MODEL, None, "high")
+    assert got != "landmarks_failed", "the teacher said 'absent', so the missing face is expected, not a failure"
+    assert got == "geometry_gap", f"face_seen z is -1.8, which is not beyond FAR: expected 'geometry_gap', got {got!r}"
 
 
-def test_wrong_priority_names_gold_then_predicted():
-    """A right intent with a wrong priority gives 'priority: GOLD -> PREDICTED'."""
-    got = category(label(priority="high"), reply(priority="medium"))
-    assert got == "priority: high -> medium", f"expected 'priority: high -> medium', got {got!r}"
+def test_your_hand_label_disagrees_with_the_teacher():
+    """A hand label that differs from the teacher's is teacher_wrong; no hand label, or the same one, is not."""
+    got = category(row("slouch"), pred("focused"), MODEL, "focused", "high")
+    assert got == "teacher_wrong", f"expected 'teacher_wrong', got {got!r}"
+    for hand in (None, "slouch"):
+        got = category(row("slouch"), pred("focused"), MODEL, hand, "high")
+        assert got == "geometry_gap", f"hand={hand!r}: expected 'geometry_gap', got {got!r}"
 
 
-def test_intent_is_checked_before_priority():
-    """When intent and priority are both wrong, the category is the intent error."""
-    got = category(label(intent="refund", priority="high"), reply(intent="billing", priority="low"))
-    assert got == "intent: refund -> billing", f"one reply gets one category, intent first; got {got!r}"
+def test_a_feature_far_outside_training():
+    """A z-score beyond 3 in either direction is not_in_training_data."""
+    for value in (4.5, -4.5):
+        got = category(row("away", f2=value), pred("down"), MODEL, None, "high")
+        assert got == "not_in_training_data", f"feature 2 at {value}: expected 'not_in_training_data', got {got!r}"
+    got = category(row("away", f2=2.5), pred("down"), MODEL, None, "high")
+    assert got == "geometry_gap", f"a z-score of 2.5 is not beyond FAR: expected 'geometry_gap', got {got!r}"
 
 
-def test_group_errors_collects_ids_in_gold_order():
-    """group_errors maps each category to its ids, in gold order, and a missing prediction is 'not_json'."""
-    gold = {
-        "t1": label(intent="refund"),
-        "t2": label(intent="how_to", priority="low"),
-        "t3": label(intent="refund", priority="low"),
-        "t4": label(),
-        "t5": label(intent="billing"),
-    }
-    preds = {
-        "t1": reply(intent="billing", priority="medium"),
-        "t2": reply(intent="question", priority="low"),
-        "t3": reply(intent="billing", priority="low"),
-        "t4": reply(),
-    }
-    got = group_errors(gold, preds)
-    want = {
-        "intent: refund -> billing": ["t1", "t3"],
-        "bad_schema": ["t2"],
-        "ok": ["t4"],
-        "not_json": ["t5"],
-    }
-    assert got == want, f"expected {want!r}, got {got!r}"
-    assert sum(len(ids) for ids in got.values()) == len(gold), "every gold id must be in exactly one group"
+def test_an_unsure_student_or_an_unsure_teacher():
+    """Top two probabilities within 0.2, or a teacher confidence of low, is borderline_pose."""
+    unsure = Prediction("focused", 0.45, [0.45, 0.40, 0.05, 0.05, 0.05])
+    got = category(row("away"), unsure, MODEL, None, "high")
+    assert got == "borderline_pose", f"probabilities 0.45 and 0.40: expected 'borderline_pose', got {got!r}"
+    got = category(row("away"), pred("focused", 0.9), MODEL, None, "low")
+    assert got == "borderline_pose", f"teacher confidence low: expected 'borderline_pose', got {got!r}"
+    got = category(row("away"), pred("focused", 0.9), MODEL, None, "medium")
+    assert got == "geometry_gap", f"confident student, medium teacher: expected 'geometry_gap', got {got!r}"
 
 
-def test_report_sorts_by_count_and_formats():
-    """report lists the groups largest first with the count right-aligned in four characters."""
-    groups = {
-        "not_json": ["a", "b", "c", "d"],
-        "ok": [f"k{i}" for i in range(15)],
-        "bad_schema": ["e", "f"],
-        "intent: refund -> billing": ["g", "h"],
-        "priority: high -> medium": ["i", "j"],
-    }
-    got = report(groups)
-    want = [
-        "  15  ok",
-        "   4  not_json",
-        "   2  bad_schema",
-        "   2  intent: refund -> billing",
-        "   2  priority: high -> medium",
-    ]
-    assert got == want, f"expected {want!r}, got {got!r}"
+def test_the_first_rule_wins():
+    """A frame that fits several rules gets the earliest one in the list."""
+    unsure = Prediction("absent", 0.45, [0.05, 0.40, 0.05, 0.05, 0.45])
+    got = category(row("away", face_seen=0.0, f2=9.0), unsure, MODEL, "down", "low")
+    assert got == "landmarks_failed", f"fits every rule: expected the first, 'landmarks_failed', got {got!r}"
+    got = category(row("away", f2=9.0), unsure, MODEL, "down", "low")
+    assert got == "teacher_wrong", f"fits rules 2 to 4: expected 'teacher_wrong', got {got!r}"
+    got = category(row("away", f2=9.0), unsure, MODEL, None, "low")
+    assert got == "not_in_training_data", f"fits rules 3 and 4: expected 'not_in_training_data', got {got!r}"
 
 
-def test_report_of_a_planted_confusion():
-    """End to end: a model that calls most refunds billing shows that confusion at the top of the errors."""
-    gold, preds = {}, {}
-    for i in range(10):
-        gold[f"r{i}"] = label(intent="refund", priority="low")
-        preds[f"r{i}"] = reply(intent="billing" if i < 6 else "refund", priority="low")
-    for i in range(5):
-        gold[f"h{i}"] = label(intent="how_to", priority="high")
-        preds[f"h{i}"] = reply(intent="how_to", priority="medium" if i < 2 else "high")
-    got = report(group_errors(gold, preds))
-    want = ["   7  ok", "   6  intent: refund -> billing", "   2  priority: high -> medium"]
-    assert got == want, f"expected {want!r}, got {got!r}"
-    assert report({}) == [], "no groups means no lines"
+def test_count_groups_orders_the_work():
+    """Groups come back biggest first, equal counts by name, and "ok" is left out."""
+    cats = ["ok", "geometry_gap", "teacher_wrong", "ok", "geometry_gap", "borderline_pose", "ok"]
+    got = count_groups(cats)
+    want = [("geometry_gap", 2), ("borderline_pose", 1), ("teacher_wrong", 1)]
+    assert [tuple(pair) for pair in got] == want, f"expected {want}, got {got}"
+    assert count_groups(["ok", "ok"]) == [], f"no wrong frames: expected [], got {count_groups(['ok', 'ok'])}"

@@ -4,13 +4,14 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "
 import path from "node:path";
 import { ROOT } from "./content.mjs";
 
-const SAVE_DIR = process.env.AEG_SAVE_DIR || path.join(ROOT, "save");
+export const SAVE_DIR = process.env.AEG_SAVE_DIR || path.join(ROOT, "save");
 const SAVE = path.join(SAVE_DIR, "progress.json");
 
 export const RULES = {
   study: 10,
   challenge: 100,
   env: 50,
+  lab: 40,
   hintCost: 10,
   revealedMax: 40,
   flawlessBonus: 20,
@@ -29,7 +30,7 @@ export const RULES = {
 export const RANKS = [
   [0, "Apprentice"], [300, "Tinkerer"], [900, "Builder"], [1800, "Retriever"],
   [3000, "Rustacean"], [4500, "Pipeline Smith"], [6000, "Agent Wrangler"],
-  [7800, "Fine-Tuner"], [9600, "Inference Engineer"], [11500, "AI Engineer"],
+  [7800, "Distiller"], [9600, "Inference Engineer"], [11500, "AI Engineer"],
 ];
 
 const today = () => {
@@ -110,6 +111,19 @@ export function recordRun(state, lesson, ch, passed) {
   c.xp = xp;
   touch(state, xp, `Passed "${ch.title}" (lesson ${lesson.n})`);
   return xp;
+}
+
+/** Record a finished live lab. A lab is a bonus: it is never needed to clear a lesson. */
+export function recordLab(state, lesson, ch, passed) {
+  const c = chRec(state, lesson.id, ch.id);
+  const l = (c.lab ||= { runs: 0, passed: false, xp: 0 });
+  l.runs += 1;
+  if (!passed || l.passed) { touch(state, 0); return 0; }
+  l.passed = true;
+  l.passedAt = new Date().toISOString();
+  l.xp = RULES.lab;
+  touch(state, l.xp, `Live lab "${ch.lab.title}" (lesson ${lesson.n})`);
+  return l.xp;
 }
 
 const examXp = (e) => Math.max(e.first * RULES.examPerQuestion, Math.round(e.best * RULES.examPerQuestion * RULES.retakeFactor));
@@ -194,7 +208,9 @@ export function lessonStatus(state, lesson) {
   const chMax = lesson.challenges.reduce((s, c) => s + (c.kind === "env" ? RULES.env : RULES.challenge), 0);
   const examMax = lesson.exam.length * RULES.examPerQuestion;
   const max = RULES.study + chMax + examMax;
-  const chXp = lesson.challenges.reduce((s, c) => s + (r.challenges[c.id]?.xp || 0), 0);
+  const chXp = lesson.challenges.reduce((s, c) => s + (r.challenges[c.id]?.xp || 0) + (r.challenges[c.id]?.lab?.xp || 0), 0);
+  const labs = lesson.challenges.filter((c) => c.lab);
+  const labsPassed = labs.filter((c) => r.challenges[c.id]?.lab?.passed).length;
   const eXp = r.exam ? examXp(r.exam) : 0;
   const xp = (r.studied ? RULES.study : 0) + chXp + eXp;
   const challengesPassed = lesson.challenges.filter((c) => r.challenges[c.id]?.passed).length;
@@ -202,7 +218,7 @@ export function lessonStatus(state, lesson) {
   const cleared = lesson.ready && challengesPassed === lesson.challenges.length && Boolean(examOk);
   const frac = max ? Math.min(1, xp / max) : 0;
   const stars = !cleared ? 0 : frac >= 0.9 ? 3 : frac >= 0.7 ? 2 : 1;
-  return { xp, max, stars, cleared, studied: r.studied, challengesPassed, challengeCount: lesson.challenges.length, exam: r.exam, started: Boolean(state.lessons[lesson.id]) };
+  return { xp, max, stars, cleared, studied: r.studied, challengesPassed, challengeCount: lesson.challenges.length, labCount: labs.length, labsPassed, exam: r.exam, started: Boolean(state.lessons[lesson.id]) };
 }
 
 const BADGES = [
@@ -225,8 +241,10 @@ const BADGES = [
   ["boss-all", "No bosses left", "Score 80% or more against every week boss.", "crown"],
   ["ship-vecsearch", "Shipped: vecsearch", "Clear every lesson of week 1.", "ship"],
   ["ship-ragdocs", "Shipped: ragdocs", "Clear every lesson of weeks 2 to 5.", "ship"],
-  ["ship-opsagent", "Shipped: opsagent", "Clear every lesson of weeks 6 to 8.", "ship"],
-  ["ship-tinyserve", "Shipped: tinyserve", "Clear every lesson of weeks 9 to 11.", "ship"],
+  ["ship-nod", "Shipped: Nod", "Clear every lesson of weeks 6 to 8.", "ship"],
+  ["ship-mirror", "Shipped: Mirror", "Clear every lesson of weeks 9 to 11.", "ship"],
+  ["lab-1", "On camera", "Pass your first live lab: your own code, judged on your own camera or microphone.", "camera"],
+  ["lab-all", "Seen and heard", "Pass every live lab.", "camera"],
   ["cert-100", "Question grinder", "Answer 100 certification questions correctly.", "cloud"],
   ["cert-domains", "Five for five", "Get 80% of every exam domain's questions right at least once.", "cloud"],
   ["cert-mock", "Mock passed", "Score 80% or more on a full mock exam.", "cloud"],
@@ -278,6 +296,8 @@ export function view(state, content) {
   // facts for badges
   const allCh = order.flatMap((id) => lessons[id].challenges.map((c) => ({ kind: c.kind, r: state.lessons[id]?.challenges[c.id] })));
   const passed = allCh.filter((c) => c.r?.passed);
+  const labCount = order.reduce((s, id) => s + status[id].labCount, 0);
+  const labsPassed = order.reduce((s, id) => s + status[id].labsPassed, 0);
   const exams = order.map((id) => state.lessons[id]?.exam).filter(Boolean);
   const aces = exams.filter((e) => e.total > 0 && e.first === e.total).length;
   const st = streak(state.days);
@@ -299,7 +319,8 @@ export function view(state, content) {
     "boss-1": weeks.some((w) => w.boss.beaten),
     "boss-all": weeks.every((w) => w.boss.beaten),
     "ship-vecsearch": weekCleared(1, 1), "ship-ragdocs": weekCleared(2, 5),
-    "ship-opsagent": weekCleared(6, 8), "ship-tinyserve": weekCleared(9, 11),
+    "ship-nod": weekCleared(6, 8), "ship-mirror": weekCleared(9, 11),
+    "lab-1": labsPassed >= 1, "lab-all": labCount > 0 && labsPassed === labCount,
     "cert-100": certRight >= 100,
     "cert-domains": domains.length > 0 && domains.every((d) => d.pct >= 80),
     "cert-mock": goodMocks >= 1, "cert-ready": goodMocks >= 2,
@@ -321,7 +342,7 @@ export function view(state, content) {
       xp, rank: RANKS[rankIdx][1], rankIndex: rankIdx, rankMin: RANKS[rankIdx][0], nextRank: next ? next[1] : null, nextAt: next ? next[0] : null,
       streak: st.current, bestStreak: st.best, stars, maxStars: order.length * 3,
       cleared: order.filter((id) => status[id].cleared).length, lessonCount: order.length,
-      challengesPassed: passed.length, badgeCount: badges.filter((b) => b.earnedAt).length,
+      challengesPassed: passed.length, labCount, labsPassed, badgeCount: badges.filter((b) => b.earnedAt).length,
     },
     ranks: RANKS.map(([min, name]) => ({ min, name })),
     weeks, nextLesson, badges, newBadges,

@@ -1,24 +1,17 @@
-# Lesson 35, challenge 2: estimate model file sizes from bits per weight.
-# Replace each NotImplementedError with your code. Keep the names and signatures.
-
-TYPES = [("F16", 16.0), ("Q8_0", 8.5), ("Q4_K_M", 4.89)]
+"""Compare a model before and after a change, on the same frames."""
+import math
 
 
-def bits_per_weight(bits: int, block_size: int, scale_bits: int = 16) -> float:
-    """Bits per weight when each block of block_size weights also stores one scale."""
-    raise NotImplementedError("the bits of one whole block, divided by the weights in it")
+def compare(gold: list[str], before: list[str], after: list[str]) -> dict:
+    """{"accuracy_before", "accuracy_after", "drop", "changed"} for the same frames."""
+    raise NotImplementedError("write compare")
 
 
-def size_gb(params: float, bpw: float) -> float:
-    """Model size in GB (1e9 bytes) for a parameter count and a number of bits per weight."""
-    raise NotImplementedError("bits in total, then bytes, then GB")
+def safe_to_ship(gold: list[str], before: list[str], after: list[str], max_drop: float = 0.01) -> bool:
+    """True when accuracy fell by at most max_drop."""
+    raise NotImplementedError("write safe_to_ship")
 
 
-def size_table(params: float, types: list[tuple[str, float]]) -> list[str]:
-    """One line per type: the name padded to 7 characters, the size with two decimals, 'GB'."""
-    raise NotImplementedError('f"{name:7} {gb:5.2f} GB" for each type')
-
-
-def best_fit(params: float, types: list[tuple[str, float]], budget_gb: float) -> str | None:
-    """The name of the highest-precision type that fits in budget_gb, or None."""
-    raise NotImplementedError("keep the types that fit, then pick the one with the most bits per weight")
+def weight_bytes(model: dict, bits: int) -> int:
+    """Whole bytes needed to store every weight (not the biases) at this many bits each."""
+    raise NotImplementedError("write weight_bytes")

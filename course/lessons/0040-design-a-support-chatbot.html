@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 40 · Design a support chatbot</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 40 · Week 12, day 79 · about 45 minutes</div>
+  <h1>Design a support chatbot</h1>
+  <p class="lede">A system design drill. One prompt, a structure to follow, a timer, and a worked answer hidden section by section. You have already built every part of this system at small scale; today you practise saying so in forty minutes.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>ragdocs</span><i>→</i>
+  <span>nod</span><i>→</i>
+  <span>mirror</span><i>→</i>
+  <span>Integration</span><i>→</i>
+  <span class="now">Design drill</span><i>→</i>
+  <span>Mock interviews</span>
+</div>
+
+<p>Interviews for AI engineer roles usually include a round like this. The candidates who do well are not the ones who know the most components; they are the ones who can say "I built this, here is what I measured, here is what broke". You have four repos' worth of that: vecsearch, ragdocs, nod and mirror. The drill ties each design decision to something in your repos.</p>
+
+<p><strong>Your win today:</strong> a recorded, spoken, 35 to 40 minute answer to the prompt below, and a one-page written design you can reread before any interview.</p>
+
+<p class="note"><strong>The prompt.</strong> "Design a customer support chatbot for a consumer product with one million users. It should answer questions from the help centre, look up a user's orders, and hand over to a human when it should."</p>
+
+<h2>1. The structure</h2>
+
+<p>Follow the same seven steps every time, with a clock. The order matters more than any one answer: requirements before boxes, numbers before technology, evaluation before polish.</p>
+
+<table>
+<tr><th>#</th><th>Step</th><th>Minutes</th><th>You have this from</th></tr>
+<tr><td>1</td><td>Clarify requirements and non-goals</td><td>4</td><td>Every README's scope section</td></tr>
+<tr><td>2</td><td>Estimate load, tokens, latency budget</td><td>4</td><td>Lessons 22, 29 and 38</td></tr>
+<tr><td>3</td><td>High-level architecture</td><td>6</td><td>Your three architecture diagrams</td></tr>
+<tr><td>4</td><td>Deep dive: knowledge and retrieval</td><td>6</td><td>ragdocs</td></tr>
+<tr><td>5</td><td>Deep dive: actions, routing, handover</td><td>6</td><td>nod, mirror, lesson 39</td></tr>
+<tr><td>6</td><td>Evaluation, guardrails, observability</td><td>6</td><td>Lessons 13, 16, 30, 31, 34</td></tr>
+<tr><td>7</td><td>Cost, failure modes, what you would build first</td><td>5</td><td>Lessons 22, 39</td></tr>
+</table>
+
+<h2>2. Start simple and say why</h2>
+
+<p>The strongest opening move is to refuse complexity. Chip Huyen's platform walkthrough starts from a bare model API and adds one component at a time; her line is "From this, you can add more components as needs arise" (<a href="https://huyenchip.com/2024/07/25/genai-platform.html">Building a generative AI platform</a>). Anthropic separates <em>workflows</em>, where "LLMs and tools are orchestrated through predefined code paths", from agents that direct their own steps (<a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>). A support bot is mostly a workflow: classify, retrieve, answer or act, hand over. Say that, then say where a loop is justified.</p>
+
+<h2>3. Estimate in tokens</h2>
+
+<p>Classic system design counts requests per second. LLM systems are sized and priced in tokens, and the number a user feels is how long until the answer starts: time to first token in a chat, time to first audio on a voice channel, which you measured for Nod in <a href="0029-ears-and-a-voice.html">lesson 29</a>. For anything you host yourself, add p50 and p95 under load, as in <a href="0038-load-test-and-metrics.html">lesson 38</a>. Always carry the estimate through: users → conversations → messages → tokens in and out → money and machines.</p>
+
+<h2>Do the drill</h2>
+
+<p>Set a timer for each step. Speak out loud and record yourself; draw on paper. Open a reveal only after you have given your own answer to that step. The worked answer is one reasonable design, not the only one; where you chose differently, be ready to defend it.</p>
+
+<ol class="steps">
+
+<li>
+<p><strong>Clarify (4 min).</strong> Write the five questions you would ask the interviewer, then the assumptions you will take if they say "you decide".</p>
+<details>
+<summary>Compare with my version</summary>
+<ul>
+  <li><em>Channels and languages?</em> Assume web and in-app chat, text only, English first with Hindi next.</li>
+  <li><em>What may it do, not just say?</em> Read order status and account details; create a refund request. It never moves money itself.</li>
+  <li><em>Knowledge sources and freshness?</em> About 2,000 help-centre articles, edited daily. Answers must reflect an edit within an hour.</li>
+  <li><em>What does success mean?</em> Resolution without a human, at no loss in satisfaction. Wrong answers about money are far worse than "I don't know".</li>
+  <li><em>Constraints?</em> Personal data stays in one region; first token within about a second; a budget per conversation.</li>
+</ul>
+<p>Non-goals, said out loud: no voice, no proactive outreach, no training on customer conversations in version one. If the interviewer wants voice, do not wave it away: you built a voice loop, and step 7 has what changes.</p>
+</details>
+</li>
+
+<li>
+<p><strong>Estimate (4 min).</strong> Assume 5% of users write to support on a given day, 6 messages each, 2,500 input tokens per message (system prompt, history, retrieved chunks) and 300 output tokens. Work out messages per day, average and peak messages per second, and tokens per day. Do it on paper first.</p>
+<pre><code>users, active, msgs = 1_000_000, 0.05, 6
+per_day = users * active * msgs
+print(f"{per_day:,.0f} messages a day, {per_day / 86400:.1f} per second average, {per_day / 86400 * 5:.0f} at a 5x peak")
+tok_in, tok_out = 2500, 300
+print(f"{per_day * tok_in / 1e6:,.0f} M input tokens and {per_day * tok_out / 1e6:,.0f} M output tokens a day")</code></pre>
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>300,000 messages a day, 3.5 per second average, 17 at a 5x peak
+750 M input tokens and 90 M output tokens a day</code></pre>
+<p>What to say about these numbers. The request rate is small: a handful of ordinary API servers. The token volume is not: input tokens outnumber output more than eight to one, so the cost lever is context size (fewer and shorter chunks, trimmed history, prompt caching), not answer length. Multiply by your provider's price per million tokens to get a daily figure, the way you did in <a href="0022-numbers-for-the-readme.html">lesson 22</a>. The 5%, the 6 and the 5x are assumptions; say so, and say which one you would check first.</p>
+</details>
+</li>
+
+<li>
+<p><strong>Architecture (6 min).</strong> Draw the request path as boxes and arrows, then the offline paths that feed it. Name the data stores.</p>
+<details>
+<summary>Compare with my version</summary>
+<div class="flow">
+  <span>Chat client</span><i>→</i>
+  <span>API gateway (auth, rate limit)</span><i>→</i>
+  <span>Orchestrator</span><i>→</i>
+  <span>Input guard</span><i>→</i>
+  <span>Intent classifier (small model)</span><i>→</i>
+  <span>Retrieve or tools</span><i>→</i>
+  <span>Answer model (stream)</span><i>→</i>
+  <span>Output guard</span><i>→</i>
+  <span>Client</span>
+</div>
+<ul>
+  <li><strong>Orchestrator:</strong> a stateless service holding the workflow; conversation state lives in a store keyed by conversation id, so any instance can serve any message.</li>
+  <li><strong>Stores:</strong> vector index plus keyword index for the help centre; the product's own database behind read-only tools; a conversation store; a trace store.</li>
+  <li><strong>Offline:</strong> an ingestion job (article changed → clean → chunk → embed → upsert); an eval job on every prompt or index change; a review queue for conversations that were handed over.</li>
+  <li><strong>Human handover:</strong> a first-class exit from the workflow, carrying the intent label and a summary so the human agent does not start from zero.</li>
+</ul>
+<p>Tie-back: this is <code>ragdocs</code>' <code>/ask</code> path, with <code>nod</code>'s tools and confirmation beside the retriever, and the shape of <code>mirror</code> in front: a small model on every message, a large one only when needed.</p>
+</details>
+</li>
+
+<li>
+<p><strong>Deep dive: retrieval (6 min).</strong> How do articles become answers with sources? What do you measure, and what do you do when retrieval finds nothing good?</p>
+<details>
+<summary>Compare with my version</summary>
+<ul>
+  <li><strong>Chunking:</strong> by article structure with overlap, each chunk carrying title and URL. I would start with the recursive chunker from <a href="0009-chunk-with-overlap.html">lesson 9</a> and change it only when the eval says so.</li>
+  <li><strong>Hybrid search:</strong> embeddings for paraphrase, BM25 for exact terms such as error codes and plan names, fused with reciprocal rank fusion (<a href="0014-bm25-and-rank-fusion.html">lesson 14</a>); then a cross-encoder re-ranks the top 20 or so (<a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>).</li>
+  <li><strong>Grounding:</strong> the prompt allows answers only from the retrieved chunks, requires citations, and allows "I don't know" (<a href="0012-cite-or-say-i-dont-know.html">lesson 12</a>). An abstention offers handover.</li>
+  <li><strong>Freshness:</strong> ingestion is triggered by the CMS on publish; chunks carry an updated-at date; deleted articles are removed from the index, not left to rot.</li>
+  <li><strong>Measured by:</strong> recall@5 and MRR on a golden set built from real questions, then judged faithfulness. "In my project, adding BM25 and a re-ranker moved recall@5 from X to Y": say your own numbers here.</li>
+</ul>
+</details>
+</li>
+
+<li>
+<p><strong>Deep dive: actions, routing, handover (6 min).</strong> Which model does what? How does the bot look up an order safely? When does a human take over?</p>
+<details>
+<summary>Compare with my version</summary>
+<ul>
+  <li><strong>Routing:</strong> a small classifier labels every incoming message with an intent and a confidence. Intent decides the path: how-to goes to retrieval, order questions go to tools, money in dispute goes to a human queue with a summary attached.</li>
+  <li><strong>Where the small model comes from:</strong> distillation, as in Mirror. A large model labels a few thousand real messages with a structured output, you audit a sample by hand, and a small model is trained on those labels. Split by conversation, not by message, or the test score lies (<a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a>).</li>
+  <li><strong>Route by confidence:</strong> below a threshold the message goes to the large model for its label, the <code>route</code> function from <a href="0039-nod-looks-before-it-listens.html">lesson 39</a>. Quote your own table: agreement, latency and cost for large only, small only and routed. Say what routing cannot fix: a small model that is sure and wrong.</li>
+  <li><strong>Tools:</strong> read-only, scoped to the authenticated user by the server, never by the model: the tool takes no user id argument. Anything that writes (a refund request) needs explicit confirmation from the user, the rule from <a href="0025-stop-confirm-and-structure.html">lesson 25</a>, given on a channel the model cannot write to: a button in the app, not a "yes" in the chat. That is your thumbs-up from <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>.</li>
+  <li><strong>Bounded loop:</strong> a maximum number of tool steps, and a structured final answer. Tools can be exposed over MCP so other internal assistants reuse them (<a href="0026-an-mcp-server-in-rust.html">lesson 26</a>).</li>
+  <li><strong>Handover triggers:</strong> the user asks; the bot abstained twice; the label is still unsure after the large model's second opinion; sensitive intents; repeated negative feedback.</li>
+</ul>
+</details>
+</li>
+
+<li>
+<p><strong>Evaluation, guardrails, observability (6 min).</strong> How do you know it works before launch, and how do you know on a Tuesday night that it has stopped working?</p>
+<details>
+<summary>Compare with my version</summary>
+<ul>
+  <li><strong>Offline evals:</strong> a golden set for retrieval; a task suite for the workflow with deterministic checks plus a judge rubric, run in CI on every prompt, model or index change (<a href="0030-trace-and-evaluate-the-agent.html">lesson 30</a>); a held-out test set for the classifier that nobody tunes on, scored with per-class precision and recall and a confusion matrix (<a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a>).</li>
+  <li><strong>Online metrics:</strong> resolution rate without handover, handover rate by intent, abstention rate, thumbs down, time to first token, tokens and cost per conversation.</li>
+  <li><strong>Tracing:</strong> every message is a trace with retrieved chunk ids, tool calls, token counts and latency per step. A weekly habit of reading failed conversations and grouping them, as in <a href="0034-evaluate-and-read-the-errors.html">lesson 34</a>.</li>
+  <li><strong>Prompt injection:</strong> help articles and tickets are untrusted input. Defences in layers, as in <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>: tools with least privilege, an allow-list per path, confirmation for writes on a second channel, retrieved text clearly delimited as data, output checks, and injection cases in the eval suite. No single one is sufficient.</li>
+  <li><strong>Personal data:</strong> redact before logging, restrict who can read traces, keep data in region, set retention.</li>
+</ul>
+<p class="note udemy"><strong>Udemy:</strong> responsible AI, security and governance, and Amazon Bedrock Guardrails are exam domains. Watch those sections in your AI Practitioner course; in an interview at an AWS shop, name the managed service and then explain what it does underneath.</p>
+</details>
+</li>
+
+<li>
+<p><strong>Cost, failure, first version (5 min).</strong> Where does the money go, what happens when a dependency fails, and what would you ship in month one?</p>
+<details>
+<summary>Compare with my version</summary>
+<ul>
+  <li><strong>Cost levers, in order:</strong> shrink the context (fewer chunks after re-ranking, summarised history); cache the static prompt prefix where the provider supports it; let the small classifier handle the messages it is sure about and send only the rest to a large model; cache answers to exact repeated questions; batch offline work.</li>
+  <li><strong>Latency:</strong> stream tokens so the user sees text early; run retrieval and classification in parallel; keep the re-ranker, the embedder and the classifier in a fast service, which is what your Rust fast path and Mirror's server were for (lessons <a href="0020-rerank-and-switch-python-over.html">20</a> and <a href="0037-stream-frames-over-a-websocket.html">37</a>).</li>
+  <li><strong>If voice is in scope:</strong> the budget is time to first audio, and it is a sum: end of speech detected (the hangover in your endpointer is part of it), speech to text, the first sentence from the model, the first audio from text to speech. Speak sentence by sentence, allow barge-in, and quote your own <code>stt_ms</code>, <code>agent_ms</code> and <code>tts_first_ms</code> from Nod. Confirmation of a risky action must not be a spoken "yes".</li>
+  <li><strong>Failures:</strong> model provider down or throttled → retry with backoff, then a second model, then honest handover. Retriever down → say so and hand over; do not answer from the model's memory. Small classifier down or unsure → the large model labels the message; both unavailable → treat as "unknown intent" and take the safe path. Errors are values the orchestrator reads, never exceptions that end the conversation (<a href="0039-nod-looks-before-it-listens.html">lesson 39</a>). Timeouts on every call.</li>
+  <li><strong>Month one:</strong> retrieval-only answers with citations and handover, on the top intents, behind a feature flag for 5% of users, with tracing and the golden set in place. Tools and write actions come after the numbers hold.</li>
+</ul>
+</details>
+</li>
+
+</ol>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>In the estimate above, what is the main cost lever?</p>
+    <button>Shorter answers from the model</button>
+    <button>Smaller context on each call</button>
+    <button>Fewer API servers at peak</button>
+    <button>Faster tokens from the server</button>
+    <p class="explain">Input tokens outnumber output tokens more than eight to one, so trimming context (chunks, history, prompt) moves cost the most.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>How should the order-lookup tool know which user it is serving?</p>
+    <button>The model passes the user id</button>
+    <button>The user types it each time</button>
+    <button>The retriever finds it in chunks</button>
+    <button>The server takes it from auth</button>
+    <p class="explain">Identity comes from the authenticated session, enforced in code. A model-supplied id can be changed by a prompt injection.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The retriever is down. What should the bot do?</p>
+    <button>Say so and offer handover</button>
+    <button>Answer from the model's memory</button>
+    <button>Retry until the user leaves</button>
+    <button>Return the last cached answer</button>
+    <p class="explain">Without retrieved sources the answer is ungrounded. An honest failure with a handover beats a confident guess about someone's money.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From <a href="0014-bm25-and-rank-fusion.html">lesson 14</a>: what does reciprocal rank fusion combine?</p>
+    <button>Raw scores from both retrievers</button>
+    <button>Dense embeddings from both retrievers</button>
+    <button>Rank positions from both retrievers</button>
+    <button>Token counts from both retrievers</button>
+    <p class="explain">RRF adds up 1/(k + rank) per list. It uses positions only, so it needs no calibration between BM25 scores and cosine similarities.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li><strong>Listen back.</strong> Play your recording at 1.5x. Note every place you named a component without a reason, and every place you could have said "in my project I measured…" and did not.</li>
+  <li><strong>Write the one-pager.</strong> <code>interview/design-support-chatbot.md</code>: assumptions, the estimate, the diagram, three trade-offs you would defend, the first version. One page.</li>
+  <li><strong>Run three variants, 20 minutes each, spoken:</strong> (a) the same bot for a bank, where a wrong answer is a regulatory problem; (b) ten million users and a hard cost cap per conversation; (c) the same bot on a phone line, where the budget is time to first audio. Only the parts that change.</li>
+  <li><strong>Prepare the follow-ups.</strong> Write three-sentence answers to: "why not fine-tune instead of RAG?" (you did not fine-tune an LLM; the answer is on the <a href="../reference/distillation-and-serving-cheatsheet.html#lora">cheat sheet</a>, learn to explain it), "how do you stop it leaking another user's order?", "how would you A/B test a new prompt?".</li>
+  <li><strong>Done when:</strong> you have one full recording, three variant recordings, the one-pager, and a list of the three weakest moments to work on in the mocks on days 80 to 82.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>Chip Huyen's <a href="https://huyenchip.com/2024/07/25/genai-platform.html">Building a generative AI platform</a> is the best single map of the components you just drew, in the order you would add them. Keep <a href="../reference/interview-topics.html">interview topics</a> open for the mocks; the <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving</a>, <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP</a> and <a href="../reference/rag-cheatsheet.html">RAG</a> cheat sheets have the definitions.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. I can play the interviewer: tell me "interview me on the support chatbot" and I will ask follow-ups and push on the weak spots. Send me your one-pager and I will mark it up. Next is <a href="0041-ninety-day-retrieval.html">lesson 41: the ninety-day retrieval</a>, a mixed review of all thirteen weeks.</p>
+  <p><button class="mark-done" data-lesson="0040">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/progress.js"></script>
+</body>
+</html>

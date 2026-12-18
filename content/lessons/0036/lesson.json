@@ -1,102 +1,102 @@
 {
-  "title": "Generate from Rust",
-  "summary": "A Rust program loads the GGUF file and generates the triage JSON one token at a time, behind a TextGenerator trait with a callback so a fake can stand in for the model.",
+  "title": "The forward pass in Rust",
+  "summary": "Load model.json with serde and run the student model's forward pass in Rust behind a Classifier trait, with a parity test that proves it matches Python to 1e-5.",
   "concepts": [
-    "generation is a loop: decode, sample, emit, repeat",
-    "greedy decoding at temperature 0",
-    "a trait with a fake and a real backend",
-    "&mut dyn FnMut(&str) -> bool as a callback",
-    "model versus context",
-    "tokens are bytes, not characters"
+    "dense, relu, softmax, argmax over slices",
+    "standardising with the training mean and std",
+    "serde structs and enums for model.json",
+    "check shapes once at load",
+    "trait Classifier with a fake and a real backend",
+    "parity test against Python"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "rust",
-      "title": "Write the generation loop",
+      "title": "Write the forward pass over slices",
       "hints": [
-        "For `argmax`, start with `let mut best = 0;` and loop `for i in 1..logits.len()`. Replace `best` only when `logits[i] > logits[best]`, so the first of two equal scores is kept. Return `best as u32`.",
-        "In `generate`, set up three variables before the loop: `let mut tokens = prompt.to_vec();`, `let mut completion_tokens = 0;` and `let mut finish_reason = FinishReason::Length;`. The loop is `while completion_tokens < params.max_tokens { ... }`, and the two early exits set `finish_reason = FinishReason::Stop` and `break`.",
-        "Inside the loop, in this order: `let token = argmax(&model.logits(&tokens));`, then the `model.is_eog(token)` check, then `completion_tokens += 1;`, then `if !on_piece(model.piece(token)) { ...Stop; break; }`, then `tokens.push(token);`."
+        "`dense` is one `dot` per row: `w.iter().zip(b).map(|(row, bias)| dot(row, x) + bias).collect()`. `relu` walks `x.iter_mut()` and writes through the reference: `*v = v.max(0.0);`.",
+        "`softmax`: find the largest score with `x.iter().copied().fold(f32::NEG_INFINITY, f32::max)`, build `exps` as `(v - top).exp()` for each score, sum them, then divide each by the sum. `argmax`: start with `let mut best = 0;` and replace it only when `x[i] > x[best]`.",
+        "`predict`: `let x: Vec<f32> = features.iter().zip(&model.mean).zip(&model.std).map(|((v, mean), std)| (v - mean) / std).collect();` then `let mut hidden = dense(&model.w1, &model.b1, &x); relu(&mut hidden);` and finish with `softmax(&dense(&model.w2, &model.b2, &hidden))`."
       ]
     },
     {
       "id": "c2",
       "kind": "rust",
-      "title": "Sample the next token",
+      "title": "One trait, a fake and a box",
       "hints": [
-        "Find the largest logit with `logits.iter().copied().fold(f32::NEG_INFINITY, f32::max)`. Then map each logit `x` to `((x - largest) / temperature).exp()` and collect into a `Vec<f32>`.",
-        "Finish `softmax` with `let sum: f32 = exps.iter().sum();` and `exps.iter().map(|e| e / sum).collect()`. In `sample`, keep `let mut total: f32 = 0.0;`, add each probability, and `return i as u32` as soon as `total > u`.",
-        "After the loop in `sample`, return `(probs.len() - 1) as u32`. `pick` is one `if`: `if temperature <= 0.0 { argmax(logits) } else { sample(&softmax(logits, temperature), u) }`."
+        "In `FakeClassifier::predict`, first compute an index into `LABELS` with an `if / else if / else` expression (4 for absent, 1 for away, 0 for focused). Then `let mut probs = vec![0.025; LABELS.len()]; probs[best] = 0.9;`.",
+        "For `Stuck`, find the index with `LABELS.iter().position(|l| *l == self.label).unwrap_or(0)`. `choose` is a `match` on the `Option` whose arms are `Box::new(FakeClassifier)` and `Box::new(Stuck { label: label.to_string() })`.",
+        "`agreement`: return `0.0` early if `frames.is_empty()`. Otherwise `let same = frames.iter().filter(|f| a.predict(f).label == b.predict(f).label).count();` and the answer is `same as f32 / frames.len() as f32`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "The `FakeGenerator`'s answer splits into 13 pieces. Its loop is:\n\n```rust\nlet mut finish_reason = FinishReason::Stop;\nfor piece in answer.split_inclusive(' ') {\n    if completion_tokens == params.max_tokens {\n        finish_reason = FinishReason::Length;\n        break;\n    }\n    std::thread::sleep(self.token_delay);\n    completion_tokens += 1;\n    if !on_piece(piece) {\n        break;\n    }\n}\n```\n\nYou call it with `max_tokens: 5` and a callback that always returns `true`. What does it report?",
+      "q": "A colleague writes softmax without the subtraction:\n\n```rust\nfn softmax(x: &[f32]) -> Vec<f32> {\n    let exps: Vec<f32> = x.iter().map(|v| v.exp()).collect();\n    let total: f32 = exps.iter().sum();\n    exps.iter().map(|e| e / total).collect()\n}\n```\n\nWhat does `softmax(&[1000.0, 1001.0, 999.0])` return?",
       "options": [
-        "5 completion tokens, finish `Stop`",
-        "13 completion tokens, finish `Length`",
-        "5 completion tokens, finish `Length`",
-        "6 completion tokens, finish `Length`"
+        "It panics with an arithmetic overflow, as integer addition does in a debug build",
+        "`[0.0, 1.0, 0.0]`, because the largest score takes all of the probability",
+        "`[NaN, NaN, NaN]`, because every `exp` is infinity and infinity divided by infinity is `NaN`",
+        "The right answer, about `[0.24, 0.67, 0.09]`, only a little less precise"
       ],
       "answer": 2,
-      "explain": "Five pieces are emitted and counted. On the sixth pass the check at the top finds `completion_tokens == max_tokens`, sets `Length` and breaks before anything else happens, so the count stays at 5. `Stop` would need the `for` loop to run out of pieces, or the callback to return `false`. `max_tokens` is a hard limit on what is generated, not a note attached to a full answer."
+      "explain": "`exp(1000.0)` does not fit in an `f32`, so each term is `inf`, the total is `inf`, and `inf / inf` is `NaN`. Floats never panic on overflow; that is integer behaviour, which is why this bug is silent. Subtracting the largest score first makes the biggest term `exp(0) = 1` and gives the same probabilities, because the common factor cancels in the division."
     },
     {
-      "q": "The caller collects the output like this:\n\n```rust\nlet mut text = String::new();\nlet mut on_piece = |piece: &str| {\n    text.push_str(piece);\n    true\n};\ngenerator.generate(&messages, &params, &mut on_piece)?;\n```\n\nWhy is the parameter declared as `&mut dyn FnMut(&str) -> bool` and not `&dyn Fn(&str) -> bool`?",
+      "q": "In `model.json`, the last layer's `w` is a list of 5 lists, each holding 16 numbers. What does `dense(&layer.w, &layer.b, &x)` need and return for this layer?",
       "options": [
-        "The closure changes a variable it captured (`text`), and only `FnMut` allows a closure to do that when called",
-        "`Fn` closures cannot take a `&str` argument, only owned values such as `String`",
-        "`Fn` closures cannot return a value, and the generator needs the `bool`",
-        "`FnMut` closures run on another thread, which streaming requires"
+        "`x` of length 16, and it returns a `Vec` of 5",
+        "`x` of length 5, and it returns a `Vec` of 16",
+        "`x` of length 16, and it returns a `Vec` of 16",
+        "`x` of length 80, and it returns a single number"
       ],
       "answer": 0,
-      "explain": "`text.push_str` mutates captured state. A closure that does that implements `FnMut` and not `Fn`, and calling an `FnMut` needs mutable access to the closure itself, hence `&mut`. `Fn` closures take references and return values like any other. Nothing here involves threads: the callback runs on the generator's own thread, between tokens. In TypeScript every closure may mutate what it captured, so the distinction does not exist there."
+      "explain": "`w` has one **row per output** and one column per input, so 5 rows of 16 means 16 numbers in and 5 out: the hidden layer's values in, one score per label out. Reading it the other way round is the classic transposition mistake; scikit-learn stores the transpose, which is why the export step flips it and why the loader checks every row's length against the previous layer's width."
     },
     {
-      "q": "A token is bytes, and `₹` is three bytes. The model emits one token ending in the first two bytes of `₹` and a second token starting with the third. Instead of `take_valid_utf8`, a colleague converts each token on its own with `String::from_utf8_lossy(&bytes).to_string()` and sends it. What does the client see?",
+      "q": "`Act` is declared like this, and a model file contains `\"act\": \"ReLU\"`.\n\n```rust\n#[derive(Deserialize)]\n#[serde(rename_all = \"lowercase\")]\nenum Act { Relu, Softmax }\n```\n\nWhat happens when the file is loaded?",
       "options": [
-        "A correct `₹`, because the terminal joins the bytes back together",
-        "Nothing for either token, because invalid bytes are dropped silently",
-        "A panic in the generator, because `from_utf8_lossy` rejects partial characters",
-        "Replacement characters (`\\u{FFFD}`) in place of the `₹`"
+        "It loads; serde ignores upper and lower case when matching variant names",
+        "It loads, and the layer falls back to the first variant, `Act::Relu`",
+        "It does not compile, because the enum and the file disagree",
+        "`serde_json::from_str` returns an `Err` naming the unknown variant, and no model is built"
       ],
       "answer": 3,
-      "explain": "`from_utf8_lossy` never fails: it replaces every invalid sequence with the replacement character U+FFFD. Half a character is invalid on its own, so each token turns into replacement characters and the `₹` is lost for good; once the bytes have been replaced, nobody downstream can join them. `take_valid_utf8` keeps the incomplete bytes in `pending` until the rest arrives and only emits whole characters."
+      "explain": "`rename_all = \"lowercase\"` means the variants are spelled `\"relu\"` and `\"softmax\"` in JSON, exactly. `\"ReLU\"` is neither, so parsing fails with an unknown-variant error and `from_json` returns `Err` before any `MlpClassifier` exists. serde never guesses a default, and the compiler cannot help because it never sees the file. In TypeScript, `JSON.parse(text) as Layer` would have accepted it and failed somewhere later."
     },
     {
-      "q": "`llama.rs` checks the prompt before generating:\n\n```rust\nconst N_CTX: u32 = 2048;\nlet limit = (N_CTX - params.max_tokens.min(N_CTX - 1)) as usize;\nif tokens.len() > limit {\n    return Err(GenError::PromptTooLong { tokens: tokens.len(), limit });\n}\n```\n\nWith `max_tokens: 128`, a pasted email thread tokenises to 2,000 tokens. What happens, and why?",
+      "q": "The parity test compares Rust's probabilities with Python's using `(g - want).abs() < 1e-5` and not `assert_eq!`. Why is a tolerance the right check here?",
       "options": [
-        "It generates normally: 2,000 is below the context size of 2,048",
-        "It returns `PromptTooLong` with limit 1920: the prompt and the answer must both fit in the context",
-        "It truncates the prompt to 1,920 tokens and generates from that",
-        "It panics on the subtraction, because `u32` cannot go below zero"
+        "JSON cannot store more than five decimal places, so the saved values are already rounded",
+        "Rust computes in `f32` and Python in 64-bit floats, so the same sums round differently in the last digits",
+        "`exp` in Rust is an approximation and Python's is exact",
+        "The tolerance lets small bugs such as a missing bias pass, which keeps the test from being flaky"
       ],
       "answer": 1,
-      "explain": "The context window holds the prompt **and** everything generated, so room for `max_tokens` is reserved first: 2048 - 128 = 1920. A 2,000-token prompt fits the window on its own but leaves only 48 tokens for the answer, so the function returns an error value the caller can turn into a clear message. Nothing is truncated silently. The `.min(N_CTX - 1)` is there precisely so that a huge `max_tokens` cannot make the subtraction underflow."
+      "explain": "Both programs do the same arithmetic, but an `f32` keeps about seven significant digits and a Python `float` about sixteen, so the results differ far down (in the lesson the largest gap was 0.0000002). Exact equality would fail on correct code. The tolerance is far too tight to hide a real bug: a missing bias or a skipped standardising step moves probabilities by whole percentage points, and the test failed on the first vector when the lesson tried it."
     },
     {
-      "q": "The real backend has one `LlamaModel`, loaded once, and builds a `LlamaContext<'a>` inside every `generate` call. What does the lifetime `'a` on the context buy you?",
+      "q": "After an edit, the CLI prints this for the first three vectors. It used to print `focused`, `away`, `down`.\n\n```\nfocused  0.5919  [0.5919 0.1688 0.2047 0.0266 0.0080]\nfocused  0.5723  [0.5723 0.1391 0.2452 0.0345 0.0088]\ndown     0.4729  [0.3876 0.1261 0.4729 0.0088 0.0046]\n```\n\nThe edit removed the line that standardises the features. What would have caught this before it shipped?",
       "options": [
-        "Each context gets its own copy of the weights, so requests cannot interfere",
-        "The context is freed by a garbage collector once no request refers to it",
-        "The compiler rejects any code in which a context could outlive the model it borrows from",
-        "The model is reloaded from disk whenever a context is dropped"
+        "The compiler: a `Vec<f32>` of raw features has a different type from a standardised one",
+        "The shape check at load: raw features have the wrong length",
+        "The parity test: only a comparison with the reference output can tell right numbers from plausible ones",
+        "A check that the probabilities add up to 1: these rows do not"
       ],
       "answer": 2,
-      "explain": "A context is the working memory of one conversation and it points into the model's weights. The lifetime says \"this borrow must not outlive that model\", and the compiler checks it, so a dangling context is a compile error and not a crash in C++ code. No weights are copied: sharing the read-only model between requests is the point. Rust has no garbage collector; the context is dropped at the end of `generate`."
+      "explain": "Raw and standardised features are both twelve `f32` values, so neither the type system nor the shape check sees a difference, and softmax makes every row add up to 1 whatever goes in. The output looks healthy and is wrong. This is training-serving skew, and the only defence is to compare against what the training side computed for the same inputs, which is what the parity test does."
     },
     {
-      "q": "Your real model, run through the Rust CLI at temperature 0, prints the correct JSON object and then keeps going with more text until the stats line shows `finish: Length`. Where do you look first?",
+      "q": "Why does this line need `Box<dyn Classifier>` and not a plain variable?\n\n```rust\nlet classifier: Box<dyn Classifier> = if path == \"fake\" {\n    Box::new(FakeClassifier { delay })\n} else {\n    Box::new(MlpClassifier::load(path)?)\n};\n```",
       "options": [
-        "At `max_tokens`: raise it so the model has room to finish",
-        "At the temperature: greedy decoding cannot produce an end token",
-        "At `take_valid_utf8`: it is holding back the last bytes",
-        "At the prompt: a missing system prompt, or a chat template lost in conversion"
+        "The two branches produce different types, and one variable must have one type known at compile time",
+        "A trait's methods can only be called on values that live on the heap",
+        "`Box` makes the classifier safe to share between threads",
+        "Without `Box` the `?` operator could not return the error"
       ],
-      "answer": 3,
-      "explain": "The loop stops with `Stop` when the model emits an end-of-generation token. Text after a complete answer means the model never emitted one, and the first suspects are that it is not seeing the layout it was trained on: the exact system prompt is missing, or the chat template did not survive conversion. Raising `max_tokens` would only buy more unwanted text. Greedy decoding picks the end token whenever it scores highest, and `take_valid_utf8` only delays bytes; it cannot add text."
+      "answer": 0,
+      "explain": "`FakeClassifier` and `MlpClassifier` are different types with different sizes, and which one you get depends on a string read at run time. `Box<dyn Classifier>` is one type, a pointer to \"something that implements `Classifier`\", so both branches fit. Trait methods work on stack values too, and `Box` has nothing to do with threads: that is the job of the `Send + Sync` bound on the trait, and of `Arc` when the server shares the classifier in lesson 37."
     }
   ]
 }

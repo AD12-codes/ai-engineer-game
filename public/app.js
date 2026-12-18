@@ -1,10 +1,13 @@
 // AI Engineer: the game. One page, no build step, talks to server/server.mjs.
 
+import { ICON } from "./icons.js";
+import { mountLab } from "./lab.js";
+
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const view = $("#view");
-const ICON = { spark: "✨", wrench: "🔧", bolt: "⚡", hand: "✋", anvil: "🔨", target: "🎯", book: "📖", crab: "🦀", snake: "🐍", star: "⭐", flame: "🔥", skull: "💀", crown: "👑", ship: "🚀", cloud: "☁️", ticket: "🎟️", medal: "🏅" };
+const art = (name) => `<img class="twelve" src="/art/twelve-${name}.svg" alt="">`;
 const KIND = { rust: "Rust", python: "Python", env: "Toolbox" };
 
 let S = null; // game state from the server
@@ -19,6 +22,7 @@ async function api(path, body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({ error: "The server sent something unreadable." }));
+  if (res.status === 401) { location.href = "/login"; throw new Error("signed out"); }
   if (!res.ok) { toast(`<b>Hmm.</b> ${esc(data.error || res.statusText)}`, "err"); throw new Error(data.error || res.statusText); }
   if (data.state) setState(data.state);
   if (data.gained > 0) toast(`<b>+${data.gained} XP</b>`);
@@ -28,7 +32,7 @@ async function api(path, body) {
 function setState(s) {
   const tools = S?.tools;
   S = s.tools ? s : { ...s, tools };
-  for (const b of s.newBadges || []) toast(`<span class="ico">${ICON[b.icon] || "🏅"}</span><span><b>Badge earned: ${esc(b.name)}</b><br><span class="small muted">${esc(b.how)}</span></span>`, "badge-toast", 7000);
+  for (const b of s.newBadges || []) toast(`<span class="ico">${ICON[b.icon] || ICON.medal}</span><span><b>Badge earned: ${esc(b.name)}</b><br><span class="small muted">${esc(b.how)}</span></span>`, "badge-toast", 7000);
   renderTop();
 }
 
@@ -43,13 +47,14 @@ function toast(html, cls = "", ms = 3800) {
 // ---------- small markdown renderer (the subset content/AUTHORING.md allows)
 
 function inline(text) {
-  return text.split(/(`[^`\n]+`)/).map((part) => {
-    if (part.length > 1 && part.startsWith("`") && part.endsWith("`")) return `<code>${esc(part.slice(1, -1))}</code>`;
-    return esc(part)
-      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-      .replace(/\*\*(\S(?:[^*]*?\S)?)\*\*/g, "<strong>$1</strong>")
-      .replace(/(^|[\s(])\*(\S(?:[^*]*?\S)?)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>");
-  }).join("");
+  // Code spans are set aside first, so bold or italic may wrap them: **`y` grows downward**.
+  const codes = [];
+  const held = String(text).replace(/`([^`\n]+)`/g, (m, code) => { codes.push(`<code>${esc(code)}</code>`); return `\u0000${codes.length - 1}\u0000`; });
+  return esc(held)
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+    .replace(/\*\*(\S(?:[^*]*?\S)?)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[\s(])\*(\S(?:[^*]*?\S)?)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
+    .replace(/\u0000(\d+)\u0000/g, (m, i) => codes[+i]);
 }
 
 function md(src) {
@@ -104,11 +109,11 @@ function renderTop() {
   const at = location.hash.split("/")[1] || "";
   const tab = (href, name, key) => `<a href="${href}" class="${at === key || (key === "" && (at === "lesson" || at === "boss")) ? "on" : ""}">${name}</a>`;
   $("#top").innerHTML = `<div class="bar">
-    <a class="brand" href="#/"><span class="logo">★</span><span>AI Engineer<small>the 90-day game</small></span></a>
-    <nav class="tabs">${tab("#/", "Quest map", "")}${tab("#/cert", "Certification", "cert")}${tab("#/badges", "Badges", "badges")}${tab("#/help", "How it works", "help")}</nav>
+    <a class="brand" href="#/"><img class="logo" src="/art/ad12-mark.svg" alt=""><span>AI Engineer<small>the 90-day game</small></span></a>
+    <nav class="tabs">${tab("#/", "Quest map", "")}${tab("#/cert", "Certification", "cert")}${tab("#/badges", "Badges", "badges")}${tab("#/help", "How it works", "help")}${window.AEG_AUTH ? `<a href="/logout">Sign out</a>` : ""}</nav>
     <div class="hud">
       <div class="rank"><div class="row"><b>${esc(p.rank)}</b><span>${p.xp.toLocaleString()} XP${p.nextAt ? ` · ${(p.nextAt - p.xp).toLocaleString()} to ${esc(p.nextRank)}` : ""}</span></div><div class="xpbar"><i style="width:${pct}%"></i></div></div>
-      <div class="stat"><b>🔥 ${p.streak}</b><span>day streak</span></div>
+      <div class="stat"><b>${ICON.flame} ${p.streak}</b><span>day streak</span></div>
       <div class="stat"><b><span style="color:var(--gold)">★</span> ${p.stars}</b><span>of ${p.maxStars}</span></div>
       <div class="stat"><b>${p.cleared}/${p.lessonCount}</b><span>lessons</span></div>
     </div></div>`;
@@ -119,19 +124,19 @@ function renderTop() {
 function viewMap() {
   const next = allLessons().find((l) => l.id === S.nextLesson);
   const hero = next
-    ? `<div class="hero"><div><div class="kick">${next.started ? "Continue" : "Next mission"} · Lesson ${next.n}</div><h1>${esc(next.title)}</h1><div class="muted">${esc(next.kicker || "")}</div></div><a class="btn primary" href="#/lesson/${next.id}">${next.started ? "Continue" : "Start"} mission →</a></div>`
-    : `<div class="hero"><div><div class="kick">Every mission cleared</div><h1>You finished the path.</h1><div class="muted">Replay any lesson for more stars, beat the bosses, or sit a mock exam.</div></div></div>`;
+    ? `<div class="hero">${art("working")}<div class="grow"><div class="kick">${next.started ? "Continue" : "Next mission"} · Lesson ${next.n}</div><h1>${esc(next.title)}</h1><div class="muted">${esc(next.kicker || "")}</div></div><a class="btn primary highlight" href="#/lesson/${next.id}">${next.started ? "Continue" : "Start"} mission →</a></div>`
+    : `<div class="hero">${art("done")}<div class="grow"><div class="kick">Every mission cleared</div><h1>You finished the path.</h1><div class="muted">Replay any lesson for more stars, beat the bosses, or sit a mock exam.</div></div></div>`;
 
   const weeks = S.weeks.map((w) => {
     const nodes = w.lessons.map((l) => {
       const cls = ["node", l.cleared ? "cleared" : "", !l.unlocked || !l.ready ? "locked" : "", l.id === S.nextLesson ? "current" : ""].join(" ");
-      const kinds = l.kinds.map((k) => `<span class="chip ${k}">${KIND[k]}</span>`).join("");
-      const foot = !l.ready ? "Mission not written yet" : !l.unlocked ? "🔒 Locked" : `${l.xp} / ${l.max} XP`;
+      const kinds = l.kinds.map((k) => `<span class="chip ${k}">${KIND[k]}</span>`).join("") + (l.labCount ? `<span class="chip lab ${l.labsPassed === l.labCount ? "done" : ""}" title="This mission has a live lab on your camera or microphone">${ICON.camera} Lab</span>` : "");
+      const foot = !l.ready ? "Mission not written yet" : !l.unlocked ? `${ICON.lock} Locked` : `${l.xp} / ${l.max} XP`;
       const body = `<div class="num"><span>LESSON ${l.n}</span>${l.cleared ? stars(l.stars) : ""}</div><div class="t">${esc(l.title)}</div><div class="foot"><span>${foot}</span><span>${kinds}</span></div>`;
       return l.unlocked && l.ready ? `<a class="${cls}" href="#/lesson/${l.id}">${body}</a>` : `<div class="${cls}">${body}</div>`;
     }).join("");
     const b = w.boss;
-    const bossBody = `<div class="num"><span>WEEK ${w.n} BOSS</span><span>💀</span></div><div class="t">Mixed questions from this week and earlier</div><div class="foot"><span>${!b.unlocked ? "🔒 Clear the week first" : b.attempts ? `Best ${b.best} of ${b.total}` : "Ready to fight"}</span><span>${b.beaten ? "✔ beaten" : ""}</span></div>`;
+    const bossBody = `<div class="num"><span>WEEK ${w.n} BOSS</span><span>${ICON.skull}</span></div><div class="t">Mixed questions from this week and earlier</div><div class="foot"><span>${!b.unlocked ? `${ICON.lock} Clear the week first` : b.attempts ? `Best ${b.best} of ${b.total}` : "Ready to fight"}</span><span>${b.beaten ? "✔ beaten" : ""}</span></div>`;
     const boss = b.unlocked ? `<a class="node boss ${b.beaten ? "beaten" : ""}" href="#/boss/${w.n}">${bossBody}</a>` : `<div class="node boss locked">${bossBody}</div>`;
     return `<section class="panel week"><div class="week-head"><span class="wn">Week ${w.n}</span><h2>${esc(w.title)}</h2><span class="chip">${esc(w.project)}</span>${w.cleared ? '<span class="done">✔ cleared</span>' : ""}</div><div class="muted small">${esc(w.blurb)}</div><div class="nodes">${nodes}${boss}</div></section>`;
   }).join("");
@@ -252,13 +257,14 @@ function runQuiz(el, { questions, mode = "learn", title, minutes = 0, onDone, ag
 async function viewLesson(id, tabArg) {
   const me = allLessons().find((l) => l.id === id);
   if (!me) return (view.innerHTML = '<p class="loading">No such lesson.</p>');
-  if (!me.unlocked) return (view.innerHTML = `<div class="panel"><h2>🔒 Lesson ${me.n} is locked</h2><p class="muted">Clear the lesson before it first: pass its code challenges and score 60% or more on its exam. You can also switch on free roam under <a href="#/help">How it works</a>.</p><a class="btn" href="#/">Back to the map</a></div>`);
+  if (!me.unlocked) return (view.innerHTML = `<div class="panel">${art("blocked")}<h2>Lesson ${me.n} is locked</h2><p class="muted">Clear the lesson before it first: pass its code challenges and score 60% or more on its exam. You can also switch on free roam under <a href="#/help">How it works</a>.</p><a class="btn" href="#/">Back to the map</a></div>`);
   let L = await api("/lesson/" + id);
   if (!L.ready) return (view.innerHTML = `<div class="panel"><h2>Lesson ${L.n}: ${esc(L.title)}</h2><p class="muted">This mission has not been written yet. You can still read the lesson.</p>${L.url ? `<a class="btn" href="${L.url}" target="_blank">Open the lesson</a>` : ""}</div>`);
 
   const tabs = ["study", ...L.challenges.map((c) => c.id), "exam", "debrief"];
   let tab = tabs.includes(tabArg) ? tabArg : !L.studied ? "study" : L.challenges.find((c) => !c.record.passed)?.id || (L.examRecord ? "debrief" : "exam");
   let stopQuiz = () => {};
+  let stopLab = () => {}; // frees the camera or microphone of a running live lab
   const run = {}; // per challenge: { busy, result }
   const synced = Object.fromEntries(L.challenges.map((c) => [c.id, c.code]));
   let saveTimer = null;
@@ -272,7 +278,7 @@ async function viewLesson(id, tabArg) {
     const done = { study: L.studied, exam: examOk(), debrief: s.cleared };
     const steps = tabs.map((t) => {
       const c = L.challenges.find((x) => x.id === t);
-      const name = c ? `${L.challenges.indexOf(c) + 2} · ${KIND[c.kind]} challenge` : label[t];
+      const name = c ? `${L.challenges.indexOf(c) + 2} · ${KIND[c.kind]} challenge${c.lab ? ` ${ICON[c.lab.instrument === "mic" ? "mic" : "camera"]}` : ""}` : label[t];
       const ok = c ? c.record.passed : done[t];
       return `<button data-tab="${t}" class="${t === tab ? "on" : ""}"><span class="dot ${ok ? "ok" : ""}">${ok ? "✓" : ""}</span>${name}</button>`;
     }).join("");
@@ -292,6 +298,7 @@ async function viewLesson(id, tabArg) {
   }
 
   function pane() {
+    stopLab(); stopLab = () => {};
     const el = $("#pane", view);
     if (tab === "study") return paneStudy(el);
     if (tab === "exam") return paneExam(el);
@@ -326,7 +333,7 @@ async function viewLesson(id, tabArg) {
       if (c.kind === "env") return "";
       const names = [...c.tests.matchAll(c.kind === "rust" ? /((?:[ \t]*\/\/\/[^\n]*\n)+)(?:[ \t]*#\[[^\n]*\n)*[ \t]*fn\s+\w+/g : /def test_\w+\([^)]*\):\s*\n\s+(?:"""|''')([\s\S]*?)(?:"""|''')/g)]
         .map((m) => m[1].split("\n").map((l) => l.replace(/^\s*\/\/\/\s?/, "").trim()).join(" ").trim());
-      return `<div class="results"><h3 class="muted small" style="text-transform:uppercase;letter-spacing:1px">${c.record.passed ? "Passed: the tests your code satisfied" : "The tests your code must pass"}</h3><ul class="tests">${names.map((n) => `<li class="${c.record.passed ? "ok" : "wait"}">${c.record.passed ? "✔ " : ""}${inline(n)}</li>`).join("")}</ul></div>`;
+      return `<div class="results"><h3 class="muted small">${c.record.passed ? "Passed: the tests your code satisfied" : "The tests your code must pass"}</h3><ul class="tests">${names.map((n) => `<li class="${c.record.passed ? "ok" : "wait"}">${c.record.passed ? "✔ " : ""}${inline(n)}</li>`).join("")}</ul></div>`;
     }
     const passed = r.tests.filter((t) => t.ok).length;
     let head = "";
@@ -361,7 +368,8 @@ async function viewLesson(id, tabArg) {
         <div class="runbar"><button class="btn primary" id="run">▶ Run tests</button><span class="small muted"><kbd>Ctrl</kbd> + <kbd>Enter</kbd></span><span class="sp"></span><span class="small muted">${rec.runs} run${rec.runs === 1 ? "" : "s"}</span><button class="btn sm ghost" id="reload" title="Load the file again after editing it in VS Code">Reload from disk</button><button class="btn sm ghost danger" id="reset">Reset to starter</button></div>
         <div id="res">${resultsHtml(c)}</div></div>`;
 
-    el.innerHTML = `<div class="work">${left}${right}</div>${open ? solutionHtml(c) : ""}${rec.passed ? `<p style="text-align:right;margin-top:16px"><button class="btn primary" id="onward">Continue →</button></p>` : ""}`;
+    const labBox = !c.lab ? "" : rec.passed ? '<div id="lab"></div>' : `<div class="panel lab locked"><div class="lab-head"><span class="lab-ico">${ICON[c.lab.instrument === "mic" ? "mic" : "camera"]}</span><div><div class="kick">Live lab · bonus ${S.rules.lab} XP</div><h2>${esc(c.lab.title)}</h2></div></div><p class="muted" style="margin:0">Opens when the tests pass. The game then runs this same file on your ${c.lab.instrument === "mic" ? "microphone" : "camera"}.</p></div>`;
+    el.innerHTML = `<div class="work">${left}${right}</div>${labBox}${open ? solutionHtml(c) : ""}${rec.passed ? `<p style="text-align:right;margin-top:16px"><button class="btn primary" id="onward">Continue →</button></p>` : ""}`;
 
     const ta = $("#code", el);
     if (ta) {
@@ -397,6 +405,8 @@ async function viewLesson(id, tabArg) {
     };
     const on = $("#onward", el);
     if (on) on.onclick = () => go(tabs[tabs.indexOf(c.id) + 1]);
+    const labEl = $("#lab", el);
+    if (labEl) stopLab = mountLab(labEl, { lessonId: id, challenge: c, api, md, esc, icon: ICON[c.lab.instrument === "mic" ? "mic" : "camera"], xp: S.rules.lab, onPassed: () => {} });
   }
 
   async function saveCode(c) {
@@ -476,13 +486,13 @@ async function viewLesson(id, tabArg) {
       : `<div class="panel"><p class="muted" style="margin-top:0">The answers and explanations appear here after your first attempt.</p><button class="btn sm" data-goto="exam">Go to the exam</button></div>`;
     const nextL = L.next && allLessons().find((l) => l.id === L.next);
     const onward = s.cleared
-      ? `<div class="hero" style="margin-top:22px"><div><div class="kick">Lesson cleared · ${s.xp} of ${s.max} XP</div><h1>${stars(s.stars)}</h1><div class="muted">${s.stars < 3 ? "Three stars need 90% of the points." : "Full marks."} Now tell your teacher how the predictions went, as the lesson asks.</div></div>${nextL ? `<a class="btn primary" href="#/lesson/${nextL.id}">Lesson ${nextL.n}: ${esc(nextL.title)} →</a>` : '<a class="btn primary" href="#/">Back to the map</a>'}</div>`
+      ? `<div class="hero" style="margin-top:22px">${art("done")}<div class="grow"><div class="kick">Lesson cleared · ${s.xp} of ${s.max} XP</div><h1>${stars(s.stars)}</h1><div class="muted">${s.stars < 3 ? "Three stars need 90% of the points." : "Full marks."} Now tell your teacher how the predictions went, as the lesson asks.</div></div>${nextL ? `<a class="btn primary" href="#/lesson/${nextL.id}">Lesson ${nextL.n}: ${esc(nextL.title)} →</a>` : '<a class="btn primary" href="#/">Back to the map</a>'}</div>`
       : `<div class="notice" style="margin-top:22px">To clear this lesson and unlock the next: pass every code challenge and score ${Math.round(S.rules.clearExam * 100)}% or more on the exam.</div>`;
     el.innerHTML = `<p class="muted">Everything this mission asked of you, with the reference answer and the reasoning. Compare each with what you wrote.</p>${chs}<h2 style="margin:26px 0 12px">Exam answers</h2><div class="quiz review" style="max-width:none">${exam}</div>${onward}`;
     $$("[data-goto]", el).forEach((b) => (b.onclick = () => go(b.dataset.goto)));
   }
 
-  cleanup = () => { stopQuiz(); window.removeEventListener("focus", onFocus); const c = L.challenges.find((x) => x.id === tab); if (c) saveCode(c); };
+  cleanup = () => { stopQuiz(); stopLab(); window.removeEventListener("focus", onFocus); const c = L.challenges.find((x) => x.id === tab); if (c) saveCode(c); };
   frame();
 }
 
@@ -506,7 +516,7 @@ async function viewBoss(weekN) {
     });
   };
   const b = w.boss;
-  view.innerHTML = `<div class="quiz"><div class="panel"><div class="lhead" style="margin:0"><div><div class="kick" style="color:var(--gold);font-weight:700;font-size:12.5px;letter-spacing:.8px;text-transform:uppercase">Week ${w.n} boss</div><h1 style="margin:4px 0 8px">💀 ${esc(w.title)}</h1></div></div>
+  view.innerHTML = `<div class="quiz"><div class="panel"><div class="lhead" style="margin:0"><div><div class="kick">Week ${w.n} boss</div><h1 style="margin:4px 0 8px">${ICON.skull} ${esc(w.title)}</h1></div></div>
     <p>Up to ${S.rules.bossSize} questions drawn from this week's exams, with a few from earlier weeks mixed in, in a new order with the options shuffled. Coming back to an idea after a gap is what makes it stay.</p>
     <ul><li>${S.rules.bossPerQuestion} XP per correct answer; your best run counts.</li><li>80% or more beats the boss.</li></ul>
     ${b.attempts ? `<p class="notice ${b.beaten ? "good" : ""}">Best so far: ${b.best} of ${b.total} in ${b.attempts} attempt${b.attempts === 1 ? "" : "s"}.</p>` : ""}
@@ -529,7 +539,7 @@ function viewCert() {
     <div class="grid2"><div class="panel"><h2 style="font-size:18px;margin-bottom:8px">Full mock exam</h2><p>${S.rules.mockSize} questions in the exam's domain proportions, ${S.rules.mockMinutes} minutes, no feedback until you submit. Then every answer is explained.</p>
       <p class="muted small">The real exam is scored from 100 to 1000 and passes at 700. Your plan's rule is stricter and simpler: book the exam once you have scored ${S.rules.readyPct}% or more twice. So far: <b style="color:${c.goodMocks >= 2 ? "var(--ok)" : "var(--gold)"}">${c.goodMocks} of 2</b>.</p>
       <button class="btn primary" id="mock" ${c.canMock ? "" : "disabled"}>Start a mock exam</button><h3 style="margin:22px 0 8px;font-size:15px">Your mock exams</h3>${mocks}</div>
-      <aside class="panel"><h3 style="font-size:15px;margin-bottom:8px">The real thing</h3><p class="small muted">When you pass AIF-C01, record it here for the last badge.</p>${c.passedReal ? `<p class="notice good">🏅 Passed, recorded ${new Date(c.passedReal).toLocaleDateString()}.</p><button class="btn sm ghost" id="real" data-v="0">Undo</button>` : '<button class="btn sm" id="real" data-v="1">I passed the real exam</button>'}
+      <aside class="panel"><h3 style="font-size:15px;margin-bottom:8px">The real thing</h3><p class="small muted">When you pass AIF-C01, record it here for the last badge.</p>${c.passedReal ? `<p class="notice good">${ICON.medal} Passed, recorded ${new Date(c.passedReal).toLocaleDateString()}.</p><button class="btn sm ghost" id="real" data-v="0">Undo</button>` : '<button class="btn sm" id="real" data-v="1">I passed the real exam</button>'}
       <h3 style="font-size:15px;margin:20px 0 8px">How points work here</h3><ul class="small muted" style="padding-left:18px;margin:0"><li>${S.rules.certPerQuestion} XP the first time you get each question right.</li><li>${S.rules.mockPerCorrect} XP per correct answer in your best mock.</li></ul></aside></div>`;
 
   const practise = async (domain) => {
@@ -582,7 +592,7 @@ function viewHelp() {
   const r = S.rules;
   view.innerHTML = `<div class="grid2"><div class="panel help">
     <h2>How a mission works</h2>
-    <p>Each of the 41 lessons is one mission, played in order. The lesson itself is unchanged: it still lives in <code>ai-engineer/lessons</code> and you still do its predictions and build steps in your own editor.</p>
+    <p>Each of the ${S.player.lessonCount} lessons is one mission, played in order. The lesson itself lives in <code>ai-engineer/lessons</code> and you still do its predictions and build steps in your own editor.</p>
     <ol><li><b>Study.</b> Work through the lesson. Mark it read for ${r.study} XP.</li>
     <li><b>Code challenge.</b> A fresh, small problem on the lesson's core idea, in Rust or Python. Your code is a real file under <code>workspace/</code>; write it in the game or in VS Code, then run the tests.</li>
     <li><b>Exam.</b> Five or six questions, each explained the moment you answer.</li>
@@ -595,6 +605,12 @@ function viewHelp() {
     <li>Week boss: ${r.bossPerQuestion} XP per correct answer, best run counts.</li>
     <li>Certification: ${r.certPerQuestion} XP the first time you get a question right, ${r.mockPerCorrect} XP per correct answer in your best mock.</li>
     <li>Stars: one for clearing a lesson, two at 70% of its points, three at 90%.</li></ul>
+    <h2>Live labs</h2>
+    <p>From week 8 the projects use your microphone and camera: <b>Nod</b> is an agent you talk to, which waits for a thumbs-up before it changes anything, and <b>Mirror</b> is a small model that reads your posture from landmarks. Some of their challenges carry a live lab, marked ${ICON.camera} or ${ICON.mic}. Once the tests pass, the game runs the same file on frames from your own device and judges a few short steps ("stay silent", "hold a thumbs-up").</p>
+    <ul><li>A lab is a bonus of <b>${r.lab} XP</b>. It is never needed to clear a lesson, because a camera can fail for reasons that are not your code.</li>
+    <li>Open the game at <code>http://localhost</code> so the browser may use the devices, and allow them when it asks.</li>
+    <li>Sound and video stay on this computer. Landmarks are worked out in the browser; the landmark model is downloaded once from Google's servers.</li>
+    <li>Before the steps begin you see what your code says, live. Use that to tune a threshold.</li></ul>
     <h2>Working in your own editor</h2>
     <p>Open the <code>ai-engineer-game/workspace</code> folder in VS Code. Each challenge is a file such as <code>workspace/0003/c1.rs</code>. Save there, switch back to the game and it picks up the change; then press <b>Run tests</b>. From a terminal you can check content with <code>npm run verify</code>.</p>
     <h2>Rust and Python</h2>

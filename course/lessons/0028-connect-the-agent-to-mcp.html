@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 28 · Connect the agent to MCP</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 28 · Week 7, day 45 · about 40 minutes</div>
+  <h1>Connect the agent to MCP</h1>
+  <p class="lede">A server nobody calls is a demo. Today two clients use yours: Claude Desktop, by editing one JSON file, and your own agent, whose loop will not notice that some of its tools now live in a Rust process.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Nod agent loop (Python)</span><i>→</i>
+  <span>Tool registry</span><i>→</i>
+  <span class="now">MCP client</span><i>→</i>
+  <span>stdin / stdout</span><i>→</i>
+  <span>docs-mcp (Rust)</span><i>→</i>
+  <span>ragdocs</span>
+</div>
+
+<p>You typed JSON-RPC by hand for two days so that nothing about the protocol is magic. Now a client library does it. The design goal is strict: <code>run_agent</code> from lesson 25 does not change by one character. MCP tools enter through the registry like any other tool.</p>
+
+<p><strong>Your win today:</strong> one agent run whose steps were executed by the Rust binary, started and stopped by your Python program.</p>
+
+<h2>1. The client owns the server's life</h2>
+
+<p>With stdio there is no server to "connect to". The client launches the binary as a child process, talks over its pipes and stops it when done. In the Python SDK that whole lifetime is one <code>async with</code> block. It is Python's version of a resource that cleans up after itself, where TypeScript uses <code>try</code>/<code>finally</code> or the newer <code>await using</code>.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const client = await connect(params);
+try {
+  const tools = await client.listTools();
+} finally {
+  await client.close(); // stops the child
+}</code></pre>
+</div>
+<div><span class="cap">Python</span>
+<pre><code>async with Client(params) as client:
+    listing = await client.list_tools()
+# leaving the block closes stdin
+# and stops the child process</code></pre>
+</div>
+</div>
+
+<p>Two Python differences from Node: a script has no event loop until you start one with <code>asyncio.run(main())</code>, and the child does not inherit your whole environment. The SDK passes a small default set, so the server's variables go in <code>env</code> explicitly.</p>
+
+<h2>2. A blocking loop and an async client</h2>
+
+<p>In Node this section would not exist, because everything is async. In Python, <code>run_agent</code> is an ordinary blocking function and the MCP client is async. A blocking function cannot <code>await</code>, and if it blocks the thread the event loop lives on, nothing async can make progress. The standard way out uses two threads:</p>
+
+<table>
+<tr><th>Thread</th><th>Runs</th><th>Hands over with</th></tr>
+<tr><td>Main</td><td>the event loop and the MCP client</td><td><code>await asyncio.to_thread(run_agent, ...)</code></td></tr>
+<tr><td>Worker</td><td><code>run_agent</code>, blocking as before</td><td><code>asyncio.run_coroutine_threadsafe(coro, loop).result()</code></td></tr>
+</table>
+
+<p>The worker posts a coroutine to the loop and waits for its result; the loop is free because the agent is not running on it (<a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.run_coroutine_threadsafe">asyncio: run_coroutine_threadsafe</a>, <a href="https://docs.python.org/3/library/asyncio-task.html#asyncio.to_thread">to_thread</a>). Rewriting the agent as <code>async def</code> is the other option; this one keeps six tests and three lessons of code untouched.</p>
+
+<h2>Build it</h2>
+
+<p>Versions used: Python <code>mcp</code> 2.3.0 (<code>uv add mcp</code>), rmcp 3.12.0 on the server. Output is from real runs: the real Rust binary, a stand-in ragdocs, the scripted model. Build the binary first: <code>cargo build --release</code> in <code>rust/docs-mcp/</code>.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>scripts/mcp_hello.py</code>: a client with no agent, to see the SDK's types.</p>
+<pre><code>"""Talk to the Rust MCP server with the Python client SDK."""
+import asyncio
+import os
+import sys
+
+from mcp import Client, StdioServerParameters
+
+server = StdioServerParameters(
+    command=sys.argv[1],
+    env={"RAGDOCS_URL": os.environ.get("RAGDOCS_URL", "http://localhost:8000"),
+         "DOCS_ROOT": os.environ.get("DOCS_ROOT", ".")},
+)
+
+
+async def main() -&gt; None:
+    async with Client(server) as client:
+        print("server:  ", client.server_info.name, client.server_info.version)
+        print("protocol:", client.protocol_version)
+        listing = await client.list_tools()
+        for tool in listing.tools:
+            print("tool:    ", tool.name, "-", sorted(tool.input_schema["properties"]))
+        result = await client.call_tool("find_files", {"pattern": "clean/*.json"})
+        print("is_error:", result.is_error)
+        print(result.content[0].text)
+        result = await client.call_tool("search_docs", {"query": "KYC", "k": 99})
+        print("is_error:", result.is_error, "-", result.content[0].text)
+
+
+asyncio.run(main())</code></pre>
+<pre><code>DOCS_ROOT=../ragdocs/data uv run python -m scripts.mcp_hello rust/docs-mcp/target/release/docs-mcp</code></pre>
+<span class="cap">Expected (real run, the server's stderr line left out; your file names differ)</span>
+<pre class="out"><code>server:   docs-mcp 0.1.0
+protocol: 2026-07-28
+tool:     find_files - ['pattern']
+tool:     search_docs - ['k', 'query']
+is_error: False
+clean/fema-2024.json
+clean/kyc-2016.json
+is_error: True - k must be between 1 and 20, got 99</code></pre>
+<p>The protocol line is worth a look. By hand you asked for <code>2025-06-18</code>. This client and this server both know a newer revision and agreed on it without you. Version negotiation is the SDKs' job; that is one reason to use them.</p>
+</li>
+
+<li>
+<p>Create <code>nod/mcp_tools.py</code>. The context manager is given; write <code>_bridge</code> yourself. Signature: <code>def _bridge(client: Client, loop: asyncio.AbstractEventLoop, name: str)</code>, returning a plain function <code>call(**args) -> str</code>. That function must: submit <code>client.call_tool(name, args)</code> to <code>loop</code> from the current thread; wait at most 30 seconds for the result; join the <code>text</code> of every content block whose <code>type</code> is <code>"text"</code> with newlines; raise <code>RuntimeError(text)</code> if <code>result.is_error</code>, so the registry reports <code>ok=False</code>; otherwise return the text.</p>
+<pre><code>"""Put an MCP server's tools into the ToolRegistry, so the loop cannot tell them from local ones."""
+import asyncio
+from contextlib import asynccontextmanager
+
+from mcp import Client, StdioServerParameters
+
+from nod.tools import Tool, ToolRegistry
+
+
+@asynccontextmanager
+async def mcp_tools(server: StdioServerParameters, registry: ToolRegistry):
+    """Start the server, register every tool it lists, stop it on exit."""
+    loop = asyncio.get_running_loop()
+    async with Client(server) as client:
+        listing = await client.list_tools()
+        for spec in listing.tools:
+            schema = {key: value for key, value in spec.input_schema.items() if key != "$schema"}
+            registry.register(Tool(spec.name, spec.description or "", schema, _bridge(client, loop, spec.name)))
+        yield [spec.name for spec in listing.tools]</code></pre>
+<details><summary>Compare with my version</summary>
+<pre><code>def _bridge(client: Client, loop: asyncio.AbstractEventLoop, name: str):
+    """A plain function that runs the async call on the event loop and waits for it."""
+    def call(**args) -&gt; str:
+        future = asyncio.run_coroutine_threadsafe(client.call_tool(name, args), loop)
+        result = future.result(timeout=30)
+        text = "\n".join(block.text for block in result.content if block.type == "text")
+        if result.is_error:
+            raise RuntimeError(text)
+        return text
+    return call</code></pre>
+<p>Put it above <code>mcp_tools</code> in the file.</p>
+</details>
+<p>The description and schema that the Rust macros generated yesterday become the <code>Tool</code> the model sees. The <code>$schema</code> key is dropped because it describes the schema document, not the arguments.</p>
+</li>
+
+<li>
+<p>Create <code>scripts/try_mcp_agent.py</code>. The registry starts empty: every tool in this run comes from the server.</p>
+<pre><code>import asyncio
+import os
+import sys
+
+from mcp import StdioServerParameters
+
+from nod.agent import run_agent
+from nod.fake_model import ScriptedModel, tool_use
+from nod.mcp_tools import mcp_tools
+from nod.tools import ToolRegistry
+
+server = StdioServerParameters(
+    command=sys.argv[1],
+    env={"RAGDOCS_URL": os.environ.get("RAGDOCS_URL", "http://localhost:8000"),
+         "DOCS_ROOT": os.environ.get("DOCS_ROOT", ".")},
+)
+model = ScriptedModel([
+    tool_use("find_files", pattern="clean/*kyc*"),
+    tool_use("search_docs", query="KYC periodic updation", k=1),
+    tool_use("search_docs", query="KYC", k=99),
+    tool_use("final_answer", answer="High risk customers: KYC at least once every two years.",
+             sources=["kyc-2016#3"], confidence="high"),
+])
+
+
+async def main() -&gt; None:
+    registry = ToolRegistry()
+    async with mcp_tools(server, registry) as names:
+        print("registered from MCP:", names)
+        # run_agent is ordinary blocking code, so it gets its own thread.
+        result = await asyncio.to_thread(run_agent, "How often do banks have to update KYC?", registry, model=model)
+    for step in result.steps:
+        print(f"{step.tool}({step.args}) ok={step.ok}\n    {step.result.splitlines()[0][:80]}")
+    print("answer:", result.answer, result.sources)
+
+
+asyncio.run(main())</code></pre>
+<span class="cap">Expected (real Rust server, stand-in ragdocs, scripted model; stderr line left out)</span>
+<pre class="out"><code>registered from MCP: ['find_files', 'search_docs']
+find_files({'pattern': 'clean/*kyc*'}) ok=True
+    clean/kyc-2016.json
+search_docs({'query': 'KYC periodic updation', 'k': 1}) ok=True
+    [1] Master Direction - Know Your Customer (KYC) Direction, 2016 (kyc-2016#3) sco
+search_docs({'query': 'KYC', 'k': 99}) ok=False
+    error: RuntimeError: k must be between 1 and 20, got 99
+answer: High risk customers: KYC at least once every two years. ['kyc-2016#3']</code></pre>
+<p>Follow the third step back through the stack: a <code>ToolError::BadK</code> in Rust, turned into text by <code>#[error]</code>, sent with <code>isError: true</code>, raised as <code>RuntimeError</code> by your bridge, caught by <code>ToolRegistry.call</code>, and delivered to the model as an error tool result.</p>
+</li>
+
+<li>
+<p>Now Claude Desktop. Open Settings from the menu bar, the Developer tab, Edit Config. On macOS the file is <code>~/Library/Application Support/Claude/claude_desktop_config.json</code> (<a href="https://modelcontextprotocol.io/docs/develop/connect-local-servers">MCP docs: connect to local servers</a>). Paths must be absolute.</p>
+<pre><code>{
+  "mcpServers": {
+    "docs": {
+      "command": "/Users/YOU/learnings/ai-engineer/nod/rust/docs-mcp/target/release/docs-mcp",
+      "env": {
+        "RAGDOCS_URL": "http://localhost:8000",
+        "DOCS_ROOT": "/Users/YOU/learnings/ai-engineer/ragdocs/data"
+      }
+    }
+  }
+}</code></pre>
+<p>On Windows the file is <code>%APPDATA%\Claude\claude_desktop_config.json</code>, and there is one more thing to know. You built the binary inside WSL2, so it is a Linux program and Windows cannot start it directly. Either build a Windows binary with <code>cargo build --release</code> in a Windows terminal, or let Claude Desktop start the Linux one through WSL: set <code>"command": "wsl.exe"</code> and <code>"args": ["-e", "env", "RAGDOCS_URL=http://localhost:8000", "DOCS_ROOT=/home/YOU/learnings/ai-engineer/ragdocs/data", "/home/YOU/learnings/ai-engineer/nod/rust/docs-mcp/target/release/docs-mcp"]</code>. The variables go on the command line because the <code>env</code> block sets them for <code>wsl.exe</code> on the Windows side, not for the program inside Linux. I could not run either route, so treat this as a starting point and check it against the page linked above.</p>
+<p>Quit Claude Desktop completely and reopen it. I could not run this step (no desktop app on the machine these lessons were written on), so there is no expected output. What the documentation says you should find: the server and its two tools listed under the connectors menu of the chat input, an approval prompt when Claude first calls a tool, and your server's stderr in <code>~/Library/Logs/Claude/mcp-server-docs.log</code>. That log is where yesterday's <code>eprintln!</code> line ends up.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>In <code>try_mcp_agent.py</code>, call a bridged tool directly inside <code>main</code>, on the event loop's own thread:</p>
+
+<pre><code>    async with mcp_tools(server, registry) as names:
+        print(registry.call("find_files", {"pattern": "*.toml"}))</code></pre>
+
+<p><strong>Before you run it:</strong> the server is up and the pattern is valid. What prints, and after how long?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>('error: TimeoutError: ', False)</code></pre>
+<p>It appears after the full timeout. (I ran this with the timeout lowered to 3 seconds; with 30 you wait 30.) The bridge asked the event loop to run a coroutine and then blocked the only thread that could run it. That is a deadlock, and the timeout is what turned it into an error instead of a hang. <code>asyncio.to_thread</code> exists to prevent exactly this.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="0">
+    <p>With the stdio transport, who starts the server process?</p>
+    <button>The client, as a child process</button>
+    <button>The operating system, at login time</button>
+    <button>The model, through a tool call</button>
+    <button>Docker Compose, from a service entry</button>
+    <p class="explain">The client launches the command from its configuration and owns the process until it closes stdin.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>Why does <code>run_agent</code> run inside <code>asyncio.to_thread</code>?</p>
+    <button>Threads make model calls much cheaper</button>
+    <button>The MCP SDK requires worker threads</button>
+    <button>Blocking code would stall the loop</button>
+    <button>Python forbids loops in async code</button>
+    <p class="explain">The event loop must stay free to run the MCP calls that the blocking agent is waiting for.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>The Rust tool returns <code>isError: true</code>. What does the model finally receive?</p>
+    <button>Nothing; the run ends there</button>
+    <button>A Python traceback as text</button>
+    <button>An empty successful tool result</button>
+    <button>A tool result marked error</button>
+    <p class="explain">The bridge raises, the registry catches and returns <code>(text, False)</code>, and the loop sends it with status "error".</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 20: how did Python decide whether to call the Rust embedding service?</p>
+    <button>By timing both and comparing</button>
+    <button>By checking the <code>EMBED_URL</code> variable</button>
+    <button>By catching an import error</button>
+    <button>By reading a command-line flag</button>
+    <p class="explain">Retrieval from <a href="0020-rerank-and-switch-python-over.html">lesson 20</a>: an environment variable switched <code>embed</code> between local Python and the Rust service over HTTP. That was Python calling Rust through a URL; today it is through a pipe and a protocol.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Get Claude Desktop working with your server. Ask it three questions about your corpus, worded the way you would say them aloud, and read the log file while it works. Note one thing its tool calls did that your scripted runs never did.</li>
+<li>Run the agent against Bedrock with MCP tools: start from <code>default_registry()</code>, add the MCP tools, and remove <code>rag_search</code> so that document search has one path. Does the model use <code>search_docs</code> as readily as it used <code>rag_search</code>? If not, the description is the thing to fix, in Rust.</li>
+<li>Write one integration test that starts the release binary through <code>mcp_tools</code>, calls <code>find_files</code> on a temporary folder, and is skipped with <code>pytest.mark.skipif</code> when the binary does not exist.</li>
+<li>Tomorrow (day 46): tests, a README for the server, and release binaries built by GitHub Actions.</li>
+<li><strong>Done when:</strong> both clients have called both tools, and <code>git diff nod/agent.py</code> is empty.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://modelcontextprotocol.io/docs/develop/connect-local-servers">Connect to local MCP servers</a> in the MCP documentation, including its troubleshooting section, which you will need the first time the server does not appear. The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the config file and the bridge; <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> covers <code>async with</code>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Threads and event loops together confuse almost everyone at first; if the table in section 2 did not click, ask me to walk one tool call through both threads. When you finish, tell me what Claude Desktop did with your tools. Next week Nod gets a microphone and a speaker: it starts with <a href="0029-ears-and-a-voice.html">lesson 29: ears and a voice</a>.</p>
+  <p><button class="mark-done" data-lesson="0028">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

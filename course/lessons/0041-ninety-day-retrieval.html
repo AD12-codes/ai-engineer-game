@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 41 · The ninety-day retrieval</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 41 · Week 13, days 84 to 89 · about 45 minutes, then repeat</div>
+  <h1>The ninety-day retrieval</h1>
+  <p class="lede">No new material. Twenty questions drawn from all thirteen weeks in shuffled order, two-minute explanations for each project, and the stories you will tell in interviews. Everything here is pulled from memory first and checked second.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>vecsearch</span><i>→</i>
+  <span>ragdocs</span><i>→</i>
+  <span>nod</span><i>→</i>
+  <span>mirror</span><i>→</i>
+  <span>Integration</span><i>→</i>
+  <span class="now">Retrieval + polish</span>
+</div>
+
+<p>This week you polish READMEs, record the final video and finish the resume. Interviews test something different from shipping: whether you can produce an explanation on the spot, without the code open. Being tested on material strengthens memory of it more than re-reading does (<a href="https://doi.org/10.1111/j.1467-9280.2006.01693.x">Roediger and Karpicke, 2006</a>), and mixing topics is closer to how an interviewer jumps around. So this page mixes on purpose.</p>
+
+<p><strong>Your win today:</strong> a quiz score written down with the list of questions you missed, five two-minute explanations recorded, and four STAR stories drafted with real numbers from your repos.</p>
+
+<h2>1. How to use this page</h2>
+
+<ul>
+  <li>Close every editor and README. Answer each question before looking at the options if you can.</li>
+  <li>A miss is useful: write the question number down and reread that lesson tonight.</li>
+  <li>Come back on day 86 and day 89 and do it again. Spacing is the point; the first score matters least.</li>
+</ul>
+
+<h2>2. Predict, then run</h2>
+
+<p>A warm-up from week 1. <strong>Before you compile it,</strong> say whether this builds, and if not, which line the compiler points at and why.</p>
+
+<pre><code>fn total(v: Vec&lt;f32&gt;) -&gt; f32 {
+    v.iter().sum()
+}
+
+fn main() {
+    let a = vec![1.0_f32, 2.0, 3.0];
+    let t = total(a);
+    println!("{} from {} numbers", t, a.len());
+}</code></pre>
+
+<details>
+<summary>Then run <code>rustc --edition 2024 main.rs</code> and compare (rustc 1.97.0; the first lines of the error)</summary>
+<pre class="err"><code>error[E0382]: borrow of moved value: `a`
+ --&gt; main.rs:8:39
+  |
+6 |     let a = vec![1.0_f32, 2.0, 3.0];
+  |         - move occurs because `a` has type `Vec&lt;f32&gt;`, which does not implement the `Copy` trait
+7 |     let t = total(a);
+  |                   - value moved here
+8 |     println!("{} from {} numbers", t, a.len());
+  |                                       ^ value borrowed here after move
+  |
+note: consider changing this parameter type in function `total` to borrow instead if owning the value isn't necessary</code></pre>
+<p>Passing <code>a</code> by value moves it into <code>total</code>; <code>main</code> no longer owns it. The compiler's own note is the fix you learned in <a href="0003-borrow-dont-take.html">lesson 3</a>: take <code>v: &amp;[f32]</code> and call <code>total(&amp;a)</code>. With that change it prints <code>6 from 3 numbers</code>. In TypeScript the same code runs, because both names point at one shared array, and that sharing is exactly what Rust makes you spell out.</p>
+</details>
+
+<h2>3. Check yourself: twenty mixed questions</h2>
+
+<p>The explanation under each question names the lesson it comes from.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>1. Reciprocal rank fusion with k = 60. A chunk is ranked 1st by BM25 and 3rd by vector search. What is its fused score?</p>
+    <button>1/60 plus 1/60</button>
+    <button>1/1 plus 1/3</button>
+    <button>1/61 plus 1/63</button>
+    <button>1/4 times 1/60</button>
+    <p class="explain">Each list contributes 1/(k + rank): 1/61 + 1/63, about 0.032. Lesson 14.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>2. Mirror's frames go to train, val and test by whole session, never frame by frame. Why?</p>
+    <button>Neighbouring frames are nearly identical pictures</button>
+    <button>Sessions hold equal numbers of frames</button>
+    <button>Shuffling single frames is too slow</button>
+    <button>The teacher labels one session cheaper</button>
+    <p class="explain">Two frames half a second apart are almost the same picture. With one in train and one in test, the test score measures memory, not skill. Lesson 32.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>3. In Rust, what does <code>?</code> do when the value is an <code>Err</code>?</p>
+    <button>Panics with the error message</button>
+    <button>Converts the error into None</button>
+    <button>Retries the failed call once</button>
+    <button>Returns early with that error</button>
+    <p class="explain"><code>?</code> returns early from the current function with the error (converted with <code>From</code> if needed); on <code>Ok</code> it unwraps the value. Lesson 4.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>4. In tool use with the Converse API, who actually runs the SQL query?</p>
+    <button>The model itself, inside Bedrock servers</button>
+    <button>Your code, after the model asks</button>
+    <button>The database, on the model's behalf</button>
+    <button>The MCP server, without your code</button>
+    <p class="explain">The model only emits a structured request naming a tool and arguments. Your loop executes it and sends the result back. Lesson 23.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>5. Three golden questions: the relevant chunk is ranked 1st, 2nd, and not retrieved. What is MRR?</p>
+    <button>0.33</button>
+    <button>0.75</button>
+    <button>0.50</button>
+    <button>0.67</button>
+    <p class="explain">(1/1 + 1/2 + 0) / 3 = 0.5. A miss contributes zero. Lesson 13.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>6. You call an <code>async fn</code> in Rust and never <code>.await</code> the result. What happens?</p>
+    <button>Nothing runs; futures are lazy</button>
+    <button>It runs in the background</button>
+    <button>It blocks the current thread</button>
+    <button>It panics inside the runtime</button>
+    <p class="explain">A Rust future does nothing until polled, usually by <code>.await</code>. A JavaScript promise starts running when created. Lesson 19.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>7. Symmetric int8 quantisation with one scale per layer. The largest absolute weight in the layer is 2.54. What integer is stored for a weight of 0.5?</p>
+    <button><code>64</code></button>
+    <button><code>0</code></button>
+    <button><code>127</code></button>
+    <button><code>25</code></button>
+    <p class="explain"><code>scale = max|w| / 127 = 0.02</code>, and <code>q = round(w / scale) = round(25.0) = 25</code>. 64 forgets that the scale depends on the largest weight. Lesson 35.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>8. Why do chunks overlap?</p>
+    <button>To make every chunk equal length</button>
+    <button>So boundary text appears whole somewhere</button>
+    <button>To raise the BM25 term counts</button>
+    <button>So embeddings share one vector space</button>
+    <p class="explain">A sentence cut by a boundary would be split across two chunks; overlap repeats the tail so one chunk holds it intact. Lesson 9.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>9. A function takes <code>a: &amp;[f32]</code>. What does the caller give up?</p>
+    <button>Nothing; it lends a view</button>
+    <button>Ownership of the whole vector</button>
+    <button>The right to read it</button>
+    <button>A complete copy of it</button>
+    <p class="explain">A shared borrow of a slice: read-only access for the call, no copy, and the caller still owns the data. Lesson 3.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>10. Which best describes the Model Context Protocol?</p>
+    <button>A format for fine-tuning chat datasets</button>
+    <button>A ranking method for hybrid search</button>
+    <button>A standard for exposing model tools</button>
+    <button>A wire format for token streaming</button>
+    <p class="explain">MCP standardises how a server offers tools and context to any client application. Yours speaks it over stdio. Lesson 26.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>11. An answer is fluent and on topic, but states a limit that is not in the retrieved chunks. Which metric should catch it?</p>
+    <button>Recall at five</button>
+    <button>Mean reciprocal rank</button>
+    <button>Answer relevance score</button>
+    <button>Judged faithfulness score</button>
+    <p class="explain">Faithfulness checks that claims are supported by the context. Relevance only asks whether the answer addresses the question. Lesson 16.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>12. Nod speaks the first sentence while the rest of the answer is still being made. Which number does that improve?</p>
+    <button>Total time for the turn</button>
+    <button>Time to the first audio</button>
+    <button>Cost of the speech call</button>
+    <button>Accuracy of the spoken answer</button>
+    <p class="explain">The same words are made at the same speed; you just start hearing them sooner. Time to first audio drops, total time does not. Lesson 29.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>13. What is the closest TypeScript idea to a Rust <code>trait</code>?</p>
+    <button>An interface that types implement</button>
+    <button>A class that types extend</button>
+    <button>A union of string literals</button>
+    <button>A module of exported functions</button>
+    <p class="explain">A trait names behaviour a type can implement, like an interface; unlike TS, the implementation is explicit (<code>impl Metric for Cosine</code>). Lesson 6.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>14. Nod asks "Delete task 3?" and its microphone hears a clear "yes". Why is the task not deleted?</p>
+    <button>Speech to text may mishear</button>
+    <button>Deleting always needs two turns</button>
+    <button>Speech is an attackable channel</button>
+    <button>The agent loop was stopped</button>
+    <p class="explain">Anything that can make sound in the room can say "yes": a video, a document read aloud. Only a held thumbs-up confirms, a second channel the model and the attacker cannot write to. Lesson 31.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>15. What does recall@5 on your golden set measure?</p>
+    <button>Share of answers judged fully faithful</button>
+    <button>Share of chunks that are relevant</button>
+    <button>Average rank of the right chunk</button>
+    <button>Share of questions with evidence retrieved</button>
+    <p class="explain">For each question, is a chunk containing the evidence among the top five? Recall@5 is the fraction of questions where it is. Lesson 13.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>16. What does <code>maturin develop</code> do?</p>
+    <button>Publishes the crate to crates.io</button>
+    <button>Builds it into your venv</button>
+    <button>Generates Python stubs from Rust</button>
+    <button>Runs the Rust unit tests</button>
+    <p class="explain">It compiles the PyO3 crate and installs it as an importable module in the active virtual environment. Lesson 17.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>17. Why does BM25 help next to vector search?</p>
+    <button>It matches exact rare terms</button>
+    <button>It handles paraphrased questions well</button>
+    <button>It needs no index built</button>
+    <button>It re-ranks the top results</button>
+    <p class="explain">Keyword scoring catches identifiers, codes and names that an embedding may blur; embeddings catch paraphrase. Lesson 14.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>18. Frames reach Mirror's WebSocket faster than the server can classify them. What does it do?</p>
+    <button>Queues them and catches up</button>
+    <button>Closes the connection with error</button>
+    <button>Drops stale frames, counts them</button>
+    <button>Classifies every second frame only</button>
+    <p class="explain">Latest wins. A queue would make the output describe where you were seconds ago; the newest frame is the only one worth answering, and <code>mirror_dropped_total</code> shows how many were skipped. Lessons 37 and 38.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>19. Routing sends frames where the student's confidence is below 0.6 to the teacher. Which student errors does it never catch?</p>
+    <button>Errors on badly lit frames</button>
+    <button>Errors on the absent class</button>
+    <button>Errors made with low confidence</button>
+    <button>Errors made with high confidence</button>
+    <p class="explain">A frame the student is sure about never reaches the teacher, right or wrong. That is why the routed row of the cost table has its own measured agreement. Lesson 39.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>20. A RAG call uses 2,500 input and 300 output tokens. Which change cuts cost most?</p>
+    <button>Halving the answer length</button>
+    <button>Halving the retrieved context</button>
+    <button>Halving the request timeout</button>
+    <button>Halving the sampling temperature</button>
+    <p class="explain">Input dominates the token count here, so context size is the lever. Check your provider's input and output prices to confirm for your model. Lessons 22 and 40.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>4. Explain it in two minutes</h2>
+
+<p>Set a two-minute timer, record yourself, no notes. Then open the checklist and mark which points you hit. Redo any explanation that missed two or more.</p>
+
+<ol class="steps">
+
+<li>
+<p><strong>vecsearch.</strong> "What does your CLI do, and why are <code>dot</code> and <code>cosine</code> written over <code>&amp;[f32]</code>?"</p>
+<details>
+<summary>Points a good answer hits</summary>
+<ul>
+  <li>Loads embeddings from JSON, scores every record against a query vector, returns the top k.</li>
+  <li>Cosine is the dot product divided by both norms: direction, not length.</li>
+  <li>Slices borrow: no copy of 384 floats per comparison, and the caller keeps ownership.</li>
+  <li><code>load</code> returns a <code>Result</code>; a missing or malformed file is a value handled in <code>main</code>, not a crash.</li>
+</ul>
+</details>
+</li>
+
+<li>
+<p><strong>ragdocs.</strong> "Walk me through what happens between a question arriving at <code>/ask</code> and the answer leaving."</p>
+<details>
+<summary>Points a good answer hits</summary>
+<ul>
+  <li>Embed the question; vector search in Qdrant and BM25 in parallel; fuse with RRF; re-rank with a cross-encoder.</li>
+  <li>Top chunks go into a grounded prompt that requires citations and permits abstaining.</li>
+  <li>The response carries citations, latency and token counts.</li>
+  <li>How you know it works: golden set, recall@5 and MRR before and after each change, judged faithfulness. Your numbers.</li>
+  <li>Where Rust comes in: the chunker through PyO3 and the embed and re-rank service, with the benchmark that justified it.</li>
+</ul>
+</details>
+</li>
+
+<li>
+<p><strong>nod.</strong> "What is an agent in your project, concretely, what does voice add, and what stops it doing damage?"</p>
+<details>
+<summary>Points a good answer hits</summary>
+<ul>
+  <li>A loop: the model sees tools, asks for one, your code runs it, the result goes back, until it answers or hits max steps. An MCP server in Rust exposes search to any client.</li>
+  <li>Voice is a pipeline around that loop: endpointing, speech to text, the agent, text to speech, spoken sentence by sentence, with barge-in.</li>
+  <li>The number that matters is time to first audio, and it is a sum you can break down: <code>stt_ms</code>, <code>agent_ms</code>, <code>tts_first_ms</code>. Your numbers.</li>
+  <li>Endpointing: a turn starts after 200 ms of loud frames and ends after 600 ms of quiet ones, so a click does not start a turn and a breath does not end one.</li>
+  <li>Safety: read-only by default, a step limit, and risky tools confirmed by a held thumbs-up. A spoken "yes" never confirms, because speech is the channel an attacker can reach.</li>
+  <li>Evidence: 30 tasks on typed transcripts, deterministic checks and a judge, run in CI; pass rate, cost and latency. Your numbers.</li>
+</ul>
+</details>
+</li>
+
+<li>
+<p><strong>mirror.</strong> "You had a large model that could do the job. Why train a small one, and how do you know it is good?"</p>
+<details>
+<summary>Points a good answer hits</summary>
+<ul>
+  <li>Distillation: a teacher (Claude, which sees the picture) labels frames with a structured output; a student (a small network on 12 landmark features) learns those labels and runs at camera speed for nothing per frame.</li>
+  <li>The labels are observable states, not feelings, and you audited 100 by hand before trusting them.</li>
+  <li>Split by session, never by frame, with a leak check: neighbouring frames are near-duplicates.</li>
+  <li>Baselines first (majority class, a hand rule), then one scorer for everything: accuracy, per-class precision and recall, macro-F1, a confusion matrix. Error analysis on val changed the data, not the hyperparameters.</li>
+  <li>int8 quantisation: one scale per layer, <code>q = round(w / scale)</code>, measured again with the same scorer.</li>
+  <li>Serving in Rust: the forward pass by hand with a parity test against Python, a trait with a fake for HTTP tests, latest wins so stale frames are dropped, and a 15-frame majority so the label does not flicker. Your p50, p95 and frames per second.</li>
+</ul>
+</details>
+</li>
+
+<li>
+<p><strong>Integration.</strong> "How do the two projects work together, and why not send every frame to the large model?"</p>
+<details>
+<summary>Points a good answer hits</summary>
+<ul>
+  <li>The attention gate: Nod listens only while Mirror's smoothed state is <code>focused</code>. It opens after 500 ms and closes after 2,000 ms, so a glance away does not cut a sentence off. A state machine driven by timestamps, not frame counts.</li>
+  <li>Routing by confidence: the student keeps the frames it is sure about, the teacher sees the rest.</li>
+  <li>The cost table for one hour: teacher only, student only, routed, with agreement, latency and cost for each. Your numbers.</li>
+  <li>An honest reading: routing cannot catch a student that is sure and wrong, and the teacher sees things the features do not carry.</li>
+  <li>Failure handling: errors are values. Mirror down closes the gate and leaves hold-to-talk; the teacher down falls back to the student's label.</li>
+</ul>
+</details>
+</li>
+
+</ol>
+
+<h2>5. STAR stories</h2>
+
+<p>Behavioural questions want a short true story: <strong>S</strong>ituation, <strong>T</strong>ask, <strong>A</strong>ction, <strong>R</strong>esult. Write each in <code>interview/stories.md</code>, four to six sentences, with a number in the result. Use only things that happened; I will not supply them for you.</p>
+
+<table>
+<tr><th>Prompt</th><th>Where to look in your work</th></tr>
+<tr><td>A time a measurement changed your mind</td><td>The eval table in ragdocs: a change you expected to help that did not, or the reverse</td></tr>
+<tr><td>The bug that took you longest</td><td>Parity between Python and Rust (the chunker, then the forward pass); an async or lifetime error; a CI failure</td></tr>
+<tr><td>A trade-off you made and would defend</td><td>Rust fast path versus staying in Python; int8 versus float weights; the routing threshold; dropping frames versus queueing them</td></tr>
+<tr><td>Something you got wrong first</td><td>Teacher labels you had to redo after the hand audit; a split that leaked; a guardrail an injection test got past</td></tr>
+<tr><td>Learning something hard, fast</td><td>Rust from structs to a WebSocket server in thirteen weeks; your first trained model</td></tr>
+<tr><td>Working within a constraint</td><td>The AWS budget alert; API credit that had to last; a camera only a browser could reach; a model small enough for 30 frames a second</td></tr>
+</table>
+
+<details>
+<summary>A shape to copy (fill in your own facts)</summary>
+<p><em>Situation:</em> "My RAG service answered ____ questions wrongly even though the right document was indexed." <em>Task:</em> "I needed to find out whether retrieval or generation was at fault." <em>Action:</em> "I built a golden set of ____ questions, measured recall@5 at ____, added BM25 with rank fusion and a re-ranker, and re-measured after each." <em>Result:</em> "Recall@5 went from ____ to ____, and I learned ____." Keep the action in the first person and the result measurable.</p>
+</details>
+
+<h2>Now build the rest of this week</h2>
+
+<ul>
+  <li><strong>Days 84 and 85:</strong> polish the three READMEs to one template: what it is, architecture diagram, how to run, eval table, benchmark, cost, limits. Fix anything a stranger could not run in ten minutes.</li>
+  <li><strong>Day 86:</strong> the cost table across all three projects, and this quiz again. Compare your missed list with today's.</li>
+  <li><strong>Day 87:</strong> the final video, five minutes: one sentence per project, then the integrated demo from <a href="0039-nod-looks-before-it-listens.html">lesson 39</a>: look at the screen, speak, look away, confirm with a thumbs-up.</li>
+  <li><strong>Day 88:</strong> portfolio site: three projects, each with its headline number and links to repo, model card and video.</li>
+  <li><strong>Day 89:</strong> final resume, this quiz a third time, and one more mock of the design drill from <a href="0040-design-a-support-chatbot.html">lesson 40</a>.</li>
+  <li><strong>Done when:</strong> a third quiz score of at least 18 of 20, five recorded explanations you would be content for an interviewer to hear, four finished stories, and every repo linked from the portfolio.</li>
+</ul>
+
+<p class="note udemy"><strong>Udemy:</strong> if your AWS Certified AI Practitioner result is on your resume, keep the exam topics warm too. Skim your course's summary sections on Bedrock, responsible AI, and security and governance once this week; interviewers at AWS shops ask about them by name.</p>
+
+<h2>Read next</h2>
+
+<p>The single best thing to read this week is your own work: the three READMEs, start to finish, as a stranger would. For the vocabulary an interviewer may use, keep <a href="../reference/interview-topics.html">interview topics</a> open; it links back to every cheat sheet: <a href="../reference/rust-for-ts-developers.html">Rust</a>, <a href="../reference/python-for-ts-developers.html">Python</a>, <a href="../reference/rag-cheatsheet.html">RAG</a>, <a href="../reference/rust-services-cheatsheet.html">Rust services</a>, <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP</a>, and <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Tell me which questions you missed and I will write you five more on those topics. Ask me to play the interviewer for any explanation or story. This is the last lesson; what comes next is interviews, and I am here for the practice rounds.</p>
+  <p><button class="mark-done" data-lesson="0041">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/progress.js"></script>
+</body>
+</html>

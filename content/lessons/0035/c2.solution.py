@@ -1,24 +1,29 @@
-TYPES = [("F16", 16.0), ("Q8_0", 8.5), ("Q4_K_M", 4.89)]
+"""Compare a model before and after a change, on the same frames."""
+import math
 
 
-def bits_per_weight(bits: int, block_size: int, scale_bits: int = 16) -> float:
-    """Bits per weight when each block of block_size weights also stores one scale."""
-    return (bits * block_size + scale_bits) / block_size
+def compare(gold: list[str], before: list[str], after: list[str]) -> dict:
+    """{"accuracy_before", "accuracy_after", "drop", "changed"} for the same frames."""
+    if not (len(gold) == len(before) == len(after)):
+        raise ValueError(f"lengths differ: {len(gold)} gold, {len(before)} before, {len(after)} after")
+    if not gold:
+        raise ValueError("nothing to compare")
+    accuracy_before = sum(g == p for g, p in zip(gold, before)) / len(gold)
+    accuracy_after = sum(g == p for g, p in zip(gold, after)) / len(gold)
+    return {
+        "accuracy_before": accuracy_before,
+        "accuracy_after": accuracy_after,
+        "drop": accuracy_before - accuracy_after,
+        "changed": sum(a != b for a, b in zip(before, after)),
+    }
 
 
-def size_gb(params: float, bpw: float) -> float:
-    """Model size in GB (1e9 bytes) for a parameter count and a number of bits per weight."""
-    return params * bpw / 8 / 1e9
+def safe_to_ship(gold: list[str], before: list[str], after: list[str], max_drop: float = 0.01) -> bool:
+    """True when accuracy fell by at most max_drop."""
+    return compare(gold, before, after)["drop"] <= max_drop
 
 
-def size_table(params: float, types: list[tuple[str, float]]) -> list[str]:
-    """One line per type: the name padded to 7 characters, the size with two decimals, 'GB'."""
-    return [f"{name:7} {size_gb(params, bpw):5.2f} GB" for name, bpw in types]
-
-
-def best_fit(params: float, types: list[tuple[str, float]], budget_gb: float) -> str | None:
-    """The name of the highest-precision type that fits in budget_gb, or None."""
-    fitting = [(bpw, name) for name, bpw in types if size_gb(params, bpw) <= budget_gb]
-    if not fitting:
-        return None
-    return max(fitting)[1]
+def weight_bytes(model: dict, bits: int) -> int:
+    """Whole bytes needed to store every weight (not the biases) at this many bits each."""
+    count = sum(len(row) for layer in model["layers"] for row in layer["w"])
+    return math.ceil(count * bits / 8)

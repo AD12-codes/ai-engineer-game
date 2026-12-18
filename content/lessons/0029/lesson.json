@@ -1,102 +1,134 @@
 {
-  "title": "The agent as a graph",
-  "summary": "The same agent rebuilt as a LangGraph graph of two nodes and two conditional edges, proven identical to the plain loop by running one set of tests against both.",
+  "title": "Ears and a voice",
+  "summary": "Nod hears and speaks: an endpointer decides from loudness where a spoken turn ends, one function turns audio into text and one turns text into audio, and every turn reports its time to first audio.",
   "concepts": [
-    "workflow vs agent",
-    "state as a typed dict",
-    "nodes return patches",
-    "reducers (operator.add)",
-    "conditional edges and END",
-    "recursion limit as a backstop"
+    "16 kHz mono 16-bit audio in 20 ms frames",
+    "rms as loudness",
+    "endpointing: threshold, minimum speech, hangover",
+    "speech to text and text to speech behind one function each",
+    "generators that yield audio chunks",
+    "sentence splitting and barge-in",
+    "the latency budget: time to first audio"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "python",
-      "title": "Build a tiny state-graph runner",
+      "title": "Find where a spoken turn ends",
       "hints": [
-        "`apply_patch`: start with `merged = dict(state)` (a copy), loop over `patch.items()`, and for each key store either `reducers[key](state[key], value)` or just `value`. Return `merged`.",
-        "`invoke` is a `while current != END:` loop that starts at `current = self.edges[START]`. Inside: `patch = self.nodes[current](state)`, then `state = apply_patch(state, patch, self.reducers)`. Rebinding `state` is fine; it does not touch the caller's dict.",
-        "Choose the next node AFTER merging: `current = self.routers[current](state) if current in self.routers else self.edges[current]`. Count node runs in a variable, and at the TOP of the loop body `if steps >= recursion_limit: raise GraphRecursionError(...)`, so a graph that ends exactly on the limit still returns."
-      ]
+        "`rms`: return `0.0` if the list is empty, otherwise `math.sqrt(sum(s * s for s in samples) / len(samples))`. In `feed`, start with one line: `loud = rms(samples) >= self.threshold`. Then split on `self.in_turn`: each state has its own counter and ignores the other one.",
+        "Outside a turn: `self.loud = self.loud + 1 if loud else 0`. If `self.loud < self.start_frames`, return `\"silence\"`. Otherwise the turn starts on this very frame: set `self.in_turn = True`, set both counters to 0 and return `\"speech\"`.",
+        "Inside a turn: `self.quiet = 0 if loud else self.quiet + 1`. If `self.quiet < self.end_frames`, return `\"speech\"`. Otherwise set `self.in_turn = False` and `self.quiet = 0` and return `\"end_of_turn\"`. Forgetting either reset is what makes `end_of_turn` come twice."
+      ],
+      "lab": {
+        "instrument": "mic",
+        "entry": "lab_step",
+        "title": "End a turn with your own voice",
+        "intro": "Your Endpointer now listens to your microphone, 50 frames a second. It must stay quiet while you are quiet, find the end of one sentence, and count three separate phrases as three turns.",
+        "steps": [
+          {
+            "prompt": "Stay silent. Do not type, and keep your hands off the desk.",
+            "seconds": 4,
+            "rule": {
+              "never": "speech"
+            }
+          },
+          {
+            "prompt": "Say one full sentence at your normal volume, for example \"How many tasks are open today?\", then stop and stay quiet.",
+            "seconds": 8,
+            "rule": {
+              "eventually": "end_of_turn"
+            }
+          },
+          {
+            "prompt": "Say three short phrases with a clear pause of more than a second after each: \"Good morning.\" pause \"How are you?\" pause \"See you later.\" Then stay quiet.",
+            "seconds": 10,
+            "rule": {
+              "count": "end_of_turn",
+              "min": 2,
+              "max": 4
+            }
+          }
+        ]
+      }
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Put the agent's decisions on the graph",
+      "title": "Time one spoken turn",
       "hints": [
-        "`model_node` returns a dict and changes nothing. `messages` has an append reducer, so give only the new message: `[response[\"output\"][\"message\"]]`. `turns` and the token counts are replaced, so give the new totals, for example `state[\"turns\"] + 1`.",
-        "`after_model`: `any(\"toolUse\" in block for block in state[\"messages\"][-1][\"content\"])` decides between `\"tools\"` and `END`. `after_tools`: return `END` when `state[\"final\"] is not None or state[\"turns\"] >= max_steps`, else `\"model\"`.",
-        "`result_from_state` checks in this order: `final is not None` gives `\"final_answer\"` with the three fields from `final`; `state[\"messages\"][-1][\"role\"] == \"assistant\"` gives `\"end_turn\"` with `\"\".join(block.get(\"text\", \"\") for block in last[\"content\"])`; anything else is `\"max_steps\"` with an empty answer. All three return the same seven keys."
+        "`split_sentences`: the pattern `r\"(?<=[.!?])\\s+\"` matches only the whitespace that follows a sentence mark, so `re.split` keeps the mark with its sentence. Strip each piece and keep it only if something is left.",
+        "`voice_turn` needs four clock readings: before `transcribe`, after it, after `run`, and when the first chunk arrives. Keep `first_audio = None` and set it inside the chunk loop with `if first_audio is None: first_audio = clock()`, before `on_audio(chunk)`.",
+        "The loops are `for sentence in split_sentences(answer):` then `for chunk in speak(sentence):`, with `on_audio(chunk)` inside the inner loop: never build a list of chunks first. For the empty transcript, return early with `agent_ms`, `tts_first_ms` set to `0` and `first_audio_ms` and `total_ms` equal to `stt_ms`. At the end, `total_ms` is `ms(started, clock())`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "A colleague removes the reducer from `steps` only, leaving `steps: list[Step]`. A run goes: model asks for `sql_query`, tools run it, model calls `final_answer`, and the tools node returns the patch below. What is in `result.steps`?\n\n```python\n# tools_node, second visit: the final answer was valid, no other tool was requested\nreturn {\"steps\": [], \"final\": final}\n```",
+      "q": "With the default settings (`threshold=500`, `min_speech_ms=200`, `hangover_ms=600`, 20 ms frames), what does this print?\n\n```python\nloud, quiet = [3000, -3000] * 160, [40, -40] * 160\ne = Endpointer()\nout = [e.feed(f) for f in [loud] * 12 + [quiet] * 30]\nprint(out.count(\"silence\"), out.count(\"speech\"), out.count(\"end_of_turn\"))\n```",
       "options": [
-        "The `sql_query` step: an empty list in a patch means \"no change\"",
-        "The `sql_query` step twice, because the patch is merged on both visits",
-        "LangGraph raises an error, because a list key must declare a reducer",
-        "An empty list: without a reducer the last patch replaced the steps recorded earlier"
+        "`0 12 30`: every loud frame is speech and every quiet frame ends the turn",
+        "`10 31 1`: the turn starts on the frame after the 10th loud one",
+        "`9 32 1`: the 10th loud frame starts the turn, and the 30th quiet frame ends it",
+        "`9 3 30`: quiet frames inside a turn are reported as the end of the turn"
+      ],
+      "answer": 2,
+      "explain": "A turn starts on the frame that **completes** 200 ms of loud frames, which is the 10th, so 9 frames are `silence` and loud frames 10 to 12 are `speech`. Inside a turn, quiet frames are still `speech` until 600 ms of them have passed in a row: 29 more `speech`, then one `end_of_turn` on the 30th. That gives 9, 32 and 1. `end_of_turn` is returned once, not on every quiet frame."
+    },
+    {
+      "q": "The page shows this line for most of your turns:\n\n```\nstt 400 ms + agent 1900 ms + tts 300 ms = first audio after 2600 ms\n```\n\nWhich change would shorten the wait the most?",
+      "options": [
+        "Making the agent need fewer model calls for the task",
+        "Splitting the answer into shorter sentences before speaking it",
+        "Sending the audio to the browser in larger chunks",
+        "Lowering the endpointer's loudness threshold to 300"
+      ],
+      "answer": 0,
+      "explain": "The agent is 1,900 of the 2,600 ms, so that is where the time is. Each step of the loop is a model call, and fewer calls shorten `agent_ms` directly. Sentence splitting only helps the `tts` part, which is 300 ms here. Chunk size changes how the audio is cut up after it has started, and the threshold is not in this sum at all. The rule from the lesson: measure the three parts, then fix the biggest one first."
+    },
+    {
+      "q": "Your Python code runs in WSL2. Why does the lesson capture the microphone in a browser page on Windows and not in Python?",
+      "options": [
+        "Python has no way to handle 16-bit audio samples without numpy",
+        "OpenAI only accepts audio that was recorded by a browser",
+        "A browser records at a higher quality than any Python library can",
+        "A microphone is hard to reach from WSL2, while a browser gets it in one call and can open a page served on localhost"
       ],
       "answer": 3,
-      "explain": "A key without a reducer is overwritten by whatever a node returns for it. The first visit set `steps` to the one `sql_query` step; the second visit returned `[]`, and that replaced it. With `operator.add`, `old + []` would have kept the step. An empty list is still a value, not \"no change\" (leaving the key out of the patch is how a node says that), and as the lesson found with `messages`, nothing in the framework warns you."
+      "explain": "The reason is where the device lives. Audio hardware is hard to reach from inside WSL2, and a browser on Windows gets the microphone with `getUserMedia`. The browser allows that on a secure context, and a page loaded from `localhost` counts as one, so the page served from WSL2 works. The audio then travels to Python over a WebSocket. Python handles the samples fine (`struct.unpack`), and the transcription API takes an ordinary WAV file from anywhere."
     },
     {
-      "q": "`run_graph_agent` calls `graph.invoke(initial_state(task), {\"recursion_limit\": 2 * max_steps + 5})`. Why is LangGraph's own limit set **above** anything `max_steps` allows?",
+      "q": "The server turns each WebSocket message into samples like this. Nod's audio is 16 kHz, mono, signed 16-bit, in 20 ms frames. How many bytes must `frame` hold for the call to succeed?\n\n```python\nsamples = struct.unpack(\"<320h\", frame)\n```",
       "options": [
-        "So that your `after_tools` edge ends the run first, with a clean `stopped_reason`; it is a backstop",
-        "Because LangGraph counts tokens, not node runs, and so it needs the extra headroom to finish a turn",
-        "So that the model gets five bonus calls after `max_steps` in which it can finish writing its answer",
-        "Because a recursion limit below 21 makes LangGraph skip the conditional edges and end the run early"
-      ],
-      "answer": 0,
-      "explain": "Each turn is at most two node runs (`model`, then `tools`), so `max_steps` turns need at most `2 * max_steps` runs; the `+ 5` is margin. With the framework's limit safely higher, your own check on `turns` fires first and the caller gets a normal `AgentResult` saying `max_steps`. If the framework's limit fired first, the run would end in its recursion error and not in a result. The limit counts node executions, and it gives the model no extra calls."
-    },
-    {
-      "q": "In the plain loop, `for _ in range(max_steps)` enforced the step limit. Which part of the graph does that job?",
-      "options": [
-        "The `model` node, which raises an exception once `turns` passes `max_steps`",
-        "The conditional edge out of `tools`, which returns `END` once `turns` has reached `max_steps`",
-        "The fixed edge from `START` to `model`, which is only followed `max_steps` times",
-        "The `operator.add` reducer on `messages`, which stops appending at `max_steps` items"
+        "320 bytes: one byte for each sample in the frame",
+        "640 bytes: 320 samples of two bytes each",
+        "16,000 bytes: one second of audio per message",
+        "1,280 bytes: 320 samples for each of two channels"
       ],
       "answer": 1,
-      "explain": "The lesson's table maps \"`for _ in range(max_steps)` and going round again\" to the conditional edge `tools` to `model`: `after_tools` returns `END` if `final` is set or `turns >= max_steps`, otherwise `\"model\"`. The model node only counts (`turns + 1`); it never raises. The `START` edge is followed once per run, and a reducer only says how a key is merged."
+      "explain": "At 16,000 samples a second, 20 ms holds 320 samples. `h` is a signed 16-bit integer, which is two bytes, so `\"<320h\"` needs exactly 640 bytes and raises `struct.error` for any other length. The audio is mono, so there is no second channel to double it. That is 50 messages a second, which is why the server checks the length before unpacking."
     },
     {
-      "q": "`messages` is declared `Annotated[list[dict], operator.add]`. Out of Redux habit, someone writes the model node to return the full new list:\n\n```python\ndef model_node(state):\n    response = model(state[\"messages\"], specs)\n    new = response[\"output\"][\"message\"]\n    return {\"messages\": state[\"messages\"] + [new], \"turns\": state[\"turns\"] + 1}\n```\n\nThe state starts with one message, the task. How many messages are in the state after this node runs once?",
+      "q": "You set `Endpointer(hangover_ms=200)` to make Nod answer sooner. You say one sentence with a 200 ms breath in the middle. What happens?",
       "options": [
-        "1: the returned list is ignored, because a node is expected to mutate the state in place",
-        "2: the task and the model's reply, exactly as the author of the node intended",
-        "3: the task, the task again and the reply, because the reducer appends the returned list",
-        "0: returning a key that has a reducer clears the old value before the patch is applied"
-      ],
-      "answer": 2,
-      "explain": "With a reducer, the graph computes `old + patch`. Here the patch already contains the old history, so the result is `[task] + [task, reply]`: three messages, with the history duplicated and growing faster on every turn. A node for a reduced key returns only what is **new**: `[new]`. Returning the whole next value is right only for keys without a reducer, such as `turns`."
-    },
-    {
-      "q": "`/ask` in ragdocs always retrieves and then generates. Drawn as a graph, it is two nodes joined by fixed edges. By Anthropic's definition, which change would turn such a graph from a workflow into an agent?",
-      "options": [
-        "Adding a conditional edge whose condition reads the model's output",
-        "Adding a third node with another fixed edge, so there are more steps",
-        "Running the same two nodes on LangGraph, not as plain function calls",
-        "Giving the retrieve node a second tool that it always calls after the first"
+        "The breath ends the turn, so Nod is called with half the question and then again with the other half",
+        "Nothing changes, because a breath is quieter than the threshold and is ignored",
+        "The turn never ends, because 200 ms is too short to count as silence",
+        "Nod answers sooner and the sentence still arrives as one turn"
       ],
       "answer": 0,
-      "explain": "The definition turns on who directs the process. In a workflow the code path is fixed in advance; in an agent the model directs its own steps and tool use. A conditional edge that routes on the model's output hands that decision to the model. More nodes, more tools on a fixed path, or a framework underneath change nothing about who decides: a graph can express both, which is its appeal."
+      "explain": "With a 200 ms hangover, ten quiet frames in a row end the turn, and a 200 ms breath is exactly that. The lesson's \"Predict, then run\" shows it: `end_of_turn` is printed twice for one sentence. Each half goes to the agent as its own task, costs tokens, and the first answer talks over you. A breath being quiet is the problem, not the protection. The hangover is a price paid on every turn for not being cut off."
     },
     {
-      "q": "After the parity work, pytest prints `12 passed` for six test functions. The lesson is frank that for this agent the graph \"mostly does not\" earn its place. According to the lesson, when does the framework start to?",
+      "q": "What does this print?\n\n```python\ndef speak(text):\n    print(\"connecting\")\n    yield b\"audio\"\n\nchunks = speak(\"Hi\")\nprint(\"ready\")\n```",
       "options": [
-        "As soon as the loop has more than one tool, because routing by hand stops scaling at that point",
-        "When you need lower token costs, because a graph batches the model calls",
-        "When you need what it adds around the graph: resumable state, pauses for a person, streaming",
-        "When the model must choose its own next step, which a plain `for` loop cannot express"
+        "`connecting` then `ready`: calling `speak` runs it up to the first `yield`",
+        "`ready` only: the body of a generator does not run until something iterates over it",
+        "`ready` then `connecting`: the body runs when the script ends",
+        "A `TypeError`, because a function that yields bytes cannot be assigned to a name"
       ],
-      "answer": 2,
-      "explain": "The lesson follows Anthropic's advice to start with the simplest thing that works and add a framework only when it earns its place. For a loop of two steps it mostly does not. It starts to when you want the things around the graph: resumable saved state, interrupts for human input, per-step streaming. The plain loop already handles many tools and already lets the model choose the next step, and a graph makes exactly the same model calls, so it saves no tokens."
+      "answer": 1,
+      "explain": "A function with `yield` in it is a generator function. Calling it returns a generator object and runs none of the body; the body starts when a `for` loop (or `next`) asks for the first value. Nothing iterates here, so `connecting` is never printed. This is why the lesson measures the time to first audio when the first chunk **arrives** inside the loop, not when `speak` is called: the connection and the waiting happen during iteration."
     }
   ]
 }

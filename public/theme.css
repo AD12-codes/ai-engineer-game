@@ -1,0 +1,224 @@
+/*
+ * AD12 theme for apps without Tailwind. Copy this file, fonts/ and the art you use.
+ * Space (dark) is the default. Add class="light" to <html> for Daylight.
+ * Token values come from hub/packages/ui/src/styles/globals.css: change them there first.
+ * Everything below the tokens is in a layer, so an app's own CSS always wins.
+ */
+@font-face {
+  font-family: "Baloo 2";
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("fonts/Baloo2-devanagari-0.woff2") format("woff2");
+  unicode-range: U+0900-097F, U+200C-200D, U+20A8, U+20B9, U+25CC, U+A830-A839, U+A8E0-A8FF;
+}
+@font-face {
+  font-family: "Baloo 2";
+  font-weight: 400 800;
+  font-display: swap;
+  src: url("fonts/Baloo2-latin-1.woff2") format("woff2");
+}
+@font-face {
+  font-family: "DM Sans";
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url("fonts/DMSans-latin-2.woff2") format("woff2");
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("fonts/JetBrainsMono-latin-3.woff2") format("woff2");
+}
+
+:root {
+  /* Brand colours, the same in both looks */
+  --ink: #161748;
+  --grape: #6f56e8;
+  --lavender: #c6b8ff;
+  --lavender-light: #e4dcff;
+  --mist: #f6f2ff;
+  --pink: #f95d9b;
+  --pink-pastel: #ffc6dd;
+  --blue: #39a0ca;
+  --blue-pastel: #bde3f3;
+  --green: #478559;
+  --green-pastel: #bfe3c9;
+  --sun: #ffe3a3;
+
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-heading: "Baloo 2", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius: 0.75rem;
+}
+
+/* Space */
+:root,
+.dark {
+  --background: #090a22;
+  --foreground: #f6f2ff;
+  --card: #161748;
+  --card-foreground: #f6f2ff;
+  --popover: #161748;
+  --popover-foreground: #f6f2ff;
+  --primary: #c6b8ff;
+  --primary-foreground: #161748;
+  --secondary: #2a2b6e;
+  --secondary-foreground: #f6f2ff;
+  --muted: #1c1d55;
+  --muted-foreground: #b7b1e6;
+  --accent: #2a2b6e;
+  --accent-foreground: #f6f2ff;
+  --destructive: #ff7fb1;
+  --border: #262770;
+  --input: #4a4ba6;
+  --ring: #c6b8ff;
+  --chart-1: #c6b8ff;
+  --chart-2: #f95d9b;
+  --chart-3: #5cb8de;
+  --chart-4: #8fd6a4;
+  --chart-5: #ffe3a3;
+  --sidebar: #0b0c28;
+  --sidebar-foreground: #f6f2ff;
+  --sidebar-primary: #c6b8ff;
+  --sidebar-primary-foreground: #161748;
+  --sidebar-accent: #2a2b6e;
+  --sidebar-accent-foreground: #f6f2ff;
+  --sidebar-border: #262770;
+  --sidebar-ring: #c6b8ff;
+  --line: #34358a;
+  --shadow-sticker: #6f56e8;
+  --shadow-panel: #262770;
+  --dot: rgb(198 184 255 / 0.13);
+  --mayday: #f95d9b;
+  --orbit: #5cb8de;
+  --landed: #bfe3c9;
+  --docked: #b7b1e6;
+  color-scheme: dark;
+}
+
+/* Daylight */
+.light {
+  color-scheme: light;
+  --background: #f6f2ff;
+  --foreground: #161748;
+  --card: #ffffff;
+  --card-foreground: #161748;
+  --popover: #ffffff;
+  --popover-foreground: #161748;
+  --primary: #6f56e8;
+  --primary-foreground: #ffffff;
+  --secondary: #e4dcff;
+  --secondary-foreground: #161748;
+  --muted: #ece6ff;
+  --muted-foreground: #55568a;
+  --accent: #e4dcff;
+  --accent-foreground: #161748;
+  --destructive: #b8245f;
+  --border: #cfc4f5;
+  --input: #8f86c9;
+  --ring: #6f56e8;
+  --chart-1: #6f56e8;
+  --chart-2: #f95d9b;
+  --chart-3: #39a0ca;
+  --chart-4: #478559;
+  --chart-5: #c6b8ff;
+  --radius: 0.75rem;
+  --sidebar: #ece6ff;
+  --sidebar-foreground: #161748;
+  --sidebar-primary: #6f56e8;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #e4dcff;
+  --sidebar-accent-foreground: #161748;
+  --sidebar-border: #cfc4f5;
+  --sidebar-ring: #6f56e8;
+  --line: #161748;
+  --shadow-sticker: #161748;
+  --shadow-panel: #161748;
+  --dot: rgb(111 86 232 / 0.18);
+  --mayday: #b8245f;
+  --orbit: #1f7299;
+  --landed: #3b7049;
+  --docked: #55568a;
+}
+
+@layer ad12 {
+  *,
+  ::before,
+  ::after {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    background: var(--background);
+    color: var(--foreground);
+    font: 16px/1.6 var(--font-sans);
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-heading);
+    font-weight: 800;
+    line-height: 1.1;
+  }
+  code,
+  pre {
+    font-family: var(--font-mono);
+    font-variant-ligatures: none;
+  }
+  a {
+    color: var(--primary);
+  }
+  :focus-visible {
+    outline: 3px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .sticker {
+    background: var(--card);
+    color: var(--card-foreground);
+    border: 2px solid var(--line);
+    border-radius: 1.25rem;
+    box-shadow: 4px 4px 0 var(--shadow-panel);
+    padding: 1.25rem;
+  }
+  .perfboard {
+    background-image: radial-gradient(circle, var(--dot) 1.5px, transparent 2px);
+    background-size: 28px 28px;
+  }
+  .tag {
+    font: 700 0.8125rem/1.4 var(--font-mono);
+    color: var(--muted-foreground);
+  }
+  .button {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+    padding: 0 1rem;
+    border: 0;
+    border-radius: var(--radius);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font: 700 0.9375rem/1 var(--font-sans);
+    text-decoration: none;
+    cursor: pointer;
+    box-shadow: 0 3px 0 var(--shadow-sticker);
+  }
+  .button:active {
+    translate: 0 2px;
+    box-shadow: 0 1px 0 var(--shadow-sticker);
+  }
+  .button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .button.highlight {
+    background: var(--pink);
+    color: var(--ink);
+  }
+  .button.quiet {
+    background: var(--secondary);
+    color: var(--secondary-foreground);
+    box-shadow: none;
+  }
+}

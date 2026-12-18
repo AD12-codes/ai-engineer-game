@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 18 · Port the chunker to Rust</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 18 · Week 4, days 21 to 22 · about 45 minutes</div>
+  <h1>Port the chunker to Rust</h1>
+  <p class="lede">The Python chunker counts characters. Rust strings count bytes. Today you port <code>chunk_text</code>, prove with tests that it returns exactly what Python returns, and measure honestly whether it was worth it.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Ingest</span><i>→</i>
+  <span class="now">Chunk (Rust)</span><i>→</i>
+  <span>Embed</span><i>→</i>
+  <span>Qdrant</span><i>→</i>
+  <span>Search</span><i>→</i>
+  <span>Ask</span>
+</div>
+
+<p>In <a href="0017-call-rust-from-python.html">lesson 17</a> you got a Rust function into Python. In <a href="0009-chunk-with-overlap.html">lesson 9</a> you wrote the chunker and its tests. Now the Python code becomes the specification and the Rust code has to match it, including on text with <code>₹</code> and <code>é</code> in it.</p>
+
+<p><strong>Your win today:</strong> <code>uv run pytest</code> passes a parity test that feeds the same texts to both chunkers and compares the lists, and you have a benchmark table with your own numbers in it.</p>
+
+<h2>1. <code>String</code> owns, <code>&amp;str</code> borrows</h2>
+
+<p>TypeScript has one string type. Rust has two, and you already know the pattern from <a href="0003-borrow-dont-take.html">lesson 3</a>: <code>&amp;str</code> is to <code>String</code> what <code>&amp;[f32]</code> is to <code>Vec&lt;f32&gt;</code>. A <code>String</code> owns its bytes on the heap and can grow. A <code>&amp;str</code> is a borrowed view of some bytes that live elsewhere: a pointer and a length, nothing copied
+(<a href="https://doc.rust-lang.org/book/ch04-03-slices.html">Book 4.3</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const text = "one two";
+const part = text.slice(0, 3);
+// part is a new string</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>let text = String::from("one two");
+let part: &amp;str = &amp;text[0..3];
+// part points into text</code></pre></div>
+</div>
+
+<p>That makes splitting cheap. <code>split_recursive</code> can return <code>Vec&lt;&amp;str&gt;</code>: every piece is a view into the original text. The compiler needs to know those views must not outlive the text, and that is the lifetime <code>'a</code> you named once in <code>top_k</code> (<a href="0005-top-k-from-the-command-line.html">lesson 5</a>): <code>fn split_recursive&lt;'a&gt;(text: &amp;'a str, …) -> Vec&lt;&amp;'a str&gt;</code> reads "the pieces live as long as <code>text</code> does". Only the final chunks, which glue pieces together, need to be owned <code>String</code>s.</p>
+
+<h2>2. Characters are not bytes</h2>
+
+<p>A Rust string is UTF-8 bytes. <code>.len()</code> is the number of bytes and a range like <code>[0..3]</code> is a byte range. Python's <code>len</code> counts code points. They agree only for ASCII.</p>
+
+<table>
+<tr><th><code>"₹500 café"</code></th><th>Result</th><th>Counts</th></tr>
+<tr><td>Python <code>len(s)</code></td><td>9</td><td>code points</td></tr>
+<tr><td>Rust <code>s.chars().count()</code></td><td>9</td><td>code points (<code>char</code>s)</td></tr>
+<tr><td>Rust <code>s.len()</code></td><td>12</td><td>bytes: <code>₹</code> is 3, <code>é</code> is 2</td></tr>
+<tr><td>JS <code>s.length</code></td><td>9</td><td>UTF-16 units (an emoji would count 2)</td></tr>
+</table>
+
+<p>Slicing in the middle of a character does not give you half a character. It stops the program. I ran <code>&amp;text[0..2]</code> on that string:</p>
+
+<pre class="err"><code>thread 'main' panicked at src/main.rs:4:21:
+end byte index 2 is not a char boundary; it is inside '₹' (bytes 0..3 of string)</code></pre>
+
+<p>So the port follows one rule: <strong>count with <code>.chars()</code>, cut only at offsets that <code>.char_indices()</code> gave you</strong>. <code>char_indices</code> yields each character together with the byte offset where it starts
+(<a href="https://doc.rust-lang.org/book/ch08-02-strings.html">Book 8.2</a>, <a href="https://doc.rust-lang.org/std/primitive.str.html#method.char_indices">std: char_indices</a>).</p>
+
+<h2>3. The Python version is the spec</h2>
+
+<p>A port is correct when it cannot be told apart from the original. You will not reason about that; you will test it. A <em>parity test</em> runs both implementations on the same input and asserts the outputs are equal. Hand-picked samples cover the cases you can think of. For the ones you cannot, <a href="https://hypothesis.readthedocs.io/">Hypothesis</a> generates hundreds of random inputs per run and, when one fails, shrinks it to the smallest failing example.</p>
+
+<h2>Build it</h2>
+
+<p>Versions I ran this with: Rust 1.97, pyo3 0.29.3, Python 3.13, pytest 9.2, hypothesis 6.170. Work in <code>ragdocs/rust/chunker/</code> unless a step says otherwise.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>src/chunk.rs</code>. It is plain Rust with no PyO3 in it. Start with the splitter. Compare each line with your Python <code>split_recursive</code>.</p>
+<pre><code>//! The chunker itself. Plain Rust, no Python in sight, so `cargo test` can run it.
+
+const SEPARATORS: [&amp;str; 4] = ["\n\n", "\n", ". ", " "];
+
+/// Length in characters, the number Python's `len()` gives. `s.len()` would be bytes.
+fn char_len(s: &amp;str) -&gt; usize {
+    s.chars().count()
+}
+
+/// Split `text` into pieces of at most `max_chars` characters, preferring the
+/// earliest separator. Every piece is a borrowed slice of `text`: nothing is copied.
+fn split_recursive&lt;'a&gt;(text: &amp;'a str, max_chars: usize, separators: &amp;[&amp;str]) -&gt; Vec&lt;&amp;'a str&gt; {
+    if char_len(text) &lt;= max_chars {
+        return vec![text];
+    }
+    let Some((sep, rest)) = separators.split_first() else {
+        return hard_split(text, max_chars);
+    };
+    let mut pieces = Vec::new();
+    // split_inclusive keeps the separator on the end of each part, so no character is lost.
+    for part in text.split_inclusive(sep) {
+        if char_len(part) &lt;= max_chars {
+            pieces.push(part);
+        } else {
+            pieces.extend(split_recursive(part, max_chars, rest));
+        }
+    }
+    pieces
+}</code></pre>
+<p>Three things are new. <code>split_inclusive</code> keeps the separator on the end of each part, which is what your Python did by hand with <code>p + sep</code>. <code>split_first</code> returns <code>Some((first, rest))</code> or <code>None</code> for an empty slice. <code>let Some(x) = … else { … };</code> is "unwrap this, or leave the function".</p>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Write the function for the case with no separators left.</p>
+<pre><code>/// No separator left: cut every `max_chars` characters, always on a character boundary.
+fn hard_split(text: &amp;str, max_chars: usize) -> Vec&lt;&amp;str&gt;</code></pre>
+<ul>
+  <li>Same result as Python's <code>[text[i : i + max_chars] for i in range(0, len(text), max_chars)]</code>.</li>
+  <li>Walk <code>text.char_indices().enumerate()</code>. Whenever the character number is a non-zero multiple of <code>max_chars</code>, the byte offset you are looking at is where the next piece starts.</li>
+  <li>No lifetime annotation is needed: with one reference going in, the compiler assumes the output borrows from it.</li>
+</ul>
+<details><summary>Compare with my version</summary>
+<pre><code>/// No separator left: cut every `max_chars` characters, always on a character boundary.
+fn hard_split(text: &amp;str, max_chars: usize) -&gt; Vec&lt;&amp;str&gt; {
+    let mut pieces = Vec::new();
+    let mut start = 0; // byte offset where the current piece begins
+    for (n, (byte_idx, _)) in text.char_indices().enumerate() {
+        if n &gt; 0 &amp;&amp; n % max_chars == 0 {
+            pieces.push(&amp;text[start..byte_idx]);
+            start = byte_idx;
+        }
+    }
+    pieces.push(&amp;text[start..]);
+    pieces
+}</code></pre>
+</details>
+</li>
+
+<li>
+<p>Add the merge step below it. <code>tail_chars</code> is Python's <code>current[len(current) - overlap :]</code>, found by walking characters from the back.</p>
+<pre><code>/// The last `n` characters of `s` (all of `s` if it is shorter).
+fn tail_chars(s: &amp;str, n: usize) -&gt; &amp;str {
+    if n == 0 {
+        return "";
+    }
+    match s.char_indices().rev().nth(n - 1) {
+        Some((byte_idx, _)) =&gt; &amp;s[byte_idx..],
+        None =&gt; s,
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct OverlapTooLarge;
+
+/// Greedy-merge pieces into chunks of at most `max_chars`; each chunk after the
+/// first starts with the last `overlap` characters of the chunk before it.
+pub fn chunk_text(text: &amp;str, max_chars: usize, overlap: usize) -&gt; Result&lt;Vec&lt;String&gt;, OverlapTooLarge&gt; {
+    if overlap &gt;= max_chars {
+        return Err(OverlapTooLarge);
+    }
+    let pieces = split_recursive(text, max_chars - overlap, &amp;SEPARATORS);
+    let mut chunks: Vec&lt;String&gt; = Vec::new();
+    let mut current = String::new();
+    let mut current_len = 0; // characters in `current`, so we never recount it
+    for piece in pieces {
+        let piece_len = char_len(piece);
+        if !current.is_empty() &amp;&amp; current_len + piece_len &gt; max_chars {
+            let tail = tail_chars(&amp;current, overlap).to_string();
+            chunks.push(current);
+            current_len = char_len(&amp;tail);
+            current = tail;
+        }
+        current.push_str(piece);
+        current_len += piece_len;
+    }
+    if !current.trim().is_empty() {
+        chunks.push(current);
+    }
+    Ok(chunks)
+}</code></pre>
+<p><code>chunks.push(current)</code> <em>moves</em> the string into the vector, so the tail has to be copied out first with <code>.to_string()</code>. Swap those two lines and the compiler stops you. The error type is a unit struct, like the <code>Cosine</code> and <code>Dot</code> structs in lesson 6: it carries no data, only a name.</p>
+</li>
+
+<li>
+<p>Replace <code>src/lib.rs</code> with the Python-facing wrapper. The <code>signature</code> attribute gives Python the same defaults as before.</p>
+<pre><code>use pyo3::prelude::*;
+
+mod chunk;
+
+/// The ragdocs chunker, implemented in Rust.
+#[pymodule]
+mod ragdocs_chunker {
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::*;
+
+    /// Same contract as ragdocs.chunker.chunk_text in Python.
+    #[pyfunction]
+    #[pyo3(signature = (text, max_chars=2000, overlap=200))]
+    fn chunk_text(text: &amp;str, max_chars: usize, overlap: usize) -&gt; PyResult&lt;Vec&lt;String&gt;&gt; {
+        crate::chunk::chunk_text(text, max_chars, overlap)
+            .map_err(|_| PyValueError::new_err("overlap must be smaller than max_chars"))
+    }
+}</code></pre>
+<p>Now add Rust unit tests at the bottom of <code>chunk.rs</code> and run <code>cargo test</code>:</p>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_one_chunk() {
+        assert_eq!(chunk_text("hello", 2000, 200).unwrap(), vec!["hello"]);
+    }
+
+    #[test]
+    fn counts_characters_not_bytes() {
+        // "₹" is 3 bytes and "é" is 2, but each is one character.
+        let text = "₹é".repeat(10); // 20 characters, 50 bytes
+        let chunks = chunk_text(&amp;text, 8, 2).unwrap();
+        assert!(chunks.iter().all(|c| c.chars().count() &lt;= 8));
+        assert_eq!(chunks[0], "₹é₹é₹é");
+        assert_eq!(chunks[1], "₹é₹é₹é₹é");
+    }
+
+    #[test]
+    fn overlap_must_be_smaller() {
+        assert_eq!(chunk_text("x", 10, 10), Err(OverlapTooLarge));
+    }
+
+    #[test]
+    fn whitespace_only_gives_nothing() {
+        assert!(chunk_text(" \n\n ", 2000, 200).unwrap().is_empty());
+    }
+}</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>running 4 tests
+test chunk::tests::counts_characters_not_bytes ... ok
+test chunk::tests::overlap_must_be_smaller ... ok
+test chunk::tests::whitespace_only_gives_nothing ... ok
+test chunk::tests::short_text_is_one_chunk ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s</code></pre>
+<p class="note"><strong>If <code>cargo test</code> fails to link on your Mac</strong> with errors about Python symbols, that is a known PyO3 situation (the test binary must find a Python library) and not a bug in your code. I ran this on Linux only. Paste the error to me and carry on with the next step, which tests through Python.</p>
+</li>
+
+<li>
+<p>Back in <code>ragdocs/</code>. In <code>ragdocs/chunker.py</code>, rename your Python function to <code>chunk_text_py</code> and add this at the very end of the file, so that <code>chunk_text</code> is the Rust function whenever the crate is installed:</p>
+<pre><code># Lesson 18: chunk_text is the Rust function when it is installed, the Python one otherwise.
+try:
+    from ragdocs_chunker import chunk_text
+except ImportError:  # for example inside a Docker image built without the Rust crate
+    chunk_text = chunk_text_py</code></pre>
+<p><code>chunk_document</code> and your six tests in <code>tests/test_chunker.py</code> keep using the name <code>chunk_text</code>, so they now exercise Rust without a single change. Then add the parity test, <code>tests/test_chunker_parity.py</code>:</p>
+<pre><code>uv add --dev hypothesis</code></pre>
+<pre><code>"""The Rust chunker must return exactly what the Python chunker returns."""
+
+import pytest
+import ragdocs_chunker
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from ragdocs.chunker import chunk_text_py as py_chunk
+
+SAMPLES = [
+    "",
+    "   \n\n  ",
+    "One short sentence.",
+    "Fee is ₹500 per transaction. Café outlets are exempt.\n\nSee Annex é.",
+    "₹" * 5000,
+    "word " * 3000,
+    "First paragraph. " * 80 + "\n\n" + "Second paragraph with naïve café ₹1,00,000. " * 90,
+    "line one\nline two\n" * 400,
+    "no-separators-at-all-" * 500,
+    "\x1c",
+]
+SIZES = [(2000, 200), (500, 50), (100, 0), (10, 9), (1, 0)]
+
+
+@pytest.mark.parametrize("text", SAMPLES)
+@pytest.mark.parametrize("max_chars,overlap", SIZES)
+def test_same_as_python(text, max_chars, overlap):
+    assert ragdocs_chunker.chunk_text(text, max_chars, overlap) == py_chunk(text, max_chars, overlap)
+
+
+def test_defaults_match():
+    text = "Paragraph. " * 1000
+    assert ragdocs_chunker.chunk_text(text) == py_chunk(text)
+
+
+def test_bad_overlap_raises_value_error():
+    with pytest.raises(ValueError):
+        ragdocs_chunker.chunk_text("x", 10, 10)
+
+
+# Random text built from the characters most likely to break a port:
+# the separators, multi-byte characters, and odd whitespace.
+tricky = st.text(alphabet=st.sampled_from(list("ab.₹é \n\t  \x1c\x85")), max_size=400)
+
+
+@settings(max_examples=2000, deadline=None)
+@given(text=tricky | st.text(max_size=300), max_chars=st.integers(1, 60), data=st.data())
+def test_same_as_python_on_random_text(text, max_chars, data):
+    overlap = data.draw(st.integers(0, max_chars - 1))
+    assert ragdocs_chunker.chunk_text(text, max_chars, overlap) == py_chunk(text, max_chars, overlap)</code></pre>
+<p>Do not run it yet. Go to the next section first.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>You have 50 hand-picked cases, two single tests and one random-text test. The Rust code is a line-by-line port. <strong>Before you run</strong> <code>uv run pytest -q tests/test_chunker_parity.py</code>, decide: does everything pass? If not, which sample do you distrust?</p>
+
+<details>
+<summary>Run it and compare</summary>
+<pre class="err"><code>E       AssertionError: assert ['\x1c'] == []
+E         Left contains one more item: '\x1c'
+...
+FAILED tests/test_chunker_parity.py::test_same_as_python[2000-200-\x1c] - Ass...
+FAILED tests/test_chunker_parity.py::test_same_as_python_on_random_text - Ass...
+6 failed, 47 passed in 0.31s</code></pre>
+<p>The last line of <code>chunk_text</code> is the culprit. Python's <code>str.strip()</code> and Rust's <code>trim()</code> disagree about what whitespace is: Python also strips the four old control characters U+001C to U+001F, Rust's Unicode <code>White_Space</code> set does not include them
+(<a href="https://docs.python.org/3/library/stdtypes.html#str.isspace">Python: str.isspace</a>, <a href="https://doc.rust-lang.org/std/primitive.char.html#method.is_whitespace">std: char::is_whitespace</a>). I checked every Unicode code point against both; those four are the only difference. You will probably never meet one in an RBI circular. The point is that "the same algorithm" in two languages still rests on two standard libraries, and only a test finds where they part. Fix it by adding this helper to <code>chunk.rs</code> and using it in the last <code>if</code>:</p>
+<pre><code>/// Python's `str.isspace()` for one character. Rust's `is_whitespace` covers the
+/// Unicode White_Space set; Python also counts the four separators U+001C to U+001F.
+fn is_py_space(c: char) -&gt; bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&amp;c)
+}</code></pre>
+<pre><code>    if !current.chars().all(is_py_space) {
+        chunks.push(current);
+    }</code></pre>
+<span class="cap">Expected, for the whole suite (your count of other tests will differ)</span>
+<pre class="out"><code>53 passed in 1.64s</code></pre>
+</details>
+
+<h2>Measure it</h2>
+
+<p>Create <code>bench/__init__.py</code> (empty) and <code>bench/chunker_bench.py</code>, then run <code>uv run python -m bench.chunker_bench</code>.</p>
+
+<details><summary>The benchmark script</summary>
+<pre><code>"""Time the Python chunker against the Rust one on the same texts.
+
+Run from the ragdocs folder:  uv run python -m bench.chunker_bench
+"""
+
+import time
+
+import ragdocs_chunker
+
+from ragdocs.chunker import chunk_text_py as py_chunk
+
+SENTENCE = (
+    "The bank shall levy a fee of ₹500 per transaction where the limit is exceeded. "
+    "Outlets operating as a café or kiosk are exempt, subject to clause 4. "
+)
+
+# Three shapes of document, about 67,000 characters each.
+SHAPES = {
+    # clean HTML: a blank line between short paragraphs
+    "paragraphs": "\n\n".join(SENTENCE * 3 for _ in range(150)),
+    # PDF text: one long run of sentences, no line breaks at all
+    "sentences": SENTENCE * 450,
+    # a table dump: words and spaces only, no full stops
+    "words": SENTENCE.replace(". ", " ") * 450,
+}
+
+
+def best_of(fn, docs: list[str], runs: int = 5) -&gt; float:
+    """Seconds for the fastest of `runs` passes over docs."""
+    best = float("inf")
+    for _ in range(runs):
+        start = time.perf_counter()
+        for doc in docs:
+            fn(doc)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+if __name__ == "__main__":
+    print(f"{'shape':&lt;12}{'chars':&gt;12}{'python ms':&gt;11}{'rust ms':&gt;9}{'speed-up':&gt;10}")
+    for name, doc in SHAPES.items():
+        assert ragdocs_chunker.chunk_text(doc) == py_chunk(doc), name
+        docs = [doc] * 200
+        chars = sum(len(d) for d in docs)
+        py = best_of(py_chunk, docs)
+        rs = best_of(ragdocs_chunker.chunk_text, docs)
+        print(f"{name:&lt;12}{chars:&gt;12,}{py * 1000:&gt;11.1f}{rs * 1000:&gt;9.1f}{py / rs:&gt;9.1f}x")</code></pre>
+</details>
+
+<span class="cap">My run: cloud Linux machine, 4 cores, release build. Your Mac will give different numbers.</span>
+<pre class="out"><code>shape              chars  python ms  rust ms  speed-up
+paragraphs    13,469,600       11.7     12.2      1.0x
+sentences     13,410,000       48.9     27.6      1.8x
+words         13,230,000      444.0     83.9      5.3x</code></pre>
+
+<p>Read this table carefully, because it is not the "Rust is 50 times faster" story. On clean text with paragraph breaks, Rust and Python tie. Python's <code>str.split</code>, <code>len</code> and concatenation are already compiled C, and the Rust version pays to convert the text to UTF-8 on the way in and to build a Python list on the way out. Rust wins where Python has to loop in bytecode over many small pieces: about 2x on unbroken sentences and about 5x on a dump of words (5.3x to 5.8x across my runs). That is the result you report, with all three rows.</p>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p><code>let s = "₹5";</code> What is <code>s.len()</code> in Rust?</p>
+    <button>Two, one for each character</button>
+    <button>Three, one per code unit</button>
+    <button>Four, counted in UTF-8 bytes</button>
+    <button>Eight, two machine words wide</button>
+    <p class="explain"><code>len()</code> counts bytes: three for <code>₹</code> plus one for <code>5</code>. Use <code>s.chars().count()</code> for the number Python's <code>len</code> gives.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why can <code>split_recursive</code> return <code>Vec&lt;&amp;'a str&gt;</code> and not <code>Vec&lt;String&gt;</code>?</p>
+    <button>Each piece is a view into the input</button>
+    <button>Each piece is a copy on the heap</button>
+    <button>Each piece is a constant in the binary</button>
+    <button>Each piece is a handle to Python memory</button>
+    <p class="explain">The pieces borrow from <code>text</code>. The lifetime <code>'a</code> ties them to it, so nothing is copied until chunks are assembled.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>What did the parity test catch that the Rust unit tests did not?</p>
+    <button>A panic on multi-byte characters</button>
+    <button>An off-by-one in the overlap</button>
+    <button>A missing default argument value</button>
+    <button>A different definition of whitespace</button>
+    <p class="explain">Python's <code>strip()</code> removes U+001C to U+001F; Rust's <code>trim()</code> does not. Only comparing against the original could reveal that.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 9: why does each chunk after the first begin with the end of the previous chunk?</p>
+    <button>So every chunk has equal length</button>
+    <button>So boundary sentences stay findable whole</button>
+    <button>So the embedder runs noticeably faster</button>
+    <button>So Qdrant can deduplicate the chunks</button>
+    <p class="explain">Retrieval from <a href="0009-chunk-with-overlap.html">lesson 9</a>: overlap keeps a sentence that straddles a boundary intact in at least one chunk. It is also why <code>tail_chars</code> exists in the port.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li><strong>Day 21:</strong> get through build steps 1 to 4 (the port compiles, <code>cargo test</code> passes). <strong>Day 22:</strong> step 5, the prediction, and the benchmark.</li>
+  <li>Add three samples from your own corpus to <code>SAMPLES</code>: read three files from <code>data/clean/</code> and append their <code>text</code>. Real documents are the cases that matter most.</li>
+  <li>Re-ingest with the Rust chunker in place (<code>uv run python -m ragdocs.store</code>) and re-run <code>uv run python -m eval.run_eval --mode vector --k 5</code>. Recall@5 and MRR must be identical to your saved <code>eval/results/vector.json</code>. If they moved, the port is not a port.</li>
+  <li>Run the benchmark on your Mac and save the output to <code>bench/RESULTS.md</code> with the machine, the date and the command. Add one sentence on why the paragraph row is a tie. You will paste this into the README in <a href="0022-numbers-for-the-readme.html">lesson 22</a>.</li>
+  <li><strong>Done when:</strong> the parity test passes, the eval numbers are unchanged, and <code>bench/RESULTS.md</code> is committed.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://doc.rust-lang.org/book/ch08-02-strings.html">Chapter 8.2 of <em>The Rust Programming Language</em></a>, "Storing UTF-8 Encoded Text with Strings". It explains why Rust refuses <code>s[0]</code> and shows the same panic you saw above.</p>
+
+<p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (strings and PyO3 sections), <a href="../reference/rag-cheatsheet.html">RAG cheat sheet</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a borrow error in <code>chunk_text</code> will not go away, or Hypothesis finds a failing text you cannot explain, paste it in the chat. Next is <a href="0019-async-rust-and-an-embed-service.html">lesson 19: async Rust and an embed service</a>.</p>
+  <p><button class="mark-done" data-lesson="0018">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

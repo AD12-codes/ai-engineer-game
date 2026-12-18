@@ -1,139 +1,104 @@
-import json
-
-from challenge import (ConnectError, HTTPStatusError, SYSTEM_PROMPT, TINYSERVE_MODEL,
-                       triage_ticket, validate_triage)
-
-GOOD = '{"intent":"refund","priority":"high","product":"PayLeaf","summary":"Wants a refund."}'
+import challenge
+from challenge import AttentionGate, lab_step
 
 
-def replying(content, usage=None):
-    """A fake `post` that answers every request with this content, and remembers the request."""
-    seen = []
-
-    def post(body):
-        seen.append(body)
-        reply = {"choices": [{"index": 0, "message": {"role": "assistant", "content": content}}]}
-        if usage is not None:
-            reply["usage"] = usage
-        return reply
-
-    post.seen = seen
-    return post
+def run(gate, readings):
+    return [gate.feed(t, state) for t, state in readings]
 
 
-def raising(exc):
-    def post(body):
-        raise exc
-    return post
+def face(nose_x):
+    """A made-up face: eyes level at x = 0.4 and 0.6, nose tip at nose_x."""
+    points = [[0.5, 0.5, 0.0] for _ in range(478)]
+    points[33] = [0.4, 0.4, 0.0]
+    points[263] = [0.6, 0.4, 0.0]
+    points[1] = [nose_x, 0.5, 0.0]
+    return {"landmarks": points, "blendshapes": {}}
 
 
-def rejects(raw):
-    try:
-        validate_triage(raw)
-    except ValueError:
-        return True
-    return False
+def test_starts_closed():
+    """A new gate is closed, and one focused reading is not enough to open it."""
+    gate = AttentionGate()
+    got = gate.feed(0.0, "focused")
+    assert got == "closed", f"the first reading should give 'closed', got {got!r}"
+    assert gate.is_open is False, f"is_open should be False after one reading, got {gate.is_open!r}"
 
 
-def test_validate_accepts_a_good_reply():
-    """A reply with the four keys and legal values comes back as a dict; product may be null."""
-    got = validate_triage(GOOD)
-    assert got == {"intent": "refund", "priority": "high", "product": "PayLeaf", "summary": "Wants a refund."}, f"got {got!r}"
-    got = validate_triage('  {"intent": "how_to", "priority": "low", "product": null, "summary": "Asks how to export."}\n')
-    assert got["product"] is None and got["intent"] == "how_to", f"surrounding whitespace and a null product are fine, got {got!r}"
+def test_opens_after_half_a_second():
+    """Focused at 0.0, 0.25 and 0.5 seconds: the gate opens on the reading at 0.5."""
+    got = run(AttentionGate(), [(0.0, "focused"), (0.25, "focused"), (0.5, "focused"), (0.75, "focused")])
+    want = ["closed", "closed", "open", "open"]
+    assert got == want, f"expected {want}, got {got}"
 
 
-def test_validate_rejects_prose_and_non_objects():
-    """Prose, or JSON that is not an object, raises ValueError."""
-    assert rejects("Sure! Here is the JSON you asked for"), "prose must raise ValueError"
-    assert rejects('["refund", "high"]'), "a JSON list is not a triage; raise ValueError"
+def test_returns_only_open_or_closed():
+    """feed returns the strings "open" and "closed", and is_open agrees with them."""
+    gate = AttentionGate()
+    for t, state in [(0.0, "focused"), (0.5, "focused"), (1.0, "away"), (3.0, "away")]:
+        got = gate.feed(t, state)
+        assert got in ("open", "closed"), f"feed must return 'open' or 'closed', got {got!r}"
+        assert gate.is_open == (got == "open"), f"is_open is {gate.is_open!r} but feed returned {got!r}"
 
 
-def test_validate_rejects_values_outside_the_schema():
-    """An intent or priority outside the fixed lists raises ValueError."""
-    assert rejects('{"intent":"payment","priority":"high","product":null,"summary":"x"}'), "'payment' is not one of the eight intents"
-    assert rejects('{"intent":"refund","priority":"urgent","product":null,"summary":"x"}'), "'urgent' is not a priority"
+def test_a_broken_run_starts_again():
+    """An "away" in the middle of the half second resets the count: 0.5 s must pass again from the next focused."""
+    got = run(AttentionGate(), [(0.0, "focused"), (0.25, "focused"), (0.375, "away"),
+                                (0.5, "focused"), (0.75, "focused"), (1.0, "focused")])
+    want = ["closed", "closed", "closed", "closed", "closed", "open"]
+    assert got == want, f"the run restarted at 0.5, so it opens at 1.0; expected {want}, got {got}"
 
 
-def test_validate_rejects_wrong_keys_and_bad_fields():
-    """Missing keys, extra keys, a non-string product and an empty or over-long summary all raise ValueError."""
-    assert rejects('{"intent":"refund","priority":"high","summary":"x"}'), "product is missing"
-    assert rejects('{"intent":"refund","priority":"high","product":null,"summary":"x","confidence":0.9}'), "extra keys are forbidden"
-    assert rejects('{"intent":"refund","priority":"high","product":42,"summary":"x"}'), "product must be a string or null"
-    assert rejects('{"intent":"refund","priority":"high","product":null,"summary":""}'), "summary must not be empty"
-    long = json.dumps({"intent": "refund", "priority": "high", "product": None, "summary": "x" * 201})
-    assert rejects(long), "summary may be at most 200 characters"
-    ok = json.dumps({"intent": "refund", "priority": "high", "product": None, "summary": "x" * 200})
-    assert not rejects(ok), "a summary of exactly 200 characters is allowed"
+def test_a_glance_away_does_not_close():
+    """Open, then 1.5 seconds of "away" and "down", then focused again: the gate stays open throughout."""
+    gate = AttentionGate()
+    run(gate, [(0.0, "focused"), (0.5, "focused")])
+    got = run(gate, [(1.0, "away"), (2.0, "down"), (2.5, "focused"), (4.0, "away"), (5.5, "focused")])
+    assert got == ["open"] * 5, f"no run of not-focused reached 2 s, expected all 'open', got {got}"
 
 
-def test_tool_returns_triage_with_model_and_tokens():
-    """Success: the four fields plus model, input_tokens and output_tokens from usage."""
-    post = replying(GOOD, usage={"prompt_tokens": 90, "completion_tokens": 30, "total_tokens": 120})
-    got = triage_ticket("Refund me for PayLeaf, urgent.", post)
-    want = {"intent": "refund", "priority": "high", "product": "PayLeaf", "summary": "Wants a refund.",
-            "model": "tinyserve-triage", "input_tokens": 90, "output_tokens": 30}
-    assert got == want, f"expected {want!r}, got {got!r}"
+def test_two_seconds_of_anything_else_closes():
+    """The labels "away", "slouch" and None make one run of not-focused: 2 seconds of it closes the gate."""
+    gate = AttentionGate()
+    run(gate, [(0.0, "focused"), (0.5, "focused")])
+    got = run(gate, [(10.0, "away"), (11.0, "slouch"), (11.75, None), (12.0, "absent"), (12.25, "away")])
+    want = ["open", "open", "open", "closed", "closed"]
+    assert got == want, f"the run began at 10.0, so it closes at 12.0; expected {want}, got {got}"
 
 
-def test_tool_sends_the_exact_prompt_and_the_ticket_unchanged():
-    """The request carries the model id, the exact SYSTEM_PROMPT, the ticket as it is, temperature 0 and max_tokens 200."""
-    post = replying(GOOD)
-    ticket = "hi, I was billed twice for PayLeaf in January.  need this sorted before friday"
-    triage_ticket(ticket, post)
-    assert len(post.seen) == 1, f"expected exactly one request, saw {len(post.seen)}"
-    body = post.seen[0]
-    assert body.get("model") == TINYSERVE_MODEL, f"model should be {TINYSERVE_MODEL!r}, got {body.get('model')!r}"
-    assert body.get("messages") == [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": ticket},
-    ], f"messages should be the system prompt then the unchanged ticket, got {body.get('messages')!r}"
-    assert body.get("temperature") == 0 and body.get("max_tokens") == 200, f"expected temperature 0 and max_tokens 200, got {body!r}"
+def test_reopening_needs_the_full_delay_again():
+    """After closing, old focused time does not count: the gate needs a fresh half second."""
+    gate = AttentionGate()
+    run(gate, [(0.0, "focused"), (0.5, "focused"), (1.0, "away"), (3.0, "away")])
+    got = run(gate, [(3.25, "focused"), (3.5, "focused"), (3.75, "focused")])
+    want = ["closed", "closed", "open"]
+    assert got == want, f"expected {want} after the gate closed at 3.0, got {got}"
 
 
-def test_missing_usage_counts_as_zero():
-    """A response without a usage block still succeeds, with both token counts 0."""
-    got = triage_ticket("anything", replying(GOOD))
-    assert got.get("input_tokens") == 0 and got.get("output_tokens") == 0, f"got {got!r}"
+def test_time_is_measured_not_frames():
+    """Thirty focused readings inside 0.3 s do not open the gate; two readings 0.75 s apart do."""
+    fast = AttentionGate()
+    got = [fast.feed(i * 0.01, "focused") for i in range(30)]
+    assert set(got) == {"closed"}, "30 readings in 0.3 s opened the gate: count time, not readings"
+    slow = AttentionGate()
+    got = run(slow, [(5.0, "focused"), (5.75, "focused")])
+    assert got == ["closed", "open"], f"two readings 0.75 s apart should open it, got {got}"
 
 
-def test_invalid_reply_is_an_error_value_with_the_raw_text():
-    """A reply that fails validation returns the fixed error message and the first 200 characters of the reply."""
-    got = triage_ticket("garbage in", replying("Sure! Here is the JSON you asked for"))
-    assert got == {"error": "tinyserve returned an invalid triage", "raw": "Sure! Here is the JSON you asked for"}, f"got {got!r}"
-    got = triage_ticket("anything", replying("z" * 500))
-    assert got.get("raw") == "z" * 200, f"raw should be cut to 200 characters, got {len(got.get('raw', ''))}"
-    got = triage_ticket("anything", replying('{"intent":"payment","priority":"high","product":null,"summary":"x"}'))
-    assert got.get("error") == "tinyserve returned an invalid triage", f"an unknown intent is an invalid triage, got {got!r}"
+def test_custom_delays():
+    """AttentionGate(1000, 250) opens after a full second and closes after a quarter of one."""
+    gate = AttentionGate(open_after_ms=1000, close_after_ms=250)
+    got = run(gate, [(0.0, "focused"), (0.5, "focused"), (1.0, "focused"), (1.5, "away"), (1.75, "away")])
+    want = ["closed", "closed", "open", "open", "closed"]
+    assert got == want, f"expected {want}, got {got}"
 
 
-def test_no_retry_on_an_invalid_reply():
-    """An invalid reply is reported after one request: at temperature 0 a retry would return the same text."""
-    post = replying("not json")
-    triage_ticket("anything", post)
-    assert len(post.seen) == 1, f"expected one request and no retry, saw {len(post.seen)}"
-
-
-def test_server_problems_name_the_exception():
-    """A refused connection or an error status returns 'tinyserve unavailable: <ExceptionName>'."""
-    got = triage_ticket("anything", raising(ConnectError("connection refused")))
-    assert got == {"error": "tinyserve unavailable: ConnectError"}, f"got {got!r}"
-    got = triage_ticket("anything", raising(HTTPStatusError("503 Service Unavailable")))
-    assert got == {"error": "tinyserve unavailable: HTTPStatusError"}, f"got {got!r}"
-
-
-def test_unexpected_response_shape_is_unavailable_too():
-    """A response without choices, or with an empty choices list, is reported as unavailable (KeyError, IndexError)."""
-    got = triage_ticket("anything", lambda body: {"detail": "not the OpenAI shape"})
-    assert got == {"error": "tinyserve unavailable: KeyError"}, f"got {got!r}"
-    got = triage_ticket("anything", lambda body: {"choices": []})
-    assert got == {"error": "tinyserve unavailable: IndexError"}, f"got {got!r}"
-
-
-def test_a_bug_is_not_swallowed():
-    """Only the listed exception types become error values: a NameError from a typo still surfaces."""
-    try:
-        got = triage_ticket("anything", raising(NameError("name 'respnse' is not defined")))
-    except NameError:
-        return
-    raise AssertionError(f"a NameError is a bug in the code, not a server problem; it must not be turned into {got!r}. Name the exception types you catch.")
+def test_lab_step_drives_the_gate():
+    """The given lab_step feeds your gate from camera frames: no face stays closed, a face looking ahead opens it."""
+    challenge._gate = None
+    got = [lab_step({"t": 0.125 * i, "faces": []}) for i in range(10)]
+    assert set(got) == {"closed"}, f"frames with no face should all give 'closed', got {got}"
+    got = [lab_step({"t": 2.0 + 0.25 * i, "faces": [face(0.5)]}) for i in range(4)]
+    assert got == ["closed", "closed", "open", "open"], f"a face looking ahead should open the gate after 0.5 s, got {got}"
+    got = lab_step({"t": 3.0, "faces": [face(0.6)]})
+    assert got == "open", f"one frame of a turned head is only a glance, expected 'open', got {got!r}"
+    got = lab_step({"t": 5.25, "faces": [face(0.6)]})
+    assert got == "closed", f"a head turned for more than 2 s should close the gate, got {got!r}"

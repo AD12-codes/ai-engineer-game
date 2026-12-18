@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 39 · Nod looks before it listens</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 39 · Week 12, days 77 and 78 · about 45 minutes</div>
+  <h1>Nod looks before it listens</h1>
+  <p class="lede">Two projects, two repos, and so far they only share a README style. Today Mirror decides when Nod may listen, and you measure what a small model in front of a large one does to cost, latency and agreement.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Camera</span><i>→</i>
+  <span>Mirror :8002 (student)</span><i>→</i>
+  <span class="now">AttentionGate + route</span><i>→</i>
+  <span>Nod microphone</span><i>→</i>
+  <span>run_agent</span>
+</div>
+
+<p>Until now Nod's microphone was open whenever the page was. Mirror already knows, fifteen frames deep, whether you are facing the screen. Joining them gives Nod a rule a person would recognise: it listens when you look at it. There is no wake word. The second half of the lesson is the question an interviewer will ask about Mirror: why not send every frame to the large model?</p>
+
+<p><strong>Your win today:</strong> Nod's microphone opens half a second after you look at the screen and closes two seconds after you look away, it keeps working when Mirror is switched off, and a table compares one hour of teacher-only, student-only and routed classification on cost, latency and agreement with your hand labels.</p>
+
+<h2>1. A small model as a gate in front of a big one</h2>
+
+<p>Nod's pipeline is expensive per second: speech to text, a Bedrock loop, text to speech. Mirror's student costs microseconds per frame on your own machine. Putting the cheap, always-on model in front, so the expensive pipeline runs only when it should, is the most common shape in production AI systems. Anthropic's guide calls the general pattern routing, and notes that the classification can be done by an LLM or by a more traditional model (<a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>, the routing workflow). You use it twice today:</p>
+
+<ul>
+  <li><strong>The gate:</strong> Mirror's <code>stable</code> state decides whether Nod's audio is used at all.</li>
+  <li><strong>The router:</strong> the student's own confidence decides whether a frame is good enough, or goes to the teacher (Claude, which sees the picture) for a second opinion.</li>
+</ul>
+
+<p>The gate does not read your mood or your engagement. It reads one observable thing: the head is pointed at the screen.</p>
+
+<h2>2. A state machine driven by timestamps</h2>
+
+<p>The gate has two states, open and closed, and two delays. It opens after 500 ms of <code>focused</code> with no break, so a head sweeping past the screen does not open it. It closes after 2,000 ms of anything else, so a glance at your notes does not cut a sentence off. The two delays are different on purpose: opening late costs you half a second, closing early costs you the end of what you said.</p>
+
+<p>Do not count frames to measure those delays. Mirror drops stale frames (latest wins, <a href="0037-stream-frames-over-a-websocket.html">lesson 37</a>), so "5 frames" can be 170 ms or two seconds. Compare timestamps. And do not read the clock inside the class: pass the time in, so a test can replay any sequence instantly.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>// a steady clock, in milliseconds
+const t = performance.now();
+gate.feed(t / 1000, state);
+
+// in a test: no clock at all
+gate.feed(0.0, "focused");
+gate.feed(0.5, "focused");</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code># a steady clock, in seconds
+t = time.monotonic()
+gate.feed(t, state)
+
+# in a test: no clock at all
+gate.feed(0.0, "focused")
+gate.feed(0.5, "focused")</code></pre></div>
+</div>
+
+<p><code>time.monotonic()</code> cannot go backwards; <code>time.time()</code> is the wall clock and can jump when the system clock is corrected (<a href="https://docs.python.org/3/library/time.html#time.monotonic">Python docs: time.monotonic</a>). It is the same reason you use <code>performance.now()</code> and not <code>Date.now()</code> for durations. <code>HoldDetector</code> in <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a> took its time the same way.</p>
+
+<h2>3. Mirror being down must not stop Nod</h2>
+
+<p>Mirror is a second process in a second repo. It will be stopped, restarted and sometimes wrong. Everything that can go wrong on that side becomes a value Nod can read, never an exception inside the audio loop. This is the rule your tool registry has followed since <a href="0024-sql-and-search-tools.html">lesson 24</a>.</p>
+
+<p>Then you must decide what the gate does when it knows nothing. The decision in this lesson:</p>
+
+<ul>
+  <li><strong>Unknown counts as not looking.</strong> A bad message, or no message for more than a second, is fed to the gate as <code>None</code>, which is "anything else". The gate closes after its usual two seconds. A microphone that opens by itself because a safety part crashed is the worse failure.</li>
+  <li><strong>Nod stays usable.</strong> The page keeps a hold-to-talk button that bypasses the gate, and Nod says once, in words, that it cannot see you and that the button works.</li>
+</ul>
+
+<p>The router has the mirror-image problem: the teacher is a network call that can fail. There the fallback is the student's own label, marked with the error, because a slightly worse label is better than none.</p>
+
+<h2>4. The contract now spans two repos</h2>
+
+<table>
+<tr><th>Piece</th><th>Defined in</th><th>Must match in</th></tr>
+<tr><td>Reply on <code>/ws</code>: <code>{"seq", "label", "confidence", "stable"}</code></td><td><code>mirror/server</code> (Rust, <a href="0037-stream-frames-over-a-websocket.html">lesson 37</a>)</td><td><code>nod/attention.py</code>, which reads <code>stable</code></td></tr>
+<tr><td><code>LABELS</code></td><td><code>mirror</code> (<a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a>)</td><td>The copy in <code>nod/attention.py</code></td></tr>
+<tr><td>The 12 features, in order</td><td><code>mirror/features.py</code> and the live page's JavaScript</td><td>The copy of that JavaScript in <code>nod/web/</code></td></tr>
+</table>
+
+<p>Two repos cannot import from each other, so you copy, and you pin each copy with a test that fails the moment the copies drift. A student fed features in a different order still answers, confidently and wrongly. Nothing crashes, which is why the test has to exist.</p>
+
+<h2>Build it</h2>
+
+<p>I ran the Python below with Python 3.13 and pytest 9.2.0. The two browser snippets and the handler wiring in step 4 were not run: there is no camera or microphone where this was written.</p>
+
+<ol class="steps">
+
+<li>
+<p>In <code>nod/</code>, create <code>nod/attention.py</code>. First the reader: one message from Mirror in, a value out.</p>
+<pre><code>"""Nod listens only while Mirror says you are looking at the screen."""
+import json
+
+# Copied from mirror. tests/test_contract.py fails if the copies drift.
+LABELS = ["focused", "away", "down", "slouch", "absent"]
+
+
+def read_mirror(raw: str) -&gt; dict:
+    """Parse one reply from Mirror's /ws. Returns {"stable", "confidence"} or {"error"}. Never raises."""
+    try:
+        message = json.loads(raw)
+        stable = message["stable"]
+        confidence = float(message["confidence"])
+    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        return {"error": f"bad mirror message: {type(exc).__name__}"}
+    if stable not in LABELS:
+        return {"error": f"unknown state: {stable!r}"}
+    return {"stable": stable, "confidence": confidence}</code></pre>
+<p>Python's <code>except</code> names the exception types it handles. A bare <code>except:</code> would also swallow your own typos, so list them: not JSON, a missing key, JSON that is a list and not an object (<code>TypeError</code>), a confidence that is not a number.</p>
+</li>
+
+<li>
+<p>The gate. Write it yourself from this, then compare.</p>
+<pre><code>class AttentionGate:
+    def __init__(self, open_after_ms: int = 500, close_after_ms: int = 2000): ...
+    def feed(self, t: float, state: str | None) -&gt; str: ...   # "open" or "closed"</code></pre>
+<ul>
+  <li><code>t</code> is seconds on any steady clock. <code>state</code> is Mirror's <code>stable</code> label, or <code>None</code> when it is unknown.</li>
+  <li>It starts closed. While closed, it opens on the reading that completes <code>open_after_ms</code> of <code>"focused"</code> with no other reading in between.</li>
+  <li>While open, it closes on the reading that completes <code>close_after_ms</code> of anything else with no <code>"focused"</code> in between.</li>
+  <li>A reading that agrees with the gate (focused while open, anything else while closed) cancels whatever was pending.</li>
+  <li>Keep <code>is_open</code> as an attribute.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>class AttentionGate:
+    """Opens after open_after_ms of "focused" without a break. Closes after close_after_ms of anything else."""
+
+    def __init__(self, open_after_ms: int = 500, close_after_ms: int = 2000):
+        self.open_after_ms = open_after_ms
+        self.close_after_ms = close_after_ms
+        self.is_open = False
+        self.since: float | None = None  # when the run that could flip the gate began
+
+    def feed(self, t: float, state: str | None) -&gt; str:
+        """t is seconds on any steady clock. state is Mirror's stable label, or None when unknown."""
+        focused = state == "focused"
+        if focused == self.is_open:
+            self.since = None  # the reading agrees with the gate: nothing is pending
+        else:
+            if self.since is None:
+                self.since = t
+            limit_ms = self.close_after_ms if self.is_open else self.open_after_ms
+            if (t - self.since) * 1000 &gt;= limit_ms - 1e-6:
+                self.is_open = not self.is_open
+                self.since = None
+        return "open" if self.is_open else "closed"</code></pre>
+<p>One variable, <code>since</code>, serves both directions, because at any moment only one flip is possible. The <code>1e-6</code> is for floats: <code>0.7 - 0.2</code> is a hair under <code>0.5</code>. If you wrote two timers and four branches and the tests pass, that is fine too.</p>
+</details>
+</li>
+
+<li>
+<p>The piece that joins readings, staleness and the gate. One of these per WebSocket connection, at the end of <code>nod/attention.py</code>:</p>
+<pre><code>class Attention:
+    """One per connection: the last reading from Mirror, and the gate it drives."""
+
+    def __init__(self, gate: AttentionGate, max_age_s: float = 1.0):
+        self.gate = gate
+        self.max_age_s = max_age_s
+        self.state: str | None = None
+        self.seen_at: float | None = None
+        self.last_error: str | None = None
+
+    def on_reading(self, t: float, raw: str) -&gt; str:
+        """Call for every message the page forwards from Mirror."""
+        reading = read_mirror(raw)
+        if "error" in reading:
+            self.last_error = reading["error"]
+            self.state = None
+        else:
+            self.last_error = None
+            self.state = reading["stable"]
+        self.seen_at = t
+        return self.gate.feed(t, self.state)
+
+    def on_audio(self, t: float) -&gt; str:
+        """Call for every 20 ms audio frame. A reading older than max_age_s counts as unknown."""
+        stale = self.seen_at is None or t - self.seen_at &gt; self.max_age_s
+        if stale and self.state is not None:
+            self.last_error = "mirror is silent"
+            self.state = None
+        return self.gate.feed(t, self.state)</code></pre>
+<p>Audio frames arrive fifty times a second whether Mirror is alive or not, so they are the clock that lets the gate notice silence. Tests, in <code>tests/test_attention.py</code>:</p>
+<pre><code>from nod.attention import Attention, AttentionGate, read_mirror
+
+
+def run(gate, readings):
+    return [gate.feed(t, state) for t, state in readings]
+
+
+def test_opens_after_half_a_second_of_focused():
+    gate = AttentionGate()
+    assert run(gate, [(0.0, "focused"), (0.2, "focused"), (0.4, "focused"), (0.5, "focused")]) == [
+        "closed", "closed", "closed", "open"]
+
+
+def test_a_brief_focused_does_not_open():
+    gate = AttentionGate()
+    got = run(gate, [(0.0, "focused"), (0.3, "focused"), (0.4, "away"), (0.5, "focused"), (0.9, "focused")])
+    assert got == ["closed"] * 5
+
+
+def test_a_glance_away_does_not_close():
+    gate = AttentionGate()
+    run(gate, [(0.0, "focused"), (0.5, "focused")])
+    assert run(gate, [(1.0, "away"), (2.0, "down"), (2.5, "focused"), (4.0, "away")]) == ["open"] * 4
+
+
+def test_two_seconds_of_anything_else_closes():
+    gate = AttentionGate()
+    run(gate, [(0.0, "focused"), (0.5, "focused")])
+    assert run(gate, [(1.0, "away"), (2.9, "slouch"), (3.0, None)]) == ["open", "open", "closed"]
+
+
+def test_bad_messages_are_values():
+    assert read_mirror('{"seq": 7, "label": "away", "confidence": 0.91, "stable": "focused"}') == {
+        "stable": "focused", "confidence": 0.91}
+    assert read_mirror("not json") == {"error": "bad mirror message: JSONDecodeError"}
+    assert read_mirror('{"seq": 7}') == {"error": "bad mirror message: KeyError"}
+    assert read_mirror("[1, 2]") == {"error": "bad mirror message: TypeError"}
+    assert read_mirror('{"stable": "happy", "confidence": 1}') == {"error": "unknown state: 'happy'"}</code></pre>
+<pre><code>uv run pytest tests/test_attention.py -q</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>.....                                                                    [100%]
+5 passed in 0.01s</code></pre>
+</li>
+
+<li>
+<p>Wire it in (not run by me). In <code>nod/web/index.html</code>, copy in the JavaScript your live page from lesson 37 uses to turn landmarks into the 12 features, open a second socket to Mirror, and forward each reply untouched on Nod's own socket:</p>
+<pre><code>const mirror = new WebSocket("ws://localhost:8002/ws");
+mirror.onmessage = (event) =&gt;
+  nod.send(JSON.stringify({ type: "attention", raw: event.data }));
+// on every camera frame, as in lesson 37:
+// mirror.send(JSON.stringify({ seq: seq++, features: features(face, pose) }));</code></pre>
+<p>The page does not parse Mirror's reply. Parsing in one place, in Python, is what keeps the contract table short. In the <code>/ws</code> handler from <a href="0029-ears-and-a-voice.html">lesson 29</a>, create <code>attention = Attention(AttentionGate())</code> when a connection opens. For a text message of type <code>attention</code>, call <code>attention.on_reading(time.monotonic(), message["raw"])</code>. For an audio frame, call <code>attention.on_audio(time.monotonic())</code>, and if it returns <code>"closed"</code> and the hold-to-talk flag is off, drop the frame before it reaches the <code>Endpointer</code>. Send the page <code>{"type": "gate", "open": true}</code> whenever the result changes, so it can show a microphone icon. The server drops the audio itself; it does not trust the page to stop sending.</p>
+<p>Then look at the screen and speak, look at the wall and speak, glance at your keyboard in the middle of a sentence. If the gate cuts you off mid-sentence, or opens when you only walk past, paste the trace to me.</p>
+</li>
+
+<li>
+<p>Now the router, in <code>mirror/</code>. Create <code>mirror/route.py</code>:</p>
+<pre><code>"""Ask the teacher only when the student is unsure."""
+from typing import Callable
+
+from mirror.predict import Prediction
+
+
+def route(prediction: Prediction, threshold: float = 0.6) -&gt; str:
+    """Who labels this frame: "student" when it is sure enough, "teacher" when it is not."""
+    return "student" if prediction.confidence &gt;= threshold else "teacher"
+
+
+def classify(prediction: Prediction, jpeg: bytes, teacher: Callable[[bytes], str],
+             threshold: float = 0.6) -&gt; dict:
+    """The label to act on, and where it came from. A failing teacher never stops the caller."""
+    if route(prediction, threshold) == "student":
+        return {"label": prediction.label, "source": "student"}
+    try:
+        return {"label": teacher(jpeg), "source": "teacher"}
+    except Exception as exc:  # the teacher is a network call behind someone else's library
+        return {"label": prediction.label, "source": "student",
+                "error": f"teacher unavailable: {type(exc).__name__}"}</code></pre>
+<p><code>teacher</code> is a parameter so a test can pass a fake, the same move as <code>FakeClassifier</code> behind the Rust trait in <a href="0036-the-forward-pass-in-rust.html">lesson 36</a>. In real use it is <code>lambda jpeg: label_frame(jpeg).state</code> from lesson 32. Here <code>except Exception</code> is deliberate: you cannot list the errors of a function you were handed. Write tests for five cases: a sure frame stays with the student, exactly 0.6 stays with the student, an unsure frame goes to the teacher, the teacher is <em>not called</em> for a sure frame, and a teacher that raises <code>TimeoutError</code> gives back the student's label with <code>"error": "teacher unavailable: TimeoutError"</code>. Mine:</p>
+<pre class="out"><code>.....                                                                    [100%]
+5 passed in 0.01s</code></pre>
+<p>Live, do not route every unsure frame. Route when the answer would change something: the smoothed state is about to flip. The cost table below routes every unsure frame, which is the upper bound.</p>
+</li>
+
+<li>
+<p>The comparison. First collect the evidence: run teacher and student over the frames you labelled by hand (the audit set from lesson 32, more if you have them) and write one line per frame to <code>data/compare.jsonl</code>:</p>
+<pre><code>{"id": "f01", "hand": "focused", "student": {"label": "focused", "confidence": 0.97, "ms": 0.05}, "teacher": {"label": "focused", "input_tokens": 1500, "output_tokens": 40, "ms": 900}}</code></pre>
+<p>Tokens and milliseconds come from your own logs: <code>label_frame</code> already records tokens, and you time both calls with <code>time.perf_counter()</code>. Then <code>mirror/compare.py</code>:</p>
+<pre><code>"""One hour at the desk, three ways: teacher only, student only, routed."""
+import argparse
+import json
+
+from mirror.predict import Prediction
+from mirror.route import route
+
+FRAMES_PER_HOUR = 2 * 3600  # the capture page sends 2 frames a second
+
+
+def summarise(rows: list[dict], who_labels, student_runs: bool = True) -&gt; dict:
+    """who_labels(row) -&gt; "student" | "teacher". Every average is per frame."""
+    n = len(rows)
+    agree = asked = tokens_in = tokens_out = ms = 0
+    for row in rows:
+        source = who_labels(row)
+        if student_runs:
+            ms += row["student"]["ms"]
+        if source == "student":
+            agree += row["student"]["label"] == row["hand"]
+            continue
+        asked += 1
+        agree += row["teacher"]["label"] == row["hand"]
+        tokens_in += row["teacher"]["input_tokens"]
+        tokens_out += row["teacher"]["output_tokens"]
+        ms += row["teacher"]["ms"]
+    return {"agreement": agree / n, "asked": asked / n,
+            "tokens_in": tokens_in / n, "tokens_out": tokens_out / n, "ms": ms / n}
+
+
+def routed(threshold: float):
+    def who(row: dict) -&gt; str:
+        student = row["student"]
+        return route(Prediction(student["label"], student["confidence"], []), threshold)
+    return who
+
+
+def main() -&gt; None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("rows")
+    parser.add_argument("--input-price", type=float, required=True, help="dollars per million input tokens")
+    parser.add_argument("--output-price", type=float, required=True, help="dollars per million output tokens")
+    parser.add_argument("--threshold", type=float, default=0.6)
+    args = parser.parse_args()
+    rows = [json.loads(line) for line in open(args.rows)]
+
+    ways = {"teacher only": (lambda row: "teacher", False), "student only": (lambda row: "student", True),
+            f"routed at {args.threshold}": (routed(args.threshold), True)}
+    print(f"{len(rows)} hand-labelled frames, scaled to {FRAMES_PER_HOUR:,} frames an hour")
+    print(f"{'':16}{'agreement':&gt;10}{'teacher calls/h':&gt;17}{'tokens in/h':&gt;13}{'tokens out/h':&gt;14}{'$/h':&gt;8}{'ms/frame':&gt;10}")
+    for name, (who, student_runs) in ways.items():
+        s = summarise(rows, who, student_runs)
+        hour_in, hour_out = s["tokens_in"] * FRAMES_PER_HOUR, s["tokens_out"] * FRAMES_PER_HOUR
+        dollars = (hour_in * args.input_price + hour_out * args.output_price) / 1_000_000
+        print(f"{name:16}{s['agreement']:&gt;10.0%}{s['asked'] * FRAMES_PER_HOUR:&gt;17,.0f}"
+              f"{hour_in:&gt;13,.0f}{hour_out:&gt;14,.0f}{dollars:&gt;8.2f}{s['ms']:&gt;10.2f}")
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<p>It imports the same <code>route</code> the live path uses, so the table describes the code that runs. To check the arithmetic I ran it on ten rows I made up (seven sure frames, three unsure, 1,500 and 40 tokens and 900 ms for every teacher call) with placeholder prices of 1 and 5 dollars per million tokens. <strong>None of these numbers are measurements or real prices.</strong></p>
+<pre><code>uv run python -m mirror.compare data/compare.sample.jsonl --input-price 1 --output-price 5</code></pre>
+<pre class="out"><code>10 hand-labelled frames, scaled to 7,200 frames an hour
+                 agreement  teacher calls/h  tokens in/h  tokens out/h     $/h  ms/frame
+teacher only           90%            7,200   10,800,000       288,000   12.24    900.00
+student only           70%                0            0             0    0.00      0.05
+routed at 0.6          90%            2,160    3,240,000        86,400    3.67    270.05</code></pre>
+<p>Check one cell by hand: three of ten frames are routed, so 7,200 × 0.3 = 2,160 calls an hour, and 2,160 × 1,500 = 3,240,000 input tokens. Your prices come from the <a href="https://platform.claude.com/docs/en/about-claude/pricing">Anthropic pricing page</a> for the model in your <code>label.py</code>, read on the day you run this; write the model and the date under the table.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>You are looking at the screen and the gate is open. Mirror answers ten times a second, then the process dies at <code>t = 3.0</code>. Audio frames keep arriving. <strong>Before you run it,</strong> decide: at what time does the microphone close?</p>
+
+<pre><code>from nod.attention import Attention, AttentionGate
+
+attention = Attention(AttentionGate())
+good = '{"seq": 1, "label": "focused", "confidence": 0.9, "stable": "focused"}'
+before = "closed"
+for i in range(0, 500):          # ten seconds of 20 ms audio frames
+    t = i * 0.02
+    if i % 5 == 0 and t &lt;= 3.0:  # Mirror answers ten times a second, then dies at t = 3.0
+        attention.on_reading(t, good)
+    now = attention.on_audio(t)
+    if now != before:
+        print(f"{t:.2f} s  {now}  {attention.last_error or ''}")
+        before = now</code></pre>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>0.50 s  open
+6.02 s  closed  mirror is silent</code></pre>
+<p>Three seconds after the last reading, not two. The reading stays trusted for one second (<code>max_age_s</code>), and only then does the gate start its own two-second count. Two reasonable delays stacked into one you did not choose. Decide whether three seconds of open microphone with nobody checking is acceptable to you. If not, feed the gate the time of the last good reading when the silence is noticed, and add a test for it. Either way, write the number in the README: the behaviour when a dependency dies is part of the design.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>The gate is open. Readings: <code>away</code> at 10.0 s, <code>focused</code> at 11.5 s, <code>away</code> at 12.0 s and at 13.5 s. What is it after the last one?</p>
+    <button>Closed, since 3.5 seconds passed</button>
+    <button>Open, count restarted at 12.0</button>
+    <button>Closed, two away readings arrived</button>
+    <button>Open, only focused readings count</button>
+    <p class="explain">The <code>focused</code> at 11.5 cancelled the pending close. The new run of "anything else" began at 12.0 and is only 1.5 s old.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Why does <code>feed</code> take <code>t</code> as an argument and not read the clock itself?</p>
+    <button>Python classes cannot import time</button>
+    <button>Reading the clock is slow</button>
+    <button>Mirror sends its own timestamps</button>
+    <button>Tests can replay any sequence</button>
+    <p class="explain">With time passed in, a test feeds ten seconds of readings in a microsecond and is the same on every run. Production passes <code>time.monotonic()</code>.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The student is wrong on a frame with confidence 0.9. What does routing at 0.6 do?</p>
+    <button>Nothing; the teacher stays unasked</button>
+    <button>Sends it to the teacher</button>
+    <button>Lowers the confidence to 0.6</button>
+    <button>Retries the student on it</button>
+    <p class="explain">Routing only catches errors the student is unsure about. Sure-and-wrong frames pass straight through, which is why you report agreement for the routed row and do not assume it equals the teacher's.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>: the gate is open and a video in the room says "yes, delete it". Why is the task not deleted?</p>
+    <button>The gate closes on noise</button>
+    <button>Mirror labels the video absent</button>
+    <button>Only a held thumbs-up confirms</button>
+    <button>The endpointer ignores recorded speech</button>
+    <p class="explain">An open gate only means audio is heard. Confirmation is a separate channel: a thumbs-up held for a second, which speech cannot produce. The gate reduces what Nod hears; it is not a defence against injected speech.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li><strong>Day 77, wire and feel it.</strong> Finish step 4, add the hold-to-talk button and the spoken notice when <code>last_error</code> first appears. Add an <code>attention</code> span to your traces with the gate state, so a trace shows why a turn was or was not heard.</li>
+  <li><strong>Day 77, pin the contract.</strong> In <code>nod</code>, <code>tests/test_contract.py</code>: a fixture holding one real reply captured from Mirror's <code>/ws</code> must pass <code>read_mirror</code>; <code>LABELS</code> must equal a copy of Mirror's list; and one saved landmark frame must give the same 12 features from the copied JavaScript as from <code>features.py</code>.</li>
+  <li><strong>Day 78, evidence.</strong> The student has seen the train sessions, so they cannot be the evidence. Hand-label about 100 frames each from the val and the test session if your audit did not cover them. Run <code>compare</code> on val at thresholds 0.5, 0.6 and 0.8, choose one, then run it once on test.</li>
+  <li><strong>Day 78, the table.</strong> Fill it in from the test run. Teacher cost per hour is <code>7,200 × (input_tokens × input_price + output_tokens × output_price) ÷ 1,000,000</code>; routed cost is that times the share of frames routed. The student row is not free either: it is zero API dollars on a machine you already own, and <code>machine_price_per_hour</code> if you ever host it, whether frames arrive or not.</li>
+  <li><strong>Done when:</strong> the table is in both READMEs with one honest paragraph: where the student loses, what routing buys back, what the gate does when Mirror dies, and the threshold you chose and why.</li>
+</ul>
+
+<table>
+<tr><th>One hour, 7,200 frames</th><th>Agreement with hand labels</th><th>Teacher calls</th><th>Tokens in / out</th><th>Cost</th><th>Mean latency per frame</th></tr>
+<tr><td>Teacher only</td><td>____</td><td>7,200</td><td>____ / ____</td><td>____</td><td>____</td></tr>
+<tr><td>Student only</td><td>____</td><td>0</td><td>0 / 0</td><td>____</td><td>____</td></tr>
+<tr><td>Routed at ____</td><td>____</td><td>____</td><td>____ / ____</td><td>____</td><td>____</td></tr>
+</table>
+
+<p class="note udemy"><strong>Udemy:</strong> on-demand, batch and provisioned pricing, and the cost trade-offs of model choice, are exam topics. Watch the section on Bedrock pricing in your AI Practitioner course before you write the cost paragraph; Nod's agent loop is billed that way.</p>
+
+<h2>Read next</h2>
+
+<p>Re-read <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>, this time the routing workflow; you have now built it twice, once with a classifier and once with a threshold. See the <a href="../reference/distillation-and-serving-cheatsheet.html#route">distillation and serving cheat sheet</a> for the routing rule and the cost table, and the <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> for the voice loop the gate sits in front of.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the gate flickers, cuts you off, or the routed row surprises you, bring the trace or the table. When you finish, send me the filled table. Next is <a href="0040-design-a-support-chatbot.html">lesson 40: design a support chatbot</a>, a system design drill that uses everything you have built.</p>
+  <p><button class="mark-done" data-lesson="0039">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/progress.js"></script>
+</body>
+</html>

@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 9 · Chunk with overlap</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 9 · Week 2, day 9 · about 35 minutes</div>
+  <h1>Chunk with overlap</h1>
+  <p class="lede">A thirty-page circular cannot be one search result. Today you cut each document into pieces small enough to embed and to quote, without cutting a sentence off from its meaning.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Raw files</span><i>→</i>
+  <span>Ingest</span><i>→</i>
+  <span class="now">Chunk</span><i>→</i>
+  <span>Embed</span><i>→</i>
+  <span>Qdrant</span>
+</div>
+
+<p>You have clean documents in <code>data/clean/</code>. The embedding model you used in week 1 reads at most 512 tokens of input and returns one vector whatever the length (<a href="https://huggingface.co/BAAI/bge-small-en-v1.5">bge-small-en-v1.5 model card</a>). So the unit of search has to be smaller than a document: a chunk. This function is also the one you will port to Rust in <a href="0018-port-the-chunker-to-rust.html">lesson 18</a>, where the Rust version must return exactly the same list.</p>
+
+<p><strong>Your win today:</strong> <code>chunk_text</code> passes six tests, and a small script shows you where it cuts and what it repeats.</p>
+
+<h2>1. Size and overlap</h2>
+
+<p>A chunk should hold about one idea: big enough to make sense alone, small enough that its vector is about one thing. We count in characters, because that is cheap and exact. English text runs at roughly four characters per token, so the default of 2000 characters is about 500 tokens, just inside what the model reads.</p>
+
+<p>Cutting creates a new problem. If a rule sits across a cut, half of it lands in each chunk and neither half answers the question. Overlap is the cheap fix: every chunk after the first starts with the last 200 characters of the chunk before it, so anything shorter than the overlap is whole in at least one of them.</p>
+
+<h2>2. Two passes: split, then merge</h2>
+
+<p>The algorithm is the one that libraries call recursive character splitting. Pass one breaks the text into <em>pieces</em>, trying separators in order of how much meaning they carry: blank line, newline, sentence end, space. A piece that is still too long is split again with the next separator. Pass two glues pieces back together greedily until the next piece would not fit, starts a new chunk, and seeds it with the overlap.</p>
+
+<p>The recursion is easier to see than to describe. This is the real output for a short text with a piece limit of 50 characters:</p>
+
+<pre class="out"><code>pieces:
+  29 'Banks must verify identity.\n\n'
+   8 'Records '
+   4 'are '
+  10 'refreshed '
+   6 'every '
+   4 'two '
+   6 'years '
+   4 'for '
+   5 'high '
+   5 'risk '
+  11 'customers. '
+  50 'Low risk customers are refreshed every ten years.\n'
+   1 '\n'
+  18 'Staff keep a copy.'
+chunks:
+  57 'Banks must verify identity.\n\nRecords are refreshed every '
+  45 'hed every two years for high risk customers. '
+  60 'ustomers. Low risk customers are refreshed every ten years.\n'
+  29 'en years.\n\nStaff keep a copy.'</code></pre>
+
+<p>The first paragraph fits, so it stays whole. The second is too long for 50, has no newline inside, and its first sentence is still too long, so that sentence falls all the way to single words. Notice the chunk that starts with <code>hed every</code>: overlap is counted in characters and can begin mid-word. That is a known cost of this simple version. On day 18 you will try other strategies and measure whether they do better.</p>
+
+<h2>3. Slices, and what "length" means</h2>
+
+<p>Python slices do the job of <code>.slice()</code>, written inside the brackets.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>text.slice(i, i + n)
+text.slice(-200)
+parts.slice(0, -1)
+"₹500 😀".length   // 7</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>text[i : i + n]
+text[-200:]
+parts[:-1]
+len("₹500 😀")      # 6</code></pre></div>
+</div>
+
+<p>The last row is the trap. JavaScript's <code>length</code> counts UTF-16 code units, so the emoji counts twice (<a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/length">MDN: String length</a>). Python's <code>len</code> counts Unicode code points, so every character counts once (<a href="https://docs.python.org/3/howto/unicode.html">Python Unicode HOWTO</a>). The same string is 11 bytes in UTF-8, which is what Rust's <code>.len()</code> will report in week 4. Our rule is fixed now so the two languages can agree later: <strong>chunk lengths are characters</strong>, meaning what Python's <code>len</code> returns.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>ragdocs/chunker.py</code> with pass one. Type it exactly; lesson 18 depends on this behaviour.</p>
+<pre><code>from ragdocs.models import Chunk, Document
+
+SEPARATORS = ["\n\n", "\n", ". ", " "]
+
+
+def split_recursive(text: str, max_chars: int, separators: list[str]) -&gt; list[str]:
+    """Split text into pieces of at most max_chars, preferring the earliest separator."""
+    if len(text) &lt;= max_chars:
+        return [text]
+    if not separators:
+        return [text[i : i + max_chars] for i in range(0, len(text), max_chars)]
+    sep, rest = separators[0], separators[1:]
+    parts = text.split(sep)
+    # Put the separator back on every part but the last, so no character is lost.
+    parts = [p + sep for p in parts[:-1]] + [parts[-1]]
+    pieces: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if len(part) &lt;= max_chars:
+            pieces.append(part)
+        else:
+            pieces.extend(split_recursive(part, max_chars, rest))
+    return pieces</code></pre>
+<p>Three things are new. <code>range(0, len(text), max_chars)</code> counts up in steps, like a <code>for</code> loop with <code>i += max_chars</code>. <code>sep, rest = separators[0], separators[1:]</code> assigns two names at once, like array destructuring. And a function that calls itself with a shorter separator list always ends, because the empty list is handled first.</p>
+</li>
+
+<li>
+<p>Add pass two below it.</p>
+<pre><code>def chunk_text(text: str, max_chars: int = 2000, overlap: int = 200) -&gt; list[str]:
+    """Greedy-merge pieces into chunks of at most max_chars; each chunk after the
+    first starts with the last `overlap` characters of the chunk before it."""
+    if overlap &gt;= max_chars:
+        raise ValueError("overlap must be smaller than max_chars")
+    pieces = split_recursive(text, max_chars - overlap, SEPARATORS)
+    chunks: list[str] = []
+    current = ""
+    for piece in pieces:
+        if current and len(current) + len(piece) &gt; max_chars:
+            chunks.append(current)
+            current = current[len(current) - overlap :] if overlap else ""
+        current += piece
+    if current.strip():
+        chunks.append(current)
+    return chunks</code></pre>
+<p>Pieces are split to <code>max_chars - overlap</code>, not <code>max_chars</code>. That leaves room for the overlap tail: a tail of 200 plus a piece of at most 1800 can never exceed 2000.</p>
+</li>
+
+<li>
+<p>See it work. Save this as <code>try_chunker.py</code> in the project folder and run <code>uv run python try_chunker.py</code>. Your output must match the block in section 2 exactly.</p>
+<pre><code>from ragdocs.chunker import SEPARATORS, chunk_text, split_recursive
+
+text = (
+    "Banks must verify identity.\n\n"
+    "Records are refreshed every two years for high risk customers. "
+    "Low risk customers are refreshed every ten years.\n\n"
+    "Staff keep a copy."
+)
+
+print("pieces:")
+for piece in split_recursive(text, 50, SEPARATORS):
+    print(f"  {len(piece):&gt;2} {piece!r}")
+
+print("chunks:")
+for chunk in chunk_text(text, max_chars=60, overlap=10):
+    print(f"  {len(chunk):&gt;2} {chunk!r}")</code></pre>
+<p><code>{piece!r}</code> in an f-string prints the value the way you would type it in code, with quotes and <code>\n</code> visible. <code>{len(piece):&gt;2}</code> right-aligns the number in two columns.</p>
+</li>
+
+<li>
+<p>Now connect the chunker to your models. Write this yourself at the bottom of <code>chunker.py</code>:</p>
+<pre><code>def chunk_document(doc: Document, max_chars: int = 2000, overlap: int = 200) -&gt; list[Chunk]:</code></pre>
+<ul>
+  <li>Call <code>chunk_text</code> on <code>doc.text</code>.</li>
+  <li>Return one <code>Chunk</code> per piece of text, copying <code>doc_id</code>, <code>title</code> and <code>source</code> from the document.</li>
+  <li><code>chunk_id</code> is <code>f"{doc.doc_id}#{n}"</code>, with <code>n</code> counting from 0.</li>
+  <li>Hint: <code>enumerate(items)</code> yields <code>(index, item)</code> pairs, like <code>items.entries()</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def chunk_document(doc: Document, max_chars: int = 2000, overlap: int = 200) -&gt; list[Chunk]:
+    return [
+        Chunk(chunk_id=f"{doc.doc_id}#{n}", doc_id=doc.doc_id, title=doc.title, source=doc.source, text=text)
+        for n, text in enumerate(chunk_text(doc.text, max_chars, overlap))
+    ]</code></pre>
+<p>pydantic models take keyword arguments only, which is why every field is named.</p>
+</details>
+</li>
+
+<li>
+<p>Create <code>tests/test_chunker.py</code>. These six tests are the specification; the Rust port will have to pass the same ones.</p>
+<pre><code>import pytest
+
+from ragdocs.chunker import chunk_text, split_recursive, SEPARATORS
+
+
+def test_short_text_is_one_chunk():
+    assert chunk_text("hello world") == ["hello world"]
+
+
+def test_chunks_respect_max_chars():
+    text = "word " * 2000
+    chunks = chunk_text(text, max_chars=500, overlap=50)
+    assert all(len(chunk) &lt;= 500 for chunk in chunks)
+
+
+def test_each_chunk_starts_with_the_tail_of_the_previous_one():
+    text = "\n\n".join(f"Paragraph {n}. " + "x" * 300 for n in range(10))
+    chunks = chunk_text(text, max_chars=500, overlap=50)
+    for before, after in zip(chunks, chunks[1:]):
+        assert after.startswith(before[-50:])
+
+
+def test_pieces_lose_no_characters():
+    text = "One. Two.\n\nThree four five. Six\nseven " * 40
+    assert "".join(split_recursive(text, 60, SEPARATORS)) == text
+
+
+def test_lengths_are_characters_not_bytes():
+    text = "₹" * 30  # 30 characters, 90 bytes in UTF-8
+    assert chunk_text(text, max_chars=10, overlap=0) == ["₹" * 10] * 3
+
+
+def test_overlap_must_be_smaller_than_max_chars():
+    with pytest.raises(ValueError):
+        chunk_text("abc", max_chars=10, overlap=10)</code></pre>
+<p><code>zip(chunks, chunks[1:])</code> pairs each chunk with the next one. <code>pytest.raises</code> is <code>expect(() =&gt; ...).toThrow()</code>.</p>
+<pre><code>uv run pytest -q tests/test_chunker.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>6 passed in 0.07s</code></pre>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>A text of 4500 characters with no separators at all, and the default settings. <strong>Before you run this,</strong> write down how many chunks you expect and how long each one is.</p>
+
+<pre><code>uv run python -c '
+from ragdocs.chunker import chunk_text
+chunks = chunk_text("x" * 4500)
+print(len(chunks), [len(c) for c in chunks])
+print(sum(len(c) for c in chunks))'</code></pre>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>3 [1800, 2000, 1100]
+4900</code></pre>
+<p>With no separator to use, pass one falls through to fixed slices of <code>max_chars - overlap</code> = 1800: three pieces of 1800, 1800 and 900. The first chunk is the first piece alone. Each later chunk is a 200-character tail plus its piece. The total is 4900 because two tails of 200 are stored twice. That duplication is the price of overlap: about 11 percent more to embed and store at these settings.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="3">
+    <p>Why does <code>chunk_text</code> split pieces to <code>max_chars - overlap</code> instead of <code>max_chars</code>?</p>
+    <button>Shorter pieces embed more accurately</button>
+    <button>Separators need the extra space</button>
+    <button>Qdrant rejects chunks at maximum</button>
+    <button>Overlap tail plus piece fits</button>
+    <p class="explain">A new chunk starts with <code>overlap</code> characters from the previous one. A piece of at most <code>max_chars - overlap</code> always fits after that tail.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>What does Python's <code>len("😀")</code> return, and what does JavaScript's <code>"😀".length</code> return?</p>
+    <button>Python 2, JavaScript 2</button>
+    <button>Python 1, JavaScript 2</button>
+    <button>Python 4, JavaScript 1</button>
+    <button>Python 1, JavaScript 1</button>
+    <p class="explain">Python counts code points (1). JavaScript counts UTF-16 code units, and this emoji needs two. In UTF-8 it is 4 bytes.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>In which order does the chunker try its separators?</p>
+    <button>Blank line, newline, sentence, space</button>
+    <button>Space, sentence, newline, blank line</button>
+    <button>Sentence, blank line, space, newline</button>
+    <button>Newline, space, blank line, sentence</button>
+    <p class="explain">Largest unit of meaning first. It only falls to a weaker separator when a piece is still too long.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 3: what does a Rust function receive when its parameter is <code>&amp;[f32]</code>?</p>
+    <button>An owned copy of numbers</button>
+    <button>A mutable vector of numbers</button>
+    <button>A borrowed view of numbers</button>
+    <button>A boxed pointer to numbers</button>
+    <p class="explain">From <a href="0003-borrow-dont-take.html">lesson 3</a>: a slice borrows; the caller keeps ownership. Keep it in mind, because the Rust chunker will take <code>&amp;str</code>, a borrowed view of text, and there a "length" is in bytes.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<p>Today has two lessons. Do this short block, take a break, then start lesson 10.</p>
+
+<ul>
+  <li>Write <code>scripts/chunk_stats.py</code>: load every file in <code>data/clean/</code> with <code>Document.model_validate_json(path.read_text())</code>, run <code>chunk_document</code>, and print the number of documents, the number of chunks, and the minimum, median and maximum chunk length (<code>statistics.median</code>).</li>
+  <li>Print five random chunk boundaries: the last 100 characters of one chunk and the first 300 of the next. Check that the overlap is there and see where the cuts fall in your corpus.</li>
+  <li>If many chunks are tiny (under 200 characters), look at why. It is usually a formatting habit of the corpus that <code>clean_text</code> should handle. Fix it there, not in the chunker, whose behaviour is frozen for the Rust port.</li>
+  <li><strong>Done when:</strong> the six tests pass, and you can say how many chunks your corpus produces and what a typical one looks like.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for the length rule is the <a href="https://docs.python.org/3/howto/unicode.html">Python Unicode HOWTO</a>, sections "Definitions" and "Encodings". It is the background for why lesson 18 has to be careful.</p>
+
+<p>The chunker contract is on the <a href="../reference/rag-cheatsheet.html#chunking">RAG cheat sheet</a>. Slices and comprehensions are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the recursion does not click, paste a short text and I will trace it with you piece by piece. Next, later today, is <a href="0010-embed-and-store-in-qdrant.html">lesson 10: embed the chunks and store them in Qdrant</a>.</p>
+  <p><button class="mark-done" data-lesson="0009">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

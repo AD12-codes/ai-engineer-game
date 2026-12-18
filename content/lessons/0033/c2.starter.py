@@ -1,20 +1,17 @@
-# Lesson 33, challenge 2: the chat template and the assistant-only mask.
-# Replace each NotImplementedError with your code. Keep the names and signatures.
-
-IM_START = "<|im_start|>"
-IM_END = "<|im_end|>"
+"""Standardise features with statistics taken from the training rows only."""
+import math
 
 
-def render(messages: list[dict], add_generation_prompt: bool = False) -> str:
-    """ChatML text for a list of messages; optionally end with the opening of the assistant's turn."""
-    raise NotImplementedError("one '<|im_start|>role\\ncontent<|im_end|>\\n' block per message")
+def train_stats(rows: list[list[float]]) -> tuple[list[float], list[float]]:
+    """Return (mean, std) per column. Population std. A std of 0 is stored as 1.0."""
+    raise NotImplementedError("write train_stats")
 
 
-def prompt_for_predict(messages: list[dict]) -> str:
-    """The prompt for one dataset row: system and user only, ending where the assistant begins."""
-    raise NotImplementedError("drop the gold answer, then render with the generation prompt")
+def standardise(rows: list[list[float]], mean: list[float], std: list[float]) -> list[list[float]]:
+    """Return new rows of (value - mean) / std. The input rows stay as they are."""
+    raise NotImplementedError("write standardise")
 
 
-def assistant_mask(messages: list[dict]) -> list[bool]:
-    """One flag per character of render(messages): True for assistant content and its closing marker."""
-    raise NotImplementedError("walk the messages, extending the mask by the length of each part")
+def prepare(train: list[list[float]], val: list[list[float]]) -> dict:
+    """Statistics from train, applied to train and val: {"train", "val", "mean", "std"}."""
+    raise NotImplementedError("write prepare")

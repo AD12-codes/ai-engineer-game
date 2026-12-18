@@ -1,34 +1,47 @@
-"""Lesson 39, challenge 2: fall back to the large model, and work out what each backend costs."""
+"""Lesson 39, challenge 2: route by confidence, then cost an hour three ways."""
+from dataclasses import dataclass
 
 
-def route_triage(text: str, small, large) -> dict:
-    """Try the small model first; use the large one only if the small one returned an error."""
-    first = small(text)
-    if "error" not in first:
-        return first | {"backend": "tinyserve"}
-    second = large(text)
-    if "error" not in second:
-        return second | {"backend": "large", "fallback_reason": first["error"]}
-    return {"error": "triage unavailable", "tried": ["tinyserve", "large"]}
+@dataclass
+class Prediction:
+    label: str
+    confidence: float
 
 
-def api_cost_per_1000(input_tokens: int, output_tokens: int,
-                      input_price: float, output_price: float) -> float:
-    """Dollars per 1,000 tickets on a pay-per-token model. Prices are dollars per million tokens."""
-    per_ticket = (input_tokens * input_price + output_tokens * output_price) / 1_000_000
-    return per_ticket * 1000
+def route(prediction: Prediction, threshold: float = 0.6) -> str:
+    """Who labels this frame: "student" when it is sure enough, "teacher" when it is not."""
+    return "student" if prediction.confidence >= threshold else "teacher"
 
 
-def self_hosted_cost_per_1000(machine_price_per_hour: float, seconds_per_ticket: float) -> float:
-    """Dollars per 1,000 tickets on your own machine, if it is busy for the whole hour."""
-    tickets_per_hour = 3600 / seconds_per_ticket
-    return machine_price_per_hour / tickets_per_hour * 1000
+def call_cost(input_tokens: int, output_tokens: int, input_price: float, output_price: float) -> float:
+    """Dollars for one teacher call. Prices are dollars per million tokens."""
+    return (input_tokens * input_price + output_tokens * output_price) / 1_000_000
 
 
-def break_even_tickets_per_hour(api_per_1000: float, machine_price_per_hour: float,
-                                seconds_per_ticket: float) -> float | None:
-    """Tickets per hour at which the machine costs the same as the API, or None if it never does."""
-    api_per_ticket = api_per_1000 / 1000
-    needed = machine_price_per_hour / api_per_ticket
-    capacity = 3600 / seconds_per_ticket
-    return needed if needed <= capacity else None
+def summarise(rows: list[dict], who_labels, input_price: float, output_price: float,
+              frames_per_hour: int) -> dict:
+    """Score one way of labelling. who_labels(row) returns "student" or "teacher"."""
+    agree = calls = 0
+    dollars = 0.0
+    for row in rows:
+        if who_labels(row) == "student":
+            agree += row["student"].label == row["hand"]
+        else:
+            agree += row["teacher"] == row["hand"]
+            calls += 1
+            dollars += call_cost(row["input_tokens"], row["output_tokens"], input_price, output_price)
+    per_frame = frames_per_hour / len(rows)
+    return {"agreement": agree / len(rows), "teacher_calls": calls * per_frame, "cost": dollars * per_frame}
+
+
+def compare(rows: list[dict], input_price: float, output_price: float,
+            threshold: float = 0.6, frames_per_hour: int = 7200) -> dict:
+    """One hour, three ways: teacher only, student only, routed."""
+    def score(who_labels):
+        return summarise(rows, who_labels, input_price, output_price, frames_per_hour)
+
+    return {
+        "teacher": score(lambda row: "teacher"),
+        "student": score(lambda row: "student"),
+        "routed": score(lambda row: route(row["student"], threshold)),
+    }

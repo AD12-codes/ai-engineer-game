@@ -1,159 +1,127 @@
-import copy
+from challenge import split_sentences, voice_turn
 
-from challenge import (END, REFUSED, Tool, ToolRegistry, after_model, after_tools, initial_state,
-                       model_node, result_from_state, tools_node)
-
-SPECS = [{"toolSpec": {"name": "sql_query"}}, {"toolSpec": {"name": "final_answer"}}]
-APPENDED = ("messages", "steps")  # the keys with the operator.add reducer
+ANSWER = "Six tasks are open. The next one is due on Wednesday."
+KEYS = ["agent_ms", "answer", "first_audio_ms", "stt_ms", "total_ms", "transcript", "tts_first_ms"]
 
 
-def reply(*blocks):
-    return {"output": {"message": {"role": "assistant", "content": list(blocks)}},
-            "usage": {"inputTokens": 100, "outputTokens": 20}}
+class Fakes:
+    """A clock that only moves when a fake says so, and three fakes that record what they were given.
+
+    Every step is a multiple of 1/8 second, so the float sums are exact.
+    """
+
+    def __init__(self, heard="how many tasks are open", answer=ANSWER, chunks_per_sentence=2):
+        self.now = 100.0
+        self.heard, self.answer, self.chunks_per_sentence = heard, answer, chunks_per_sentence
+        self.tasks, self.spoken, self.audio = [], [], []
+
+    def clock(self):
+        return self.now
+
+    def transcribe(self, pcm):
+        self.now += 0.25
+        return self.heard
+
+    def run(self, task):
+        self.tasks.append(task)
+        self.now += 1.25
+        return self.answer
+
+    def speak(self, sentence):
+        self.spoken.append(sentence)
+        for n in range(self.chunks_per_sentence):
+            self.now += 0.25 if n == 0 else 0.5
+            yield f"{sentence}#{n}".encode()
+
+    def on_audio(self, chunk):
+        self.audio.append((self.now, chunk))
+
+    def turn(self):
+        return voice_turn(b"\x00\x00" * 16000, self.transcribe, self.run, self.speak, self.clock, self.on_audio)
 
 
-def use(name, use_id="u1", **args):
-    return {"toolUse": {"toolUseId": use_id, "name": name, "input": args}}
+def test_split_after_sentence_marks():
+    """A full stop, exclamation mark or question mark followed by whitespace ends a sentence."""
+    got = split_sentences("Six tasks are open. The next is due Wednesday!  Shall I read them?")
+    want = ["Six tasks are open.", "The next is due Wednesday!", "Shall I read them?"]
+    assert got == want, f"expected {want!r}, got {got!r}"
 
 
-class Scripted:
-    def __init__(self, turns):
-        self.turns = list(turns)
-        self.seen = []
-
-    def __call__(self, messages, specs):
-        self.seen.append(copy.deepcopy(messages))
-        return self.turns.pop(0) if len(self.turns) > 1 else self.turns[0]
-
-
-def registry(log):
-    def sql_query(sql):
-        log.append(("sql_query", sql))
-        return "[[3]]"
-
-    def add_ticket_note(ticket_id, note):
-        log.append(("add_ticket_note", ticket_id, note))
-        return f"note saved on ticket {ticket_id}"
-
-    r = ToolRegistry()
-    r.register(Tool("sql_query", sql_query))
-    r.register(Tool("add_ticket_note", add_ticket_note, risky=True))
-    return r
+def test_split_keeps_decimals_and_drops_empties():
+    """A dot inside a number is not a sentence end, and blank input gives no sentences."""
+    got = split_sentences("You studied 3.5 hours.")
+    assert got == ["You studied 3.5 hours."], f"'3.5' has no whitespace after the dot, so it stays whole; got {got!r}"
+    assert split_sentences("   ") == [], f"blank text has no sentences, got {split_sentences('   ')!r}"
+    got = split_sentences("  One.\nTwo  ")
+    assert got == ["One.", "Two"], f"a newline is whitespace, pieces are stripped, the last needs no full stop; got {got!r}"
 
 
-def merge(state, patch):
-    out = dict(state)
-    for key, value in patch.items():
-        out[key] = state[key] + value if key in APPENDED else value
-    return out
+def test_timings_of_a_normal_turn():
+    """Each part is timed with the clock that was passed in, in whole milliseconds."""
+    fakes = Fakes()
+    got = fakes.turn()
+    assert sorted(got) == KEYS, f"the result has exactly these keys {KEYS!r}, got {sorted(got)!r}"
+    assert got["transcript"] == "how many tasks are open" and got["answer"] == ANSWER, f"got {got!r}"
+    assert got["stt_ms"] == 250, f"transcribing took 0.25 s on the fake clock, got stt_ms {got['stt_ms']!r}"
+    assert got["agent_ms"] == 1250, f"the agent took 1.25 s, got agent_ms {got['agent_ms']!r}"
+    assert got["tts_first_ms"] == 250, f"the first chunk came 0.25 s after the answer, got {got['tts_first_ms']!r}"
+    assert got["first_audio_ms"] == 1750, f"250 + 1250 + 250 = 1750, got {got['first_audio_ms']!r}"
+    assert got["total_ms"] == 3000, f"two sentences of 0.75 s each end 3.0 s into the turn, got {got['total_ms']!r}"
+    assert all(isinstance(got[key], int) for key in KEYS if key.endswith("_ms")), "times are whole numbers (use round)"
 
 
-def run_graph(task, tools, model, max_steps=8, confirm=None):
-    """The lesson's graph: START -> model, model -> tools or END, tools -> model or END."""
-    state, node, order = initial_state(task), "model", []
-    for _ in range(2 * max_steps + 5):  # the recursion limit: a backstop above anything max_steps allows
-        order.append(node)
-        if node == "model":
-            state = merge(state, model_node(state, model, SPECS))
-            node = after_model(state)
-        else:
-            patch = tools_node(state, tools, confirm) if confirm else tools_node(state, tools)
-            state = merge(state, patch)
-            node = after_tools(state, max_steps)
-        if node == END:
-            return result_from_state(state), order
-    raise AssertionError(f"the graph never reached END; nodes ran in this order: {order}")
+def test_answer_is_spoken_sentence_by_sentence():
+    """speak is called once per sentence, in order, and the agent gets the transcript."""
+    fakes = Fakes()
+    fakes.turn()
+    assert fakes.tasks == ["how many tasks are open"], f"run must be called once with the transcript, got {fakes.tasks!r}"
+    want = ["Six tasks are open.", "The next one is due on Wednesday."]
+    assert fakes.spoken == want, f"expected one speak call per sentence {want!r}, got {fakes.spoken!r}"
 
 
-def test_model_node_returns_a_patch():
-    """model_node returns the new message, turns + 1 and the token totals, and nothing else."""
-    state = initial_state("How many tickets are open?")
-    state.update(turns=2, input_tokens=200, output_tokens=40)
-    before = copy.deepcopy(state)
-    model = Scripted([reply(use("sql_query", sql="SELECT 1"))])
-    patch = model_node(state, model, SPECS)
-    want = {"messages": [{"role": "assistant", "content": [use("sql_query", sql="SELECT 1")]}],
-            "turns": 3, "input_tokens": 300, "output_tokens": 60}
-    assert patch == want, f"expected the patch {want!r}, got {patch!r}"
-    assert state == before, "model_node must not change the state it was given: return a patch"
-    assert model.seen == [before["messages"]], "the model must be called once with state['messages']"
+def test_chunks_are_passed_on_as_they_arrive():
+    """Every chunk goes to on_audio in order, at the moment it is produced, not after the turn."""
+    fakes = Fakes()
+    fakes.turn()
+    times = [t - 100.0 for t, chunk in fakes.audio]
+    assert times == [1.75, 2.25, 2.5, 3.0], f"each chunk must reach on_audio as soon as speak yields it; arrival times were {times!r}"
+    chunks = [chunk for t, chunk in fakes.audio]
+    want = [b"Six tasks are open.#0", b"Six tasks are open.#1",
+            b"The next one is due on Wednesday.#0", b"The next one is due on Wednesday.#1"]
+    assert chunks == want, f"expected the chunks in order {want!r}, got {chunks!r}"
 
 
-def test_after_model_routes_on_tool_use():
-    """after_model is 'tools' when the last message has a toolUse block and END when it has none."""
-    asks = {"messages": [{"role": "assistant", "content": [{"text": "Let me check."}, use("sql_query", sql="SELECT 1")]}]}
-    assert after_model(asks) == "tools", f"a toolUse block after a text block still means 'tools', got {after_model(asks)!r}"
-    plain = {"messages": [{"role": "assistant", "content": [use("sql_query")]},
-                          {"role": "assistant", "content": [{"text": "3 tickets are open."}]}]}
-    assert after_model(plain) == END, f"only the LAST message counts: plain text means END, got {after_model(plain)!r}"
+def test_first_audio_does_not_wait_for_a_long_answer():
+    """Splitting pays off: a five-sentence answer has the same time to first audio as a short one."""
+    long_answer = "One. Two. Three. Four. Five."
+    got = Fakes(answer=long_answer).turn()
+    assert got["first_audio_ms"] == 1750, f"the first sentence is spoken at once, expected 1750, got {got['first_audio_ms']!r}"
+    assert got["total_ms"] == 250 + 1250 + 5 * 750, f"five sentences of 0.75 s each, got total_ms {got['total_ms']!r}"
 
 
-def test_after_tools_routes_on_final_and_turns():
-    """after_tools is END with a final answer or at the step limit, otherwise 'model'."""
-    assert after_tools({"final": None, "turns": 3}, 8) == "model", "no final answer and 3 of 8 turns used: go back to 'model'"
-    assert after_tools({"final": {"answer": "x"}, "turns": 1}, 8) == END, "a final answer ends the run"
-    assert after_tools({"final": None, "turns": 8}, 8) == END, "turns == max_steps means the limit is reached: END"
-    assert after_tools({"final": None, "turns": 7}, 8) == "model", "7 of 8 turns used leaves one more model call"
+def test_empty_transcript_skips_the_agent():
+    """Nothing was said: no model call, no speech, and only the transcription is timed."""
+    fakes = Fakes(heard="  \n")
+    got = fakes.turn()
+    assert fakes.tasks == [], f"run must not be called for an empty transcript, it was called with {fakes.tasks!r}"
+    assert fakes.spoken == [] and fakes.audio == [], "nothing may be spoken for an empty transcript"
+    want = {"transcript": "", "answer": "", "stt_ms": 250, "agent_ms": 0, "tts_first_ms": 0,
+            "first_audio_ms": 250, "total_ms": 250}
+    assert got == want, f"expected {want!r}, got {got!r}"
 
 
-def test_result_names_the_three_stop_reasons():
-    """result_from_state reports final_answer, end_turn or max_steps from the shape of the final state."""
-    base = {"steps": [], "turns": 1, "input_tokens": 100, "output_tokens": 20}
-    final = result_from_state({**base, "final": {"answer": "3 open.", "sources": ["shop.db"], "confidence": "high"},
-                               "messages": [{"role": "assistant", "content": [use("final_answer")]}]})
-    assert (final["stopped_reason"], final["answer"], final["sources"], final["confidence"]) == \
-        ("final_answer", "3 open.", ["shop.db"], "high"), f"with final set, got {final!r}"
-    text = result_from_state({**base, "final": None,
-                              "messages": [{"role": "assistant", "content": [{"text": "It is "}, {"text": "3."}]}]})
-    assert (text["stopped_reason"], text["answer"], text["sources"], text["confidence"]) == ("end_turn", "It is 3.", [], None), \
-        f"a last message from the assistant means end_turn with its text joined, got {text!r}"
-    cut = result_from_state({**base, "final": None,
-                             "messages": [{"role": "user", "content": [{"toolResult": {"toolUseId": "u1"}}]}]})
-    assert (cut["stopped_reason"], cut["answer"], cut["sources"], cut["confidence"]) == ("max_steps", "", [], None), \
-        f"a last message of tool results means the limit cut the run short, got {cut!r}"
-    assert sorted(cut) == ["answer", "confidence", "input_tokens", "output_tokens", "sources", "steps", "stopped_reason"], \
-        f"the result needs exactly the seven keys of run_agent's result, got {sorted(cut)!r}"
+def test_answer_with_no_audio():
+    """If speak yields nothing, tts_first_ms is 0 and the turn still ends cleanly."""
+    fakes = Fakes(chunks_per_sentence=0)
+    got = fakes.turn()
+    assert got["tts_first_ms"] == 0, f"no chunk arrived, so tts_first_ms is 0, got {got['tts_first_ms']!r}"
+    assert got["first_audio_ms"] == 1500 and got["total_ms"] == 1500, f"got {got!r}"
+    assert fakes.spoken == ["Six tasks are open.", "The next one is due on Wednesday."], "speak is still called per sentence"
 
 
-def test_graph_tool_then_final_answer():
-    """On the graph, a tool call then final_answer runs model, tools, model, tools and ends with final_answer."""
-    log = []
-    model = Scripted([reply(use("sql_query", sql="SELECT COUNT(*) FROM tickets")),
-                      reply(use("final_answer", answer="3 tickets are open.", sources=["tickets table"], confidence="high"))])
-    got, order = run_graph("How many tickets are open?", registry(log), model)
-    assert order == ["model", "tools", "model", "tools"], f"expected model, tools, model, tools, got {order!r}"
-    assert got["stopped_reason"] == "final_answer" and got["answer"] == "3 tickets are open.", f"got {got!r}"
-    assert got["steps"] == [{"tool": "sql_query", "args": {"sql": "SELECT COUNT(*) FROM tickets"}, "result": "[[3]]", "ok": True}], \
-        f"expected the one sql_query step, got {got['steps']!r}"
-    assert (got["input_tokens"], got["output_tokens"]) == (200, 40), \
-        f"two model calls are 200 in and 40 out, got {got['input_tokens']} and {got['output_tokens']}"
-    assert len(model.seen[1]) == 3, f"on its second call the model must see task, request and result (3 messages), it saw {len(model.seen[1])}"
-
-
-def test_graph_plain_text_is_end_turn():
-    """On the graph, a plain-text reply ends after one model node with end_turn."""
-    got, order = run_graph("Hello", registry([]), Scripted([reply({"text": "Hello. How can I help?"})]))
-    assert order == ["model"], f"plain text must go straight from model to END, nodes ran: {order!r}"
-    assert got["stopped_reason"] == "end_turn" and got["answer"] == "Hello. How can I help?", f"got {got!r}"
-
-
-def test_graph_step_limit():
-    """On the graph, a model that never stops ends with max_steps after exactly max_steps model calls."""
-    model = Scripted([reply(use("sql_query", sql="SELECT 1"))])
-    got, order = run_graph("Count the orders.", registry([]), model, max_steps=3)
-    assert order.count("model") == 3, f"max_steps=3 allows 3 model calls, the model node ran {order.count('model')} times"
-    assert got["stopped_reason"] == "max_steps" and got["answer"] == "", f"expected max_steps with an empty answer, got {got!r}"
-    assert len(got["steps"]) == 3 and got["input_tokens"] == 300, \
-        f"expected 3 steps and 300 input tokens, got {len(got['steps'])} and {got['input_tokens']}"
-
-
-def test_graph_refuses_risky_tool_then_reports():
-    """On the graph, a risky tool is refused by default and a later plain reply still ends with end_turn."""
-    log = []
-    model = Scripted([reply(use("add_ticket_note", ticket_id=2, note="escalated")),
-                      reply({"text": "I could not save the note."})])
-    got, order = run_graph("Leave a note.", registry(log), model)
-    assert log == [], f"the risky tool ran without approval: {log!r}"
-    assert got["steps"][0]["result"] == REFUSED and got["steps"][0]["ok"] is False, f"got {got['steps']!r}"
-    assert got["stopped_reason"] == "end_turn", \
-        f"the last message is the assistant's text, so the reason is end_turn, got {got['stopped_reason']!r}"
+def test_transcript_is_stripped():
+    """Whitespace around the transcript is removed before the agent sees it."""
+    fakes = Fakes(heard="  how many tasks are open \n")
+    got = fakes.turn()
+    assert fakes.tasks == ["how many tasks are open"], f"run must get the stripped transcript, got {fakes.tasks!r}"
+    assert got["transcript"] == "how many tasks are open", f"got {got['transcript']!r}"

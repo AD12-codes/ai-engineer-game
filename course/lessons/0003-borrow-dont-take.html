@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 3 · Borrow, don't take</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 3 · Week 1, day 2 · about 45 minutes</div>
+  <h1>Borrow, don't take</h1>
+  <p class="lede">Ownership is the one idea in Rust that TypeScript gave you no preparation for. Today you meet it through three compiler errors you predict first, then use it to write the vector maths for <code>vecsearch</code>.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>sentences.txt</span><i>→</i>
+  <span>embed.py</span><i>→</i>
+  <span>embeddings.json</span><i>→</i>
+  <span>load</span><i>→</i>
+  <span class="now">cosine</span><i>→</i>
+  <span>top_k</span><i>→</i>
+  <span>CLI</span>
+</div>
+
+<p>Searching by meaning comes down to one question asked many times: how close in direction are these two vectors? The answer is <em>cosine similarity</em>, built from two smaller functions. All three only need to <em>look</em> at vectors, never to keep or change them. Saying that in a function signature is what borrowing is.</p>
+
+<p><strong>Your win today:</strong> <code>dot</code>, <code>norm</code> and <code>cosine</code> working over borrowed slices, and three predictions about the compiler written down before you ran anything.</p>
+
+<p class="note"><strong>How to do this lesson:</strong> at every "predict" prompt, write your answer in your notes before opening the reveal. Being wrong on paper first is what makes the rule stick. Do the experiments in <code>vecsearch/src/main.rs</code>; you will replace them in "Build it".</p>
+
+<h2>1. In TypeScript two names share one array. In Rust one name owns it.</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const v = [1, 2, 3];
+const w = v;
+w.push(4);
+console.log(v.length);</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>let v = vec![1.0, 2.0, 3.0];
+let w = v;
+println!("{:?}", w);
+println!("{:?}", v);</code></pre></div>
+</div>
+
+<p>The TypeScript prints <code>4</code>. <code>w = v</code> copied a reference; both names point at the same array, and the garbage collector frees it some time after the last reference disappears. You have relied on this for years.</p>
+
+<p><strong>Predict 1:</strong> put the Rust lines in <code>main</code> and run <code>cargo run</code>. What happens?</p>
+
+<details>
+<summary>Compare</summary>
+<pre class="err"><code>error[E0382]: borrow of moved value: `v`
+ --&gt; src/main.rs:5:22
+  |
+2 |     let v = vec![1.0, 2.0, 3.0];
+  |         - move occurs because `v` has type `Vec&lt;f64&gt;`, which does not implement the `Copy` trait
+3 |     let w = v;
+  |             - value moved here
+4 |     println!("{:?}", w);
+5 |     println!("{:?}", v);
+  |                      ^ value borrowed here after move</code></pre>
+<p>It does not compile. <code>let w = v</code> did not share the vector; it <em>moved</em> it. <code>w</code> is now the owner and <code>v</code> is a name you may no longer use. Read the three labels in order: where the value was created, where it moved, where you used it afterwards. Every E0382 has this shape.</p>
+</details>
+
+<p>Rust has no garbage collector. It decides at compile time when to free memory, using three rules, quoted from <a href="https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html">Book 4.1</a>:</p>
+
+<ul>
+  <li>"Each value in Rust has an <em>owner</em>."</li>
+  <li>"There can only be one owner at a time."</li>
+  <li>"When the owner goes out of scope, the value will be dropped."</li>
+</ul>
+
+<p>If <code>v</code> and <code>w</code> both owned the vector, both would free it at the closing brace. So assignment moves. Small fixed-size values such as <code>f32</code>, <code>u32</code> and <code>bool</code> are the exception: they are <code>Copy</code>, so <code>let b = a;</code> duplicates the bits and both names stay valid. That is the "does not implement the <code>Copy</code> trait" line in the error.</p>
+
+<h2>2. Calling a function moves too</h2>
+
+<p>Passing an argument is an assignment to the parameter, so the same rule applies.</p>
+
+<pre><code>fn norm(a: Vec&lt;f32&gt;) -&gt; f32 {
+    let mut sum = 0.0;
+    for x in a {
+        sum += x * x;
+    }
+    sum.sqrt()
+}
+
+fn main() {
+    let v = vec![3.0, 4.0];
+    println!("{}", norm(v));
+    println!("{}", norm(v));
+}</code></pre>
+
+<p><strong>Predict 2:</strong> which line does the compiler reject, and what do you expect it to suggest?</p>
+
+<details>
+<summary>Compare</summary>
+<pre class="err"><code>error[E0382]: use of moved value: `v`
+  --&gt; src/main.rs:12:25
+   |
+10 |     let v = vec![3.0, 4.0];
+   |         - move occurs because `v` has type `Vec&lt;f32&gt;`, which does not implement the `Copy` trait
+11 |     println!("{}", norm(v));
+   |                         - value moved here
+12 |     println!("{}", norm(v));
+   |                         ^ value used here after move
+   |
+note: consider changing this parameter type in function `norm` to borrow instead if owning the value isn't necessary
+  --&gt; src/main.rs:1:12
+   |
+ 1 | fn norm(a: Vec&lt;f32&gt;) -&gt; f32 {
+   |    ----    ^^^^^^^^ this parameter takes ownership of the value
+   |    |
+   |    in this function</code></pre>
+<p>The first call is fine. It moved <code>v</code> into <code>norm</code>, which dropped the vector when it returned. The second call has nothing left to pass. The compiler also offers <code>v.clone()</code>; that would work, and would copy every float on every call. The note is the better advice: borrow.</p>
+</details>
+
+<p>Compare what TypeScript lets a function do with an array you hand it:</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>function largest(xs: number[]) {
+  xs.sort((a, b) =&gt; b - a);
+  return xs[0];
+}
+
+const scores = [0.2, 0.9, 0.5];
+largest(scores);     // 0.9
+scores;              // [0.9, 0.5, 0.2]</code></pre></div>
+<div><span class="cap">Rust: the signature says which</span>
+<pre><code>fn f(xs: Vec&lt;f32&gt;)
+// takes it; caller loses it
+
+fn f(xs: &amp;[f32])
+// looks; cannot change it
+
+fn f(xs: &amp;mut Vec&lt;f32&gt;)
+// may change it; caller sees that</code></pre></div>
+</div>
+
+<p>The TypeScript function reordered the caller's array and nothing in its type said so. In Rust that would need <code>&amp;mut</code>, visible in the signature and again at the call site.</p>
+
+<h2>3. A reference borrows</h2>
+
+<p><code>&amp;v</code> makes a <em>reference</em>: a pointer to the vector that does not own it. The Book's name for this is <em>borrowing</em> (<a href="https://doc.rust-lang.org/book/ch04-02-references-and-borrowing.html">Book 4.2</a>). When the function returns, the reference goes away and the owner still has the value.</p>
+
+<p><strong>Predict 3:</strong> change the parameter to <code>a: &amp;Vec&lt;f32&gt;</code>, both calls to <code>norm(&amp;v)</code>, and add <code>println!("{:?}", v);</code> as a third line. Does it compile? What prints?</p>
+
+<details>
+<summary>Compare</summary>
+<pre class="out"><code>5
+5
+[3.0, 4.0]</code></pre>
+<p>It compiles, with no other change, and <code>v</code> is still yours afterwards. This is the <code>&amp;self</code> you already write on methods: a read-only look. A <code>&amp;</code> is as cheap as a JavaScript reference. The difference is that the compiler tracks who the owner is and for how long the loan lasts.</p>
+</details>
+
+<p>The same page gives the two rules every reference obeys: "At any given time, you can have <em>either</em> one mutable reference <em>or</em> any number of immutable references", and "References must always be valid." Many readers, or one writer, never both. You will run into the first rule in "Break it on purpose".</p>
+
+<h2>4. A slice is a borrowed view of many values</h2>
+
+<p><code>&amp;Vec&lt;f32&gt;</code> works, but it is narrower than it needs to be. <code>&amp;[f32]</code>, a <em>slice</em>, is a reference to a run of <code>f32</code> values, wherever they live: a pointer and a length (<a href="https://doc.rust-lang.org/book/ch04-03-slices.html">Book 4.3</a>). A function that takes <code>&amp;[f32]</code> accepts all of these:</p>
+
+<pre><code>let v = vec![1.0, 2.0, 3.0];   // Vec&lt;f32&gt;, on the heap
+let arr = [4.0, 5.0, 6.0];     // [f32; 3], fixed size
+
+dot(&amp;v, &amp;arr);                 // whole Vec, whole array
+dot(&amp;v[0..2], &amp;arr[1..3]);     // parts of each, no copying</code></pre>
+
+<p>The nearest thing in JavaScript is a typed-array <code>subarray</code>: a view onto the same memory. <code>Array.prototype.slice</code> is the opposite, a copy. Rule of thumb for this course: a function that only reads a list takes <code>&amp;[T]</code>.</p>
+
+<h2>Build it</h2>
+
+<p>Clear <code>src/main.rs</code>. Run <code>cargo run</code> after each step.</p>
+
+<ol class="steps">
+
+<li>
+<p>The dot product multiplies matching positions and adds the results up.</p>
+<pre><code>fn dot(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    let mut sum = 0.0;
+    for i in 0..a.len() {
+        sum += a[i] * b[i];
+    }
+    sum
+}</code></pre>
+<p><code>0..a.len()</code> is the range of indices. <code>a[i]</code> reads an <code>f32</code> out of the slice; because <code>f32</code> is <code>Copy</code>, that copies the number and moves nothing. You will replace this loop with an iterator chain in lesson 5.</p>
+</li>
+
+<li>
+<p>Your turn. The <em>norm</em> is a vector's length: the square root of the sum of its squares.</p>
+<pre><code>fn norm(a: &amp;[f32]) -&gt; f32</code></pre>
+<ul>
+  <li>No loop: reuse <code>dot</code>. What is a vector's dot product with itself?</li>
+  <li><code>x.sqrt()</code> is a method on <code>f32</code>.</li>
+  <li><code>norm(&amp;[3.0, 4.0])</code> must be <code>5</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>fn norm(a: &amp;[f32]) -&gt; f32 {
+    dot(a, a).sqrt()
+}</code></pre>
+<p><code>a</code> is already a reference, so you pass it on as it is, twice. Shared references are <code>Copy</code>: any number of readers.</p>
+</details>
+</li>
+
+<li>
+<p>Cosine similarity is the dot product with both lengths divided out, which leaves only direction: 1 for the same direction, 0 for a right angle, -1 for opposite.</p>
+<pre><code>fn cosine(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    dot(a, b) / (norm(a) * norm(b))
+}</code></pre>
+</li>
+
+<li>
+<p>Check all three against numbers you can work out by hand.</p>
+<pre><code>fn main() {
+    let a = vec![1.0, 2.0, 3.0];
+    let b = vec![4.0, 5.0, 6.0];
+    let east = [1.0, 0.0];
+    let north = [0.0, 1.0];
+
+    println!("dot    = {}", dot(&amp;a, &amp;b));
+    println!("norm   = {}", norm(&amp;[3.0, 4.0]));
+    println!("cosine = {}", cosine(&amp;a, &amp;b));
+    println!("same direction  = {}", cosine(&amp;a, &amp;[2.0, 4.0, 6.0]));
+    println!("right angle     = {}", cosine(&amp;east, &amp;north));
+    println!("first two only  = {}", dot(&amp;a[0..2], &amp;b[0..2]));
+    println!("a is still here: {:?}", a);
+}</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>dot    = 32
+norm   = 5
+cosine = 0.9746318
+same direction  = 0.99999994
+right angle     = 0
+first two only  = 14
+a is still here: [1.0, 2.0, 3.0]</code></pre>
+<p><code>a</code> was lent out again and again and is still there on the last line. And look at "same direction": the true answer is 1, and <code>f32</code> gives <code>0.99999994</code>. Floats round. Remember that number; it decides how you write tests in lesson 6.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Replace <code>main</code> with this. In TypeScript the equivalent is ordinary code.</p>
+
+<pre><code>fn main() {
+    let mut v = vec![1.0, 2.0, 3.0];
+    let first = &amp;v[0];
+    v.push(4.0);
+    println!("{}", first);
+}</code></pre>
+
+<p><strong>Before you run it:</strong> which of the two rules of references from section 3 does this break, and on which line?</p>
+
+<details>
+<summary>Then run <code>cargo build</code> and compare</summary>
+<pre class="err"><code>error[E0502]: cannot borrow `v` as mutable because it is also borrowed as immutable
+ --&gt; src/main.rs:4:5
+  |
+3 |     let first = &amp;v[0];
+  |                  - immutable borrow occurs here
+4 |     v.push(4.0);
+  |     ^^^^^^^^^^^ mutable borrow occurs here
+5 |     println!("{}", first);
+  |                    ----- immutable borrow later used here</code></pre>
+<p><code>push</code> needs <code>&amp;mut v</code>, a writer, while <code>first</code> is still a live reader. The reason is concrete: when a <code>Vec</code> runs out of room, <code>push</code> moves all its elements to a bigger block of memory, and <code>first</code> would be left pointing at the old one. JavaScript avoids this with a garbage collector; C++ compiles it and leaves a dangling pointer. Rust refuses. Move the <code>println!</code> above the <code>push</code> and it compiles, because the loan ends at the reference's last use. Then put your step 4 <code>main</code> back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor. Answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>After <code>let w = v;</code> where <code>v</code> is a <code>Vec&lt;f32&gt;</code>, what is true?</p>
+    <button>Both names share one vector</button>
+    <button>Only <code>w</code> may be used</button>
+    <button>Each name has a copy</button>
+    <button>Only <code>v</code> may be used</button>
+    <p class="explain">The vector moved to <code>w</code>. Using <code>v</code> afterwards is error E0382. Sharing is what TypeScript does; copying needs an explicit <code>.clone()</code>.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>A function only reads a list of floats. Which parameter type fits best?</p>
+    <button><code>a: Vec&lt;f32&gt;</code></button>
+    <button><code>a: &amp;f32</code></button>
+    <button><code>a: &amp;Vec&lt;f32&gt;</code></button>
+    <button><code>a: &amp;[f32]</code></button>
+    <p class="explain">A shared slice borrows without taking, cannot modify, and accepts vectors, arrays and parts of either. <code>&amp;Vec&lt;f32&gt;</code> also borrows, but turns away arrays and sub-ranges for no benefit.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>While a <code>&amp;</code> reference into <code>v</code> is still in use, what may you do with <code>v</code>?</p>
+    <button>Read it, not change it</button>
+    <button>Change it, not read it</button>
+    <button>Both read and change it</button>
+    <button>Neither read nor change it</button>
+    <p class="explain">Any number of readers, or exactly one writer. A live shared borrow rules out <code>push</code>, which is error E0502.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 2: which Python line matches <code>xs.map((x) =&gt; x * x)</code>?</p>
+    <button><code>[x + x for x in xs]</code></button>
+    <button><code>[xs * xs for x in x]</code></button>
+    <button><code>[x * x for x in xs]</code></button>
+    <button><code>[x in xs for x * x]</code></button>
+    <p class="explain">This reaches back to lesson 2's list comprehensions: the expression on the left is produced for each <code>x</code> in <code>xs</code>. It is also the sum inside <code>norm</code>, in another language.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Finish chapter 4 of the Rust Book if you have not. As you read, find the page where each of today's three errors is explained and note the section number next to your prediction.</li>
+  <li>Write <code>fn scale(v: &amp;mut Vec&lt;f32&gt;, by: f32)</code> that multiplies every element in place, and call it with <code>scale(&amp;mut v, 2.0)</code>. Hint: <code>for x in v.iter_mut() { *x *= by; }</code>. <code>[1.0, 2.0, 3.0]</code> scaled by 2 must print <code>[2.0, 4.0, 6.0]</code>.</li>
+  <li>Predict, then run: what does <code>dot(&amp;a, &amp;east)</code> do, with three numbers on one side and two on the other? It compiles. Decide what you think <code>dot</code> <em>should</em> do about it and write that down; lesson 4 gives you the tool.</li>
+  <li>Predict, then run: <code>cosine(&amp;[0.0, 0.0], &amp;east)</code>. Look up what the printed value means.</li>
+  <li>Finish the 100 sentences from <a href="0002-embed-a-hundred-sentences.html">lesson 2</a> if any are left, and commit both halves of <code>vecsearch</code>.</li>
+</ul>
+
+<p><strong>Done when:</strong> step 4 prints the seven expected lines, <code>scale</code> works, and you can explain to me in two sentences, without notes, why <code>norm(v); norm(v);</code> fails and <code>norm(&amp;v); norm(&amp;v);</code> does not.</p>
+
+<h2>Read next</h2>
+
+<p>The primary source is <a href="https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html">chapter 4 of <em>The Rust Programming Language</em></a>, all three sections. Its diagrams of the stack and the heap show what a move physically is, which this lesson skipped.</p>
+
+<p>The ownership section of <a href="../reference/rust-for-ts-developers.html#ownership">Rust for TypeScript developers</a> has today's rules and error codes on one screen.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Ownership confuses everyone at first, so paste any error you cannot read and I will walk through its labels with you. When you finish, send me your three predictions, right or wrong, and your two-sentence explanation. Next is <a href="0004-load-json-or-fail-well.html">lesson 4: load JSON or fail well</a>.</p>
+  <p><button class="mark-done" data-lesson="0003">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

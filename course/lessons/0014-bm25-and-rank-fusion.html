@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 14 · BM25 and rank fusion</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 14 · Week 3, day 16 · about 45 minutes</div>
+  <h1>BM25 and rank fusion</h1>
+  <p class="lede">Embeddings find passages that mean the same thing. They are weaker at passages that contain the same exact thing: a circular number, a form name, a section reference. Today you add a keyword search and merge the two.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Question</span><i>→</i>
+  <span>Vector search</span><i>+</i>
+  <span class="now">BM25</span><i>→</i>
+  <span class="now">Fuse ranks</span><i>→</i>
+  <span>Top k</span><i>→</i>
+  <span>Answer</span>
+</div>
+
+<p>Look at the misses from your baseline. Some will be questions that hinge on a rare token. An embedding squeezes a whole chunk into 384 numbers, and one unusual code in it barely moves the vector. A keyword index does the opposite: it knows nothing about meaning and everything about which chunk contains which word. Running both and merging the results is called hybrid search.</p>
+
+<p><strong>Your win today:</strong> <code>POST /search</code> accepts <code>"mode": "hybrid"</code>, and your eval prints recall@5 and MRR for it next to the vector baseline.</p>
+
+<h2>1. BM25: three ideas in one formula</h2>
+
+<p>BM25 scores a chunk for a query by adding up, over the query's words:</p>
+
+<pre><code>score = sum over query terms t of
+        idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * length / average_length))</code></pre>
+
+<ul>
+  <li><strong>Rare words count more.</strong> <code>idf(t)</code> is large when few chunks contain <code>t</code>. We use the form Lucene uses, <code>log(1 + (N - n + 0.5) / (n + 0.5))</code> with <code>N</code> chunks and <code>n</code> containing the term, which is never negative (<a href="https://lucene.apache.org/core/9_9_0/core/org/apache/lucene/search/similarities/BM25Similarity.html">Lucene: BM25Similarity</a>).</li>
+  <li><strong>Repeats count less each time.</strong> <code>tf</code> is how often the term occurs in the chunk. The fraction grows with <code>tf</code> but levels off; <code>k1</code> sets how fast. Values between 1.2 and 2 are usual (<a href="https://nlp.stanford.edu/IR-book/html/htmledition/okapi-bm25-a-non-binary-model-1.html">IR book: Okapi BM25</a>).</li>
+  <li><strong>Long chunks get no free ride.</strong> A long chunk contains more words by chance. <code>b</code> (0.75 here) scales the score down for chunks longer than average.</li>
+</ul>
+
+<p>Counting words is one line in Python, thanks to <code>Counter</code>, a dict that starts every key at zero.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const tf = new Map&lt;string, number&gt;();
+for (const t of tokens) {
+  tf.set(t, (tf.get(t) ?? 0) + 1);
+}
+tf.get("absent") ?? 0;   // 0</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>tf = Counter(tokens)
+
+
+
+tf["absent"]             # 0</code></pre></div>
+</div>
+
+<h2>2. Fusing two rankings</h2>
+
+<p>You now have two ranked lists whose scores cannot be compared: cosine similarity lives between -1 and 1, BM25 has no upper limit. Reciprocal rank fusion ignores the scores and uses only positions. Each list gives a document <code>1 / (k + rank)</code>, and the contributions are added (<a href="https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf">Cormack, Clarke and Büttcher, SIGIR 2009</a>). The paper fixed <code>k = 60</code> and explains its job: "The constant k mitigates the impact of high rankings by outlier systems."</p>
+
+<p>A document that both retrievers put near the top beats one that a single retriever put first. That is the behaviour you want: agreement is evidence.</p>
+
+<p class="note"><strong>In production</strong> you would let the database do this: Qdrant can store sparse vectors next to dense ones and fuse the two queries server-side (<a href="https://qdrant.tech/documentation/concepts/hybrid-queries/">Qdrant: Hybrid Queries</a>). You are writing it by hand once, in thirty lines, so that you can explain what that feature does.</p>
+
+<h2>Build it</h2>
+
+<p>All code and output in this lesson was run as shown, on the toy corpus from <code>tests/conftest.py</code>. Only the eval run on your own corpus (last step) is yours to produce.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>ragdocs/bm25.py</code>.</p>
+<pre><code>import math
+import re
+from collections import Counter
+
+from ragdocs.models import Chunk
+
+
+def tokenize(text: str) -&gt; list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+class BM25Index:
+    def __init__(self, chunks: list[Chunk], k1: float = 1.5, b: float = 0.75):
+        self.chunks = chunks
+        self.k1, self.b = k1, b
+        self.tfs = [Counter(tokenize(chunk.text)) for chunk in chunks]
+        self.lengths = [sum(tf.values()) for tf in self.tfs]
+        self.avg_len = sum(self.lengths) / len(chunks) if chunks else 0.0
+        self.df: Counter[str] = Counter()
+        for tf in self.tfs:
+            self.df.update(tf.keys())
+
+    def idf(self, term: str) -&gt; float:
+        n = self.df[term]
+        return math.log(1 + (len(self.chunks) - n + 0.5) / (n + 0.5))
+
+    def score(self, query_terms: list[str], i: int) -&gt; float:
+        tf, length = self.tfs[i], self.lengths[i]
+        total = 0.0
+        for term in query_terms:
+            f = tf[term]
+            if f:
+                norm = 1 - self.b + self.b * length / self.avg_len
+                total += self.idf(term) * f * (self.k1 + 1) / (f + self.k1 * norm)
+        return total
+
+    def search(self, query: str, k: int) -&gt; list[tuple[Chunk, float]]:
+        terms = tokenize(query)
+        scored = [(self.score(terms, i), i) for i in range(len(self.chunks))]
+        top = sorted((s for s in scored if s[0] &gt; 0), key=lambda s: (-s[0], s[1]))[:k]
+        return [(self.chunks[i], score) for score, i in top]</code></pre>
+<p>This is a normal Python class: <code>__init__</code> is the constructor and <code>self</code> is an explicit <code>this</code>. <code>self.df.update(tf.keys())</code> adds one to the count of every distinct word in a chunk, which gives the number of chunks containing each word. The sort key <code>(-score, i)</code> sorts by score descending, then by position, so ties come out in a stable order.</p>
+</li>
+
+<li>
+<p>Create <code>ragdocs/fusion.py</code> and write the function yourself.</p>
+<pre><code>def rrf(rankings: list[list[str]], k: int = 60) -&gt; list[tuple[str, float]]:</code></pre>
+<ul>
+  <li>Each ranking is a list of ids, best first. Ranks start at 1.</li>
+  <li>An id's score is the sum of <code>1 / (k + rank)</code> over the rankings it appears in.</li>
+  <li>Return <code>(id, score)</code> pairs, highest score first; break ties by id so the output is deterministic.</li>
+  <li>Hint: <code>defaultdict(float)</code> from <code>collections</code> is a dict whose missing keys start at <code>0.0</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>from collections import defaultdict
+
+
+def rrf(rankings: list[list[str]], k: int = 60) -&gt; list[tuple[str, float]]:
+    """Reciprocal rank fusion. Each ranking is a list of ids, best first."""
+    scores: dict[str, float] = defaultdict(float)
+    for ranking in rankings:
+        for rank, item_id in enumerate(ranking, start=1):
+            scores[item_id] += 1 / (k + rank)
+    return sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))</code></pre>
+</details>
+</li>
+
+<li>
+<p>Look at the numbers. Save as <code>try_bm25.py</code> and run <code>uv run python try_bm25.py</code>.</p>
+<pre><code>from ragdocs.bm25 import BM25Index
+from ragdocs.chunker import chunk_document
+from ragdocs.fusion import rrf
+from tests.conftest import toy_documents
+
+chunks = [chunk for doc in toy_documents() for chunk in chunk_document(doc)]
+index = BM25Index(chunks)
+
+for term in ["the", "customer", "ombudsman"]:
+    print(f"idf({term}) = {index.idf(term):.3f}  in {index.df[term]} of {len(chunks)} chunks")
+
+for chunk, score in index.search("customer ombudsman fee", k=3):
+    print(f"{score:.3f}  {chunk.chunk_id}")
+
+print(rrf([["a", "b", "c"], ["b", "d", "a"]]))</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>idf(the) = 0.074  in 6 of 6 chunks
+idf(customer) = 0.693  in 3 of 6 chunks
+idf(ombudsman) = 1.540  in 1 of 6 chunks
+4.471  complaints#0
+0.759  lockers#0
+0.606  kyc#0
+[('b', 0.03252247488101534), ('a', 0.032266458495966696), ('d', 0.016129032258064516), ('c', 0.015873015873015872)]</code></pre>
+<p>"the" is in every chunk and is worth almost nothing. "ombudsman" is in one and decides the ranking: the chunk that contains it scores about six times the next one. In the last line, <code>b</code> wins the fusion: it was second in one list and first in the other. <code>a</code>, first in one and third in the other, comes just behind.</p>
+</li>
+
+<li>
+<p>BM25 needs every chunk's text. They are already in Qdrant as payloads, so read them back. Add to <code>store.py</code>:</p>
+<pre><code>def all_chunks(client: QdrantClient) -&gt; list[Chunk]:
+    chunks: list[Chunk] = []
+    offset = None
+    while True:
+        records, offset = client.scroll(COLLECTION, limit=256, offset=offset, with_payload=True)
+        chunks.extend(Chunk(**record.payload) for record in records)
+        if offset is None:
+            return chunks</code></pre>
+<p><code>scroll</code> returns one page and the offset of the next, or <code>None</code> at the end. This is cursor pagination with a <code>while True</code> loop.</p>
+</li>
+
+<li>
+<p>In <code>models.py</code>, widen the mode: <code>Mode = Literal["vector", "hybrid"]</code>. In <code>pipeline.py</code>, import <code>BM25Index</code> and <code>rrf</code>, add three fields and a method to <code>Pipeline</code>, and replace <code>search</code>:</p>
+<pre><code>    ask_mode: Mode = "vector"
+    candidates: int = 20
+    _bm25: BM25Index | None = None
+
+    def bm25(self) -&gt; BM25Index:
+        if self._bm25 is None:
+            self._bm25 = BM25Index(store.all_chunks(self.client))
+        return self._bm25
+
+    def search(self, query: str, k: int = 5, mode: Mode = "vector") -&gt; list[SearchResult]:
+        vector = self.embed([query])[0]
+        if mode == "vector":
+            return store.search(self.client, vector, k)
+
+        dense = store.search(self.client, vector, self.candidates)
+        lexical = [chunk for chunk, _ in self.bm25().search(query, self.candidates)]
+        by_id: dict[str, Chunk] = {chunk.chunk_id: chunk for chunk in [*lexical, *dense]}
+        fused = rrf([[c.chunk_id for c in dense], [c.chunk_id for c in lexical]])
+        results = [
+            SearchResult(**{**by_id[chunk_id].model_dump(), "score": score})
+            for chunk_id, score in fused
+        ]
+        return results[:k]</code></pre>
+<p>Each retriever returns 20 candidates, fusion orders the union, and the top <code>k</code> go out. The score in a hybrid result is the RRF score, a small number near 0.03; it is only meaningful for ordering. <code>{**a, "score": s}</code> merges a dict with one extra key, like <code>{...a, score: s}</code>. The index is built on the first hybrid query and kept, so restart the API after you re-index.</p>
+<p>Also change the last line of <code>ask</code> to search with <code>self.ask_mode</code>, add <code>"mode": self.ask_mode</code> to the log record, and in <code>api.py</code> (with <code>import os</code>) build the pipeline with <code>ask_mode=os.environ.get("ASK_MODE", "vector")</code>.</p>
+</li>
+
+<li>
+<p>Create <code>tests/test_bm25_fusion.py</code>:</p>
+<pre><code>from ragdocs.bm25 import BM25Index, tokenize
+from ragdocs.fusion import rrf
+from ragdocs.models import Chunk
+
+
+def chunk(n: int, text: str) -&gt; Chunk:
+    return Chunk(chunk_id=f"d#{n}", doc_id="d", title="t", source="s", text=text)
+
+
+def test_tokenize_lowercases_and_splits_on_punctuation():
+    assert tokenize("Form A2, para 4(b)!") == ["form", "a2", "para", "4", "b"]
+
+
+def test_rare_term_beats_common_term():
+    index = BM25Index([
+        chunk(0, "the bank and the customer"),
+        chunk(1, "the bank and the ombudsman"),
+        chunk(2, "the bank and the branch"),
+    ])
+    results = index.search("bank ombudsman", k=3)
+    assert results[0][0].chunk_id == "d#1"
+    assert index.idf("ombudsman") &gt; index.idf("bank")
+
+
+def test_no_matching_term_returns_nothing():
+    index = BM25Index([chunk(0, "alpha beta")])
+    assert index.search("gamma", k=5) == []
+
+
+def test_rrf_rewards_agreement():
+    fused = rrf([["a", "b", "c"], ["b", "d", "a"]])
+    assert [item for item, _ in fused] == ["b", "a", "d", "c"]
+    assert fused[0][1] == 1 / 62 + 1 / 61</code></pre>
+<pre><code>uv run pytest -q tests/test_bm25_fusion.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>4 passed in 0.01s</code></pre>
+</li>
+
+<li>
+<p>Measure. Restart nothing, the eval script builds its own pipeline:</p>
+<pre><code>uv run python -m eval.run_eval --mode hybrid --k 5</code></pre>
+<p>Compare recall@5, MRR and the <code>misses</code> list with your saved vector baseline. I have no numbers to promise you. On a corpus full of codes and section numbers hybrid usually helps; on some corpora it does not, and that is a result too.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Three retrievers return these lists. <strong>Before you run it,</strong> write the fused order. Which id comes first, and where does <code>w</code> land relative to <code>x</code>?</p>
+
+<pre><code>uv run python -c '
+from ragdocs.fusion import rrf
+for item, score in rrf([["x", "y", "z"], ["y", "x", "w"], ["w", "y", "q"]]):
+    print(item, round(score, 5))'</code></pre>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>y 0.04865
+x 0.03252
+w 0.03227
+q 0.01587
+z 0.01587</code></pre>
+<p><code>y</code> is in all three lists, so it wins even though only one list ranked it first. <code>x</code> (ranks 1 and 2) edges out <code>w</code> (ranks 3 and 1) by a hair: with <code>k = 60</code>, being first is worth only a little more than being third, and what counts is appearing in several lists. <code>q</code> and <code>z</code> tie and fall back to alphabetical order.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="3">
+    <p>Why does RRF use ranks instead of adding the cosine score to the BM25 score?</p>
+    <button>Ranks are faster to compute</button>
+    <button>Scores are lost after search</button>
+    <button>Qdrant returns no raw scores</button>
+    <button>The score scales differ widely</button>
+    <p class="explain">Cosine similarity is bounded and BM25 is not, so a raw sum would be dominated by BM25. Positions are comparable across any retrievers.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>In BM25, which query word contributes most to a chunk's score, other things equal?</p>
+    <button>One found in every chunk</button>
+    <button>One found in few chunks</button>
+    <button>One that is very long</button>
+    <button>One at the chunk start</button>
+    <p class="explain">The idf factor is largest for rare terms. In the toy corpus "ombudsman" (one chunk) had idf 1.540 and "the" (all six) had 0.074.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>What does the <code>b</code> parameter of BM25 control?</p>
+    <button>Penalty for longer chunks</button>
+    <button>Bonus for repeated words</button>
+    <button>Weight of rare terms</button>
+    <button>Number of results returned</button>
+    <p class="explain"><code>b</code> sets how strongly the score is normalised by chunk length. <code>k1</code> is the one that controls how repeats saturate.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 13: a question's evidence is first found at rank 2. What is its reciprocal rank?</p>
+    <button>2.0</button>
+    <button>1.0</button>
+    <button>0.5</button>
+    <button>0.2</button>
+    <p class="explain">From <a href="0013-golden-set-recall-and-mrr.html">lesson 13</a>: 1/rank. The same "one over rank" shape is inside RRF, with 60 added to the rank to flatten it.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Save the hybrid report as <code>eval/results/hybrid.json</code> and add its row to the README table.</li>
+  <li>Diff the two <code>misses</code> lists. Which questions did hybrid fix? Did it break any that vector search got right? Read one of each kind through <code>/search</code> and write a line on why.</li>
+  <li>Try <code>candidates</code> at 10, 20 and 50 and note recall@5 for each. More candidates cost little here; they will cost more tomorrow when a model has to score every one.</li>
+  <li>Add tests: all modes return <code>k</code> results, and a query made of one rare code from your toy corpus puts that chunk first in hybrid mode.</li>
+  <li>Time the first hybrid query (it builds the index) and a later one. Write both in your notes; the pure-Python tokeniser is a candidate for Rust in week 4.</li>
+  <li><strong>Done when:</strong> the README table has a vector row and a hybrid row from the same golden set, and you can explain one question whose rank changed.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is the two-page paper <a href="https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf">Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods</a>. It is short enough to read in full, and "we used the method from the original paper, with k = 60" is a good sentence to be able to say.</p>
+
+<p>The BM25 formula, RRF and the three modes are on the <a href="../reference/rag-cheatsheet.html#hybrid">RAG cheat sheet</a>. <code>Counter</code>, <code>defaultdict</code> and sort keys are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If hybrid made your numbers worse, send me both reports and two of the questions that got worse; that is the interesting case. Next is <a href="0015-rerank-with-a-cross-encoder.html">lesson 15: rerank the candidates with a cross-encoder</a>.</p>
+  <p><button class="mark-done" data-lesson="0014">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -5,57 +6,77 @@ use std::time::Duration;
 /// `#[derive(Default)]` gives `Metrics::default()` with every counter at zero.
 #[derive(Default)]
 pub struct Metrics {
-    requests: AtomicU64,
-    errors: AtomicU64,
-    prompt_tokens: AtomicU64,
-    completion_tokens: AtomicU64,
-    generation_micros: AtomicU64,
+    frames: AtomicU64,
+    dropped: AtomicU64,
+    predictions: AtomicU64,
+    predict_nanos: AtomicU64,
+    connections: AtomicU64,
 }
 
 impl Metrics {
-    /// A generation that worked: one more request, its tokens, and how long it took.
-    pub fn record_ok(&self, prompt_tokens: u32, completion_tokens: u32, took: Duration) {
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        self.prompt_tokens.fetch_add(prompt_tokens as u64, Ordering::Relaxed);
-        self.completion_tokens.fetch_add(completion_tokens as u64, Ordering::Relaxed);
-        self.generation_micros.fetch_add(took.as_micros() as u64, Ordering::Relaxed);
+    /// One frame arrived on a WebSocket.
+    pub fn frame(&self) {
+        self.frames.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// A generation that failed: it still counts as a request.
-    pub fn record_error(&self) {
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        self.errors.fetch_add(1, Ordering::Relaxed);
+    /// `n` frames were overwritten before anyone classified them.
+    pub fn dropped(&self, n: u64) {
+        self.dropped.fetch_add(n, Ordering::Relaxed);
     }
 
-    /// Completion tokens divided by generation seconds; 0.0 when no time has been recorded.
-    pub fn tokens_per_second(&self) -> f64 {
-        let tokens = self.completion_tokens.load(Ordering::Relaxed);
-        let seconds = self.generation_micros.load(Ordering::Relaxed) as f64 / 1e6;
-        if seconds > 0.0 { tokens as f64 / seconds } else { 0.0 }
+    /// One call to the model, and how long it took.
+    pub fn predicted(&self, took: Duration) {
+        self.predictions.fetch_add(1, Ordering::Relaxed);
+        self.predict_nanos.fetch_add(took.as_nanos() as u64, Ordering::Relaxed);
+    }
+
+    /// Average prediction time in microseconds; 0.0 when there have been none.
+    pub fn mean_predict_micros(&self) -> f64 {
+        let count = self.predictions.load(Ordering::Relaxed);
+        if count == 0 {
+            return 0.0;
+        }
+        self.predict_nanos.load(Ordering::Relaxed) as f64 / 1e3 / count as f64
     }
 
     /// The Prometheus text format: a `# TYPE name kind` line, then `name value`.
     pub fn render(&self) -> String {
-        let seconds = self.generation_micros.load(Ordering::Relaxed) as f64 / 1e6;
+        let seconds = self.predict_nanos.load(Ordering::Relaxed) as f64 / 1e9;
         format!(
-            "# TYPE tinyserve_requests_total counter\n\
-             tinyserve_requests_total {}\n\
-             # TYPE tinyserve_errors_total counter\n\
-             tinyserve_errors_total {}\n\
-             # TYPE tinyserve_prompt_tokens_total counter\n\
-             tinyserve_prompt_tokens_total {}\n\
-             # TYPE tinyserve_completion_tokens_total counter\n\
-             tinyserve_completion_tokens_total {}\n\
-             # TYPE tinyserve_generation_seconds_total counter\n\
-             tinyserve_generation_seconds_total {:.3}\n\
-             # TYPE tinyserve_tokens_per_second gauge\n\
-             tinyserve_tokens_per_second {:.1}\n",
-            self.requests.load(Ordering::Relaxed),
-            self.errors.load(Ordering::Relaxed),
-            self.prompt_tokens.load(Ordering::Relaxed),
-            self.completion_tokens.load(Ordering::Relaxed),
+            "# TYPE mirror_frames_total counter\n\
+             mirror_frames_total {}\n\
+             # TYPE mirror_dropped_total counter\n\
+             mirror_dropped_total {}\n\
+             # TYPE mirror_predict_seconds summary\n\
+             mirror_predict_seconds_sum {:.6}\n\
+             mirror_predict_seconds_count {}\n\
+             # TYPE mirror_connections gauge\n\
+             mirror_connections {}\n",
+            self.frames.load(Ordering::Relaxed),
+            self.dropped.load(Ordering::Relaxed),
             seconds,
-            self.tokens_per_second(),
+            self.predictions.load(Ordering::Relaxed),
+            self.connections.load(Ordering::Relaxed),
         )
+    }
+}
+
+/// Holding one of these means "a WebSocket is open".
+pub struct ConnectionGuard {
+    metrics: Arc<Metrics>,
+}
+
+impl ConnectionGuard {
+    /// Count one more open connection and keep hold of the metrics.
+    pub fn new(metrics: Arc<Metrics>) -> Self {
+        metrics.connections.fetch_add(1, Ordering::Relaxed);
+        Self { metrics }
+    }
+}
+
+/// Runs when the guard goes out of scope, however the function ends.
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.metrics.connections.fetch_sub(1, Ordering::Relaxed);
     }
 }

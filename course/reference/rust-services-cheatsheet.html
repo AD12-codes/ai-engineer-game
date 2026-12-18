@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Rust services cheat sheet</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main class="wide">
+<header class="lesson-head">
+  <div class="kicker">Reference · weeks 4, 5 and 11</div>
+  <h1>Rust services cheat sheet</h1>
+  <p class="lede">Calling Rust from Python, async Rust with tokio and axum, shared state, errors, WebSockets, metrics and shipping, next to the TypeScript you would have written. Continues <a href="rust-for-ts-developers.html">Rust for TypeScript developers</a>.</p>
+</header>
+
+<h2 id="strings">Strings</h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>Owned text</td><td><code>string</code></td><td><code>String</code> (heap, growable)</td></tr>
+<tr><td>Borrowed view</td><td>(no equivalent)</td><td><code>&amp;str</code>: pointer + length into someone else's bytes</td></tr>
+<tr><td>Literal that lives for the whole program</td><td><code>"stop"</code></td><td><code>&amp;'static str</code></td></tr>
+<tr><td>Length</td><td><code>s.length</code> (UTF-16 units)</td><td><code>s.len()</code> is <strong>bytes</strong>; <code>s.chars().count()</code> is characters</td></tr>
+<tr><td>Slice</td><td><code>s.slice(a, b)</code></td><td><code>&amp;s[a..b]</code> by byte offset; panics off a character boundary</td></tr>
+<tr><td>Safe cut points</td><td></td><td><code>s.char_indices()</code> yields <code>(byte_offset, char)</code></td></tr>
+<tr><td>Split, keep separator</td><td></td><td><code>s.split_inclusive(sep)</code></td></tr>
+<tr><td>Bytes that may be half a character</td><td><code>TextDecoder</code> with <code>stream: true</code></td><td><code>std::str::from_utf8(&amp;bytes)</code>, on error use <code>.valid_up_to()</code></td></tr>
+<tr><td>Slices of the input as output</td><td></td><td><code>fn f&lt;'a&gt;(text: &amp;'a str) -> Vec&lt;&amp;'a str&gt;</code></td></tr>
+</table>
+<p>From <a href="../lessons/0018-port-the-chunker-to-rust.html">lesson 18</a>. Source: <a href="https://doc.rust-lang.org/book/ch08-02-strings.html">Book 8.2</a>.</p>
+
+<h2 id="pyo3">PyO3 and maturin</h2>
+<pre><code>use pyo3::prelude::*;
+
+#[pymodule]
+mod ragdocs_chunker {
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::*;
+
+    /// Doc comment becomes the Python docstring.
+    #[pyfunction]
+    #[pyo3(signature = (text, max_chars=2000, overlap=200))]
+    fn chunk_text(text: &amp;str, max_chars: usize, overlap: usize) -> PyResult&lt;Vec&lt;String&gt;&gt; {
+        crate::chunk::chunk_text(text, max_chars, overlap)
+            .map_err(|_| PyValueError::new_err("overlap must be smaller than max_chars"))
+    }
+}</code></pre>
+<table>
+<tr><th>Python</th><th>Rust</th><th>Note</th></tr>
+<tr><td><code>str</code></td><td><code>&amp;str</code>, <code>String</code></td><td>wrong type raises <code>TypeError</code> before your code runs</td></tr>
+<tr><td><code>int</code></td><td><code>usize</code>, <code>i64</code>, …</td><td>out of range raises <code>OverflowError</code></td></tr>
+<tr><td><code>list[str]</code></td><td><code>Vec&lt;String&gt;</code></td><td>copied across the boundary</td></tr>
+<tr><td><code>raise ValueError(m)</code></td><td><code>Err(PyValueError::new_err(m))</code></td><td>return type <code>PyResult&lt;T&gt;</code></td></tr>
+</table>
+<table>
+<tr><th>Command or setting</th><th>Does</th></tr>
+<tr><td><code>maturin new --bindings pyo3 --name NAME DIR</code></td><td>Scaffold a crate with <code>crate-type = ["cdylib"]</code> and a maturin <code>pyproject.toml</code></td></tr>
+<tr><td><code>uv add ./rust/chunker</code></td><td>Add it as a workspace member; uv builds it with maturin</td></tr>
+<tr><td><code>[tool.uv] cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "src/**/*.rs" }]</code></td><td>In the crate's <code>pyproject.toml</code>: rebuild on <code>uv run</code> when Rust sources change</td></tr>
+<tr><td><code>uv sync --frozen --no-dev --no-install-workspace</code></td><td>In Docker: install dependencies without building workspace members</td></tr>
+</table>
+<p>From lessons <a href="../lessons/0017-call-rust-from-python.html">17</a> and <a href="../lessons/0018-port-the-chunker-to-rust.html">18</a>. Source: <a href="https://pyo3.rs/">PyO3 guide</a>.</p>
+
+<h2 id="async">Async and tokio</h2>
+<table>
+<tr><th>Idea</th><th>TypeScript</th><th>Rust</th></tr>
+<tr><td>Async function</td><td><code>async function f(): Promise&lt;T&gt;</code></td><td><code>async fn f() -> T</code></td></tr>
+<tr><td>Wait for it</td><td><code>await f()</code></td><td><code>f().await</code></td></tr>
+<tr><td>When it starts</td><td>when called</td><td>when awaited or spawned (futures are lazy)</td></tr>
+<tr><td>Event loop</td><td>built into Node, one thread</td><td><code>#[tokio::main]</code>, a worker thread per core</td></tr>
+<tr><td>CPU-heavy work</td><td><code>worker_threads</code></td><td><code>tokio::task::spawn_blocking(move || …).await</code></td></tr>
+<tr><td>First of several</td><td><code>Promise.race([a, b])</code></td><td><code>tokio::select! { _ = a => {}, _ = b => {} }</code></td></tr>
+<tr><td>All of several, in Python</td><td><code>Promise.all(tasks)</code></td><td>Python: <code>await asyncio.gather(*tasks)</code></td></tr>
+<tr><td>Async iterator</td><td><code>for await (const m of s)</code></td><td>a <code>Stream</code>: <code>while let Some(Ok(m)) = stream.next().await</code> (<code>futures_util::StreamExt</code>)</td></tr>
+<tr><td>A second task beside this one</td><td>a promise you do not await</td><td><code>let task = tokio::spawn(async move { … });</code>, stop it with <code>task.abort()</code></td></tr>
+</table>
+<p>From lessons <a href="../lessons/0019-async-rust-and-an-embed-service.html">19</a>, <a href="../lessons/0021-ship-with-docker-compose.html">21</a> and <a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a>. Sources: <a href="https://doc.rust-lang.org/book/ch17-00-async-await.html">Book 17</a>, <a href="https://tokio.rs/tokio/tutorial">tokio tutorial</a>.</p>
+
+<h2 id="state">Shared state</h2>
+<table>
+<tr><th>Tool</th><th>Use it for</th><th>Shape</th></tr>
+<tr><td><code>Arc&lt;T&gt;</code></td><td>One value, many owners, across threads</td><td><code>let a2 = a.clone();</code> copies a pointer</td></tr>
+<tr><td><code>Arc&lt;dyn Trait&gt;</code></td><td>Real or fake implementation picked at start-up</td><td><code>let e: Arc&lt;dyn Embedder&gt; = Arc::new(FakeEmbedder);</code></td></tr>
+<tr><td><code>Box&lt;dyn Trait&gt;</code></td><td>The same with a single owner</td><td><code>Box::new(FakeClassifier { delay })</code></td></tr>
+<tr><td><code>trait T: Send + Sync</code></td><td>Promise that implementations are thread-safe</td><td>compiler error E0277 at the thread boundary otherwise</td></tr>
+<tr><td><code>Mutex&lt;T&gt;</code></td><td>A method needs <code>&amp;mut</code> but you only have <code>&amp;self</code></td><td><code>let mut m = self.model.lock().map_err(…)?;</code></td></tr>
+<tr><td><code>AtomicU64</code></td><td>Counters</td><td><code>n.fetch_add(1, Ordering::Relaxed)</code>, <code>n.load(Ordering::Relaxed)</code></td></tr>
+<tr><td><code>watch::channel(None)</code></td><td>One slot: the newest value wins, older ones are overwritten</td><td><code>slot.send(Some(x))</code>; <code>newest.changed().await</code> then <code>newest.borrow_and_update().clone()</code></td></tr>
+<tr><td><code>mpsc::unbounded_channel()</code></td><td>A queue: every item, in order. Right for orders, wrong for live video</td><td><code>tx.send(x)</code>; <code>rx.recv().await</code></td></tr>
+<tr><td><code>impl Drop</code></td><td>Undo something on every way out of a function (the open-connections gauge)</td><td><code>let _open = ConnectionGuard::new(metrics);</code> A bare <code>let _ =</code> drops it at once</td></tr>
+</table>
+<p>Generic or trait object? <code>fn f&lt;M: Metric&gt;</code> is chosen at compile time, one copy per type. <code>dyn Trait</code> is chosen at run time through a pointer, and lets one field hold different implementations. Sources: <a href="https://doc.rust-lang.org/book/ch16-03-shared-state.html">Book 16.3</a>, <a href="https://doc.rust-lang.org/book/ch18-02-trait-objects.html">Book 18.2</a>.</p>
+
+<h2 id="axum">axum</h2>
+<pre><code>#[derive(Clone)]
+struct AppState { embedder: Arc&lt;dyn Embedder&gt; }
+
+#[derive(Deserialize)]
+struct EmbedRequest { texts: Vec&lt;String&gt; }
+
+#[derive(Serialize)]
+struct EmbedResponse { vectors: Vec&lt;Vec&lt;f32&gt;&gt; }
+
+async fn embed(
+    State(state): State&lt;AppState&gt;,          // a clone of the shared state
+    Json(req): Json&lt;EmbedRequest&gt;,          // body parsed, or 422 / 415 / 413 sent for you
+) -> Result&lt;Json&lt;EmbedResponse&gt;, ApiError&gt; {
+    let embedder = state.embedder.clone();
+    let vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))
+        .await?                              // JoinError -> ApiError via From
+        .map_err(ApiError::Model)?;          // String -> ApiError by hand
+    Ok(Json(EmbedResponse { vectors }))
+}
+
+fn app(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/embed", post(embed))
+        .with_state(state)
+}
+
+#[tokio::main]
+async fn main() {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:8001").await.expect("port taken");
+    axum::serve(listener, app(state)).with_graceful_shutdown(shutdown_signal()).await.expect("server stopped");
+}</code></pre>
+<table>
+<tr><th>Need</th><th>Express or FastAPI</th><th>axum</th></tr>
+<tr><td>JSON body</td><td><code>req.body</code> / pydantic model</td><td><code>Json&lt;T&gt;</code> parameter, <code>T: Deserialize</code></td></tr>
+<tr><td>JSON response</td><td><code>res.json(x)</code></td><td>return <code>Json(x)</code>, or <code>Json(json!({ "status": "ok" }))</code></td></tr>
+<tr><td>Shared objects</td><td>closure / <code>Depends</code></td><td><code>State&lt;AppState&gt;</code> parameter</td></tr>
+<tr><td>Error to status code</td><td>error middleware / <code>HTTPException</code></td><td><code>impl IntoResponse for ApiError</code></td></tr>
+<tr><td>Body size limit</td><td></td><td>2 MB by default (<code>DefaultBodyLimit</code>)</td></tr>
+<tr><td>Test without a network</td><td>supertest / <code>TestClient</code></td><td><code>app.oneshot(request).await</code> (<code>tower::ServiceExt</code>)</td></tr>
+<tr><td>WebSocket endpoint</td><td><code>ws</code> package / <code>@app.websocket</code></td><td><code>WebSocketUpgrade</code> parameter, <code>upgrade.on_upgrade(move |socket| serve_socket(socket, state))</code>, then <code>socket.split()</code> (feature <code>ws</code>)</td></tr>
+<tr><td>Test a WebSocket</td><td></td><td>bind <code>127.0.0.1:0</code>, <code>tokio::spawn(async move { axum::serve(listener, app).await.unwrap() })</code>, connect with <code>tokio_tungstenite::connect_async</code></td></tr>
+<tr><td>Ship a page inside the binary</td><td><code>express.static</code></td><td><code>Html(include_str!("../web/index.html"))</code></td></tr>
+</table>
+<p>From lessons <a href="../lessons/0019-async-rust-and-an-embed-service.html">19</a>, <a href="../lessons/0020-rerank-and-switch-python-over.html">20</a>, <a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a>, <a href="../lessons/0038-load-test-and-metrics.html">38</a>. Source: <a href="https://docs.rs/axum/latest/axum/">axum docs</a>.</p>
+
+<h2 id="errors">Errors</h2>
+<pre><code>#[derive(Debug)]
+pub enum ApiError {
+    BadRequest(String),               // variants carry data
+    Task(tokio::task::JoinError),
+}
+
+impl IntoResponse for ApiError {      // the one place errors become HTTP
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            ApiError::Task(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()),
+        };
+        (status, Json(json!({ "error": message }))).into_response()
+    }
+}
+
+impl From&lt;tokio::task::JoinError&gt; for ApiError {   // lets `?` convert it
+    fn from(err: tokio::task::JoinError) -> Self { ApiError::Task(err) }
+}
+
+/// Check a loaded file once, so the hot path has nothing left to fail on.
+fn check(model: &amp;ModelFile) -> Result&lt;(), String&gt; {
+    if model.mean.len() != N_FEATURES || model.std.len() != N_FEATURES {
+        return Err(format!("mean and std must have {N_FEATURES} values each"));
+    }
+    // … every layer's width against the one before …
+    match model.layers.last() {
+        Some(last) if last.act == Act::Softmax &amp;&amp; width == model.labels.len() => Ok(()),
+        Some(_) => Err(format!("the last layer must be softmax with {} outputs", model.labels.len())),
+        None => Err("the model has no layers".to_string()),
+    }
+}</code></pre>
+<table>
+<tr><th>Idea</th><th>Rust</th></tr>
+<tr><td><code>?</code> on a different error type</td><td>calls <code>From::from</code>; write the <code>impl From</code> or use <code>.map_err(…)</code></td></tr>
+<tr><td>Variant as a function</td><td><code>.map_err(ApiError::Model)</code></td></tr>
+<tr><td>Two layers of <code>Result</code></td><td><code>spawn_blocking(…).await??</code></td></tr>
+<tr><td>Validate at load, not per call</td><td><code>MlpClassifier::load</code> returns <code>Result</code>; <code>predict</code> returns a plain <code>Prediction</code></td></tr>
+<tr><td>A mistake by the programmer, not the user</td><td><code>assert_eq!(features.len(), N_FEATURES)</code> after the handler has checked</td></tr>
+<tr><td>Less boilerplate</td><td><code>thiserror</code> derives <code>Display</code> and <code>From</code> (lesson 27)</td></tr>
+</table>
+<p>From lessons <a href="../lessons/0020-rerank-and-switch-python-over.html">20</a> and <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a>. Source: <a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2</a>.</p>
+
+<h2 id="serde">serde for requests and model files</h2>
+<pre><code>#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Act { Relu, Softmax }            // "relu" | "softmax"; anything else fails the load
+
+#[derive(Deserialize)]
+struct Layer { w: Vec&lt;Vec&lt;f32&gt;&gt;, b: Vec&lt;f32&gt;, act: Act }   // w: rows = outputs, columns = inputs
+
+#[derive(Deserialize)]
+struct ModelFile { labels: Vec&lt;String&gt;, mean: Vec&lt;f32&gt;, std: Vec&lt;f32&gt;, layers: Vec&lt;Layer&gt; }
+
+#[derive(Serialize)]
+struct Reply&lt;'a&gt; { seq: u64, label: &amp;'a str, confidence: f32, stable: &amp;'a str }   // borrows, copies nothing</code></pre>
+<table>
+<tr><th>Want</th><th>Write</th></tr>
+<tr><td>A string field limited to a few values</td><td>an <code>enum</code> with <code>#[serde(rename_all = "lowercase")]</code></td></tr>
+<tr><td>Optional field</td><td><code>k: Option&lt;u32&gt;</code></td></tr>
+<tr><td>Missing means default (<code>false</code>, <code>0</code>, empty)</td><td><code>#[serde(default)]</code> on the field</td></tr>
+<tr><td>Unknown fields</td><td>ignored unless you add <code>#[serde(deny_unknown_fields)]</code>; <code>struct Row { features: Vec&lt;f32&gt; }</code> reads <code>parity.json</code> and skips the rest</td></tr>
+<tr><td>Ad-hoc JSON value</td><td><code>serde_json::json!({ "seq": frame.seq, "error": msg })</code></td></tr>
+<tr><td>Parse or skip</td><td><code>let Ok(frame) = serde_json::from_str::&lt;Frame&gt;(&amp;text) else { continue };</code></td></tr>
+</table>
+<p>From lessons <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a> and <a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a>. Source: <a href="https://serde.rs/container-attrs.html">serde: container attributes</a>.</p>
+
+<h2 id="mirror">The Mirror server (port 8002)</h2>
+<pre><code>pub trait Classifier: Send + Sync {
+    fn predict(&amp;self, features: &amp;[f32]) -> Prediction;   // { label, confidence, probs }
+}
+// FakeClassifier { delay }: three readable rules, for tests and load tests
+// MlpClassifier::load("model.json"): standardise, dense, relu, dense, softmax, argmax</code></pre>
+<table>
+<tr><th>Endpoint</th><th>In</th><th>Out</th></tr>
+<tr><td><code>GET /health</code></td><td></td><td><code>{"status":"ok"}</code></td></tr>
+<tr><td><code>POST /predict</code></td><td><code>{"features": [12 numbers]}</code></td><td><code>{"label", "confidence", "probs"}</code>; wrong length is 400 <code>{"error": …}</code></td></tr>
+<tr><td><code>GET /ws</code></td><td>one text message per frame: <code>{"seq": 41, "features": [12 numbers]}</code></td><td><code>{"seq": 41, "label", "confidence", "stable"}</code>, or <code>{"seq", "error"}</code> for a wrong length</td></tr>
+<tr><td><code>GET /metrics</code></td><td></td><td>Prometheus text, below</td></tr>
+<tr><td><code>GET /</code></td><td></td><td>the live page; it computes the features with <code>features.js</code>, the twin of <code>features.py</code></td></tr>
+</table>
+<pre><code>let (mut sink, mut stream) = socket.split();
+let (slot, mut newest) = watch::channel::&lt;Option&lt;(u64, Frame)&gt;&gt;(None);
+
+let reader = tokio::spawn(async move {              // overwrite the slot, never wait
+    let mut n = 0;
+    while let Some(Ok(message)) = stream.next().await {
+        let Message::Text(text) = message else { continue };
+        let Ok(frame) = serde_json::from_str::&lt;Frame&gt;(&amp;text) else { continue };
+        n += 1;
+        if slot.send(Some((n, frame))).is_err() { break; }
+    }
+});
+
+let mut served = 0;
+while newest.changed().await.is_ok() {              // the worker: newest frame only
+    let Some((n, frame)) = newest.borrow_and_update().clone() else { continue };
+    let skipped = n - served - 1;                   // overwritten before we looked: dropped
+    served = n;
+    // classify, smoother.push(&amp;label), sink.send(reply)
+}</code></pre>
+<table>
+<tr><th>Idea</th><th>Rule</th></tr>
+<tr><td>Latest wins</td><td>One slot per connection. A new frame overwrites a waiting one. Count the overwritten ones; never queue live video.</td></tr>
+<tr><td>Smoothing</td><td><code>stable</code> changes only when a label holds a strict majority of the last 15 answered frames (8 of 15). A tie or a mix changes nothing.</td></tr>
+<tr><td>Cost of smoothing</td><td>8 frames of delay: 0.27 s at 30 answers a second, longer if the model answers fewer.</td></tr>
+<tr><td>Skew</td><td>The page must compute features exactly as training did. <code>node web/features.test.mjs &lt;session&gt;</code> compares the two.</td></tr>
+</table>
+<pre><code># TYPE mirror_frames_total counter
+mirror_frames_total 16650
+# TYPE mirror_dropped_total counter
+mirror_dropped_total 8287
+# TYPE mirror_predict_seconds summary
+mirror_predict_seconds_sum 0.012889
+mirror_predict_seconds_count 8363
+# TYPE mirror_connections gauge
+mirror_connections 0</code></pre>
+<p>Counter: only goes up. Gauge: up and down. Summary: <code>_sum / _count</code> is the average (here 1.5 microseconds). Time is stored in nanoseconds so that a short prediction does not round to zero. From lessons <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a>, <a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a> and <a href="../lessons/0038-load-test-and-metrics.html">38</a>. Sources: <a href="https://docs.rs/tokio/latest/tokio/sync/watch/index.html">tokio: sync::watch</a>, <a href="https://prometheus.io/docs/instrumenting/exposition_formats/">Prometheus: exposition formats</a>.</p>
+
+<h2 id="measure">Measuring</h2>
+<table>
+<tr><th>Number</th><th>How</th></tr>
+<tr><td>p50, p95 (nearest rank)</td><td>sort; take the value at rank <code>max(1, round(p / 100 × n))</code>, ranks from 1</td></tr>
+<tr><td>Round trip of a frame</td><td>reply arrival minus the send time of the frame with that <code>seq</code>; answered frames only</td></tr>
+<tr><td>Drop rate</td><td>(sent − answered) ÷ sent. Read it next to the latency, never one without the other</td></tr>
+<tr><td>Average prediction time</td><td><code>mirror_predict_seconds_sum</code> ÷ <code>mirror_predict_seconds_count</code></td></tr>
+<tr><td>Overload with a queue</td><td>latency grows for as long as the test runs; nothing is dropped</td></tr>
+<tr><td>Overload with a slot</td><td>latency stays near two predictions; the drop rate rises</td></tr>
+<tr><td>Cost per 1,000 queries</td><td>mean of (input × input price + output × output price) ÷ price unit, × 1,000</td></tr>
+<tr><td>Honest benchmark</td><td>same output first, warm-up, best or median of N, report the ties</td></tr>
+</table>
+<p>From lessons <a href="../lessons/0022-numbers-for-the-readme.html">22</a> and <a href="../lessons/0038-load-test-and-metrics.html">38</a>.</p>
+
+<h2 id="docker">Docker</h2>
+<table>
+<tr><th>Idea</th><th>Line</th></tr>
+<tr><td>Build stage</td><td><code>FROM rust:1-slim-trixie AS build</code></td></tr>
+<tr><td>Keep cargo caches between builds</td><td><code>RUN --mount=type=cache,target=/usr/local/cargo/registry --mount=type=cache,target=/app/target cargo build --release --locked &amp;&amp; cp target/release/fastpath /usr/local/bin/</code></td></tr>
+<tr><td>Runtime stage</td><td><code>FROM debian:trixie-slim</code> then <code>COPY --from=build /usr/local/bin/fastpath /usr/local/bin/fastpath</code></td></tr>
+<tr><td>Reach another service</td><td><code>http://fastpath:8001</code> (service name, not <code>localhost</code>)</td></tr>
+<tr><td>Wait until ready</td><td><code>depends_on: { fastpath: { condition: service_healthy } }</code> plus a <code>HEALTHCHECK</code></td></tr>
+<tr><td>Validate without building</td><td><code>docker compose config --quiet</code></td></tr>
+</table>
+<p>From <a href="../lessons/0021-ship-with-docker-compose.html">lesson 21</a>.</p>
+
+<h2 id="commands">Commands</h2>
+<table>
+<tr><th>Command</th><th>Does</th></tr>
+<tr><td><code>cargo add tokio --features full</code></td><td>Add a dependency with features</td></tr>
+<tr><td><code>cargo add --dev tower --features util</code></td><td>Add a test-only dependency</td></tr>
+<tr><td><code>cargo run --release</code></td><td>Optimised build; always use it for models and benchmarks</td></tr>
+<tr><td><code>FASTPATH_FAKE=1 cargo run</code></td><td>ragdocs fastpath with fake models, port 8001</td></tr>
+<tr><td><code>cargo run -- ../model.json ../data/parity.json</code></td><td>Mirror CLI: classify the 100 parity vectors and print them</td></tr>
+<tr><td><code>cargo run --release -- ../model.json</code></td><td>Mirror server with your model, port 8002; the live page is at <code>http://localhost:8002</code></td></tr>
+<tr><td><code>FAKE_MS=5 cargo run --release -- fake</code></td><td>Mirror server with the fake classifier, 5 ms a frame, for load tests</td></tr>
+<tr><td><code>node web/try.mjs</code></td><td>Play the browser's part on <code>/ws</code> without a camera</td></tr>
+<tr><td><code>cargo run --release --bin loadgen -- 30 300 3000</code></td><td>Load test: one row per rate with drops, p50 and p95</td></tr>
+<tr><td><code>curl -s localhost:8002/metrics</code></td><td>The counters, as text</td></tr>
+</table>
+
+<footer class="lesson-foot">
+  <p>Sources: <a href="https://doc.rust-lang.org/book/">The Rust Programming Language</a> chapters 8.2, 9.2, 16.3, 16.4, 17 and 18.2; the <a href="https://pyo3.rs/">PyO3 guide</a>; the <a href="https://tokio.rs/tokio/tutorial">tokio tutorial</a>; the <a href="https://docs.rs/axum/latest/axum/">axum docs</a>. Code on this page is taken from lessons 17 to 22 and 36 to 38, where it was compiled and run.</p>
+</footer>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Interview topics</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main class="wide">
+
+<header class="lesson-head">
+  <div class="kicker">Reference · for days 79 to 89 and every interview after</div>
+  <h1>Interview topics</h1>
+  <p class="lede">Every topic an AI engineer interview is likely to touch that you have built, with the one-line answer to grow from and the lesson to reread. If you cannot expand a line into two minutes without notes, that is today's revision.</p>
+</header>
+
+<p class="note"><strong>How to use it.</strong> Cover the middle column. Read a topic, say your answer out loud, then uncover. The third column is where your evidence lives: an interview answer that ends with "and in my project I measured…" beats a textbook one. Fill the blanks with your own numbers; none are supplied here on purpose.</p>
+
+<h2 id="rust">Rust</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>Ownership and moves</td><td>Each value has one owner; assigning or passing by value moves it; the old name is unusable. No garbage collector needed.</td><td><a href="../lessons/0003-borrow-dont-take.html">3</a></td></tr>
+<tr><td>Borrowing</td><td><code>&amp;T</code> lends read access, <code>&amp;mut T</code> lends exclusive write access; many readers or one writer, checked at compile time.</td><td><a href="../lessons/0003-borrow-dont-take.html">3</a></td></tr>
+<tr><td><code>String</code> vs <code>&amp;str</code>, bytes vs chars</td><td>Owned buffer versus borrowed view; <code>.len()</code> is bytes, so character counts need <code>.chars()</code>.</td><td><a href="../lessons/0018-port-the-chunker-to-rust.html">18</a></td></tr>
+<tr><td><code>Result</code>, <code>Option</code>, <code>?</code></td><td>Failure and absence are values in the type; <code>?</code> returns the error early; nothing is thrown.</td><td><a href="../lessons/0004-load-json-or-fail-well.html">4</a></td></tr>
+<tr><td>Traits and generics</td><td>A trait is an interface a type implements explicitly; generics are compiled per concrete type. Used to swap a real classifier for a fake in tests.</td><td><a href="../lessons/0006-test-it-and-make-it-generic.html">6</a>, <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a></td></tr>
+<tr><td>Lifetimes</td><td>A name for how long a borrow is valid, so a returned reference cannot outlive its source.</td><td><a href="../lessons/0005-top-k-from-the-command-line.html">5</a></td></tr>
+<tr><td>Async and tokio</td><td>Futures are lazy and need a runtime to poll them; <code>.await</code> yields the thread; shared state goes in an <code>Arc</code>; counters are atomics.</td><td><a href="../lessons/0019-async-rust-and-an-embed-service.html">19</a>, <a href="../lessons/0038-load-test-and-metrics.html">38</a></td></tr>
+<tr><td>Error handling in services</td><td><code>thiserror</code> for typed errors; handlers map them to status codes instead of panicking.</td><td><a href="../lessons/0020-rerank-and-switch-python-over.html">20</a>, <a href="../lessons/0027-search-docs-over-mcp.html">27</a></td></tr>
+<tr><td>PyO3 and maturin</td><td>Rust compiled as a Python extension module; worth it for CPU-bound hot paths, shown by a parity test and a benchmark.</td><td><a href="../lessons/0017-call-rust-from-python.html">17</a>, <a href="../lessons/0018-port-the-chunker-to-rust.html">18</a></td></tr>
+<tr><td>"Why Rust here?"</td><td>Your benchmark: ____ times faster on ____, at the cost of ____. And where you chose not to use it.</td><td><a href="../lessons/0022-numbers-for-the-readme.html">22</a></td></tr>
+</table>
+<p>Sheets: <a href="rust-for-ts-developers.html">Rust for TypeScript developers</a>, <a href="rust-services-cheatsheet.html">Rust services</a>.</p>
+
+<h2 id="python">Python</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>Project tooling</td><td><code>uv</code> manages the interpreter, the virtual environment and the lock file; <code>pyproject.toml</code> is the <code>package.json</code>.</td><td><a href="../lessons/0002-embed-a-hundred-sentences.html">2</a></td></tr>
+<tr><td>Types and pydantic</td><td>Type hints are not enforced at runtime; pydantic models are, at the boundaries: requests, model replies, dataset rows.</td><td><a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">7</a>, <a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
+<tr><td>FastAPI</td><td>Typed request and response models, validation and docs for free; compare with Express plus zod.</td><td><a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">7</a></td></tr>
+<tr><td>Testing with fakes</td><td>Put the unrunnable dependency (model, network, clock, camera) behind a function or a parameter and replace it in tests.</td><td><a href="../lessons/0024-sql-and-search-tools.html">24</a>, <a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
+</table>
+<p>Sheet: <a href="python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<h2 id="rag">Retrieval-augmented generation</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>Embeddings and cosine</td><td>Text to a vector; similar meaning, similar direction; cosine compares direction and ignores length.</td><td><a href="../lessons/0002-embed-a-hundred-sentences.html">2</a>, <a href="../lessons/0003-borrow-dont-take.html">3</a></td></tr>
+<tr><td>Chunking</td><td>Split on structure first, cap the size, overlap so boundary sentences survive; size is a trade between precision and context.</td><td><a href="../lessons/0009-chunk-with-overlap.html">9</a></td></tr>
+<tr><td>Vector store</td><td>Approximate nearest-neighbour index plus payload; collection size, distance metric, what you store beside the vector.</td><td><a href="../lessons/0010-embed-and-store-in-qdrant.html">10</a></td></tr>
+<tr><td>Hybrid search</td><td>BM25 for exact terms, embeddings for paraphrase; each misses what the other finds.</td><td><a href="../lessons/0014-bm25-and-rank-fusion.html">14</a></td></tr>
+<tr><td>Reciprocal rank fusion</td><td>Sum of <code>1/(k + rank)</code> across lists; uses ranks, so no score calibration.</td><td><a href="../lessons/0014-bm25-and-rank-fusion.html">14</a></td></tr>
+<tr><td>Re-ranking</td><td>A bi-encoder embeds query and document separately (fast, precomputable); a cross-encoder reads the pair together (accurate, per-pair cost), so it runs only on the top candidates.</td><td><a href="../lessons/0015-rerank-with-a-cross-encoder.html">15</a></td></tr>
+<tr><td>Grounding and abstaining</td><td>Answer only from retrieved context, cite it, and say "I don't know" when it is not there.</td><td><a href="../lessons/0012-cite-or-say-i-dont-know.html">12</a></td></tr>
+<tr><td>recall@k and MRR</td><td>Was the evidence in the top k; how high was the first relevant result on average. Measured on a golden set before and after each change.</td><td><a href="../lessons/0013-golden-set-recall-and-mrr.html">13</a></td></tr>
+<tr><td>Faithfulness, answer relevance</td><td>Are the claims supported by the context; does the answer address the question. Judged by a model with a rubric, spot-checked by you.</td><td><a href="../lessons/0016-judge-faithfulness.html">16</a></td></tr>
+<tr><td>"RAG or fine-tune?"</td><td>RAG for knowledge that changes and must be cited; fine-tuning for behaviour and format on a narrow task. Theory for you: you built RAG and distilled a small model, and did not fine-tune an LLM. Say so.</td><td><a href="../lessons/0040-design-a-support-chatbot.html">40</a>, <a href="distillation-and-serving-cheatsheet.html#lora">sheet</a></td></tr>
+</table>
+<p>Your numbers: recall@5 ____ → ____, MRR ____ → ____, faithfulness ____. Sheet: <a href="rag-cheatsheet.html">RAG cheat sheet</a>.</p>
+
+<h2 id="agents">Agents, tools and MCP</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>Tool calling</td><td>The model returns a structured request; your code executes it and returns the result; the model never runs anything itself.</td><td><a href="../lessons/0023-a-tool-calling-loop.html">23</a></td></tr>
+<tr><td>The agent loop</td><td>Call model → run requested tools → append results → repeat until a final answer or a step limit.</td><td><a href="../lessons/0023-a-tool-calling-loop.html">23</a>, <a href="../lessons/0025-stop-confirm-and-structure.html">25</a></td></tr>
+<tr><td>Workflow vs agent</td><td>Fixed code path versus model-directed steps; prefer the simplest that works. Routing is a workflow.</td><td><a href="../lessons/0023-a-tool-calling-loop.html">23</a>, <a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
+<tr><td>Safe tools</td><td>Read-only by default, least privilege, human confirmation before writes, errors returned as values.</td><td><a href="../lessons/0024-sql-and-search-tools.html">24</a>, <a href="../lessons/0025-stop-confirm-and-structure.html">25</a></td></tr>
+<tr><td>MCP</td><td>An open protocol for exposing tools and context to model applications; a server declares tools, any client can call them; yours runs over stdio in Rust.</td><td><a href="../lessons/0026-an-mcp-server-in-rust.html">26</a>, <a href="../lessons/0028-connect-the-agent-to-mcp.html">28</a></td></tr>
+<tr><td>Prompt injection</td><td>Instructions hidden in data the model reads or hears. No complete fix: an allow-list per task, a taint flag after untrusted content, output checks, confirmed writes, attack cases in the evals.</td><td><a href="../lessons/0031-injected-speech-and-a-thumbs-up.html">31</a></td></tr>
+<tr><td>Confirmation on a second channel</td><td>A risky action is confirmed where the model and an attacker cannot write: a held thumbs-up, a button. A spoken or typed "yes" is on the attackable channel.</td><td><a href="../lessons/0031-injected-speech-and-a-thumbs-up.html">31</a></td></tr>
+<tr><td>Tracing and agent evals</td><td>Every run is a trace of spans with tokens and latency; a task suite on typed transcripts, with deterministic checks and a judge, runs in CI and its exit code gates the merge.</td><td><a href="../lessons/0030-trace-and-evaluate-the-agent.html">30</a></td></tr>
+</table>
+<p>Your numbers: pass rate ____ of 30, cost per task ____, p50 latency ____. Sheet: <a href="agents-and-mcp-cheatsheet.html">agents and MCP</a>.</p>
+
+<h2 id="voice">Voice</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>The pipeline</td><td>Microphone → endpointing → speech to text → agent → text to speech → speaker. Three models and your loop in the middle, each a span in the trace.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Endpointing</td><td>Deciding that the speaker has finished. A turn starts after a short run of loud frames and ends after a longer run of quiet ones; the hangover trades cut-off sentences against delay.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Time to first audio</td><td>What the user feels: end of speech to the first sound back. A sum of stages you can measure one by one; speaking sentence by sentence cuts it.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Barge-in</td><td>When the user speaks over the answer, playback stops and the server is told.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Pipeline vs speech-to-speech</td><td>One realtime model is faster to first audio; a pipeline keeps your loop, limits and confirmation in the middle. Say which you chose and why.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Attention gate</td><td>The microphone is used only while a small model says you face the screen: opens after 500 ms, closes after 2,000 ms, fails closed with hold-to-talk left.</td><td><a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
+</table>
+<p>Your numbers: time to first audio ____ ms (speech to text ____, agent ____, first speech ____).</p>
+
+<h2 id="distillation">Distillation and small models</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>Teacher and student</td><td>A large model labels data; a small model learns the labels and serves them cheaply and fast. The student cannot beat its teacher's labels.</td><td><a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
+<tr><td>Labels and audit</td><td>Structured output so every label fits the schema; 100 frames labelled by hand, blind, to measure the teacher before trusting it.</td><td><a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
+<tr><td>Leakage and group splits</td><td>Near-duplicate rows on both sides of a split inflate the test score; split by session (or user, or document), seeded, with a leak check. Test is never used for a choice.</td><td><a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
+<tr><td>Baselines</td><td>Majority class and a hand rule before any training; the model must beat both.</td><td><a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
+<tr><td>Metrics for a classifier</td><td>Accuracy hides rare classes; per-class precision and recall, macro-F1 and a confusion matrix do not.</td><td><a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a>, <a href="../lessons/0034-evaluate-and-read-the-errors.html">34</a></td></tr>
+<tr><td>What a layer computes</td><td>Weights times inputs plus bias, then ReLU; softmax on the last layer turns scores into probabilities. You wrote it in Python and in Rust.</td><td><a href="../lessons/0033-train-the-student.html">33</a>, <a href="../lessons/0036-the-forward-pass-in-rust.html">36</a></td></tr>
+<tr><td>Error analysis</td><td>Group wrong outputs by cause on val, read them, change the data, re-run; one change per run.</td><td><a href="../lessons/0034-evaluate-and-read-the-errors.html">34</a></td></tr>
+<tr><td>Quantisation</td><td>Fewer bits per weight after training: int8 with one scale per layer, <code>q = round(w / scale)</code>; about a quarter of the size; re-measure afterwards.</td><td><a href="../lessons/0035-quantise-and-publish.html">35</a></td></tr>
+<tr><td>Model card</td><td>What the labels mean, who is in the data, what it must not be used for, the numbers. Yours says it does not read emotion.</td><td><a href="../lessons/0035-quantise-and-publish.html">35</a></td></tr>
+<tr><td>LoRA (theory, not built)</td><td>Freeze the model; train a low-rank update per chosen weight matrix; a small fraction of the weights; mergeable afterwards. Used when a narrow text task needs behaviour a prompt cannot give at an acceptable cost.</td><td><a href="distillation-and-serving-cheatsheet.html#lora">sheet</a></td></tr>
+</table>
+<p>Your numbers: teacher against hand labels ____ %; student accuracy ____, macro-F1 ____; after int8 ____. Sheet: <a href="distillation-and-serving-cheatsheet.html">distillation and serving</a>.</p>
+
+<h2 id="serving">Serving, performance and cost</h2>
+<table>
+<tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
+<tr><td>Tokens</td><td>Models read and write tokens, roughly four characters of English each; limits, speed and price are all per token.</td><td><a href="../lessons/0011-ask-with-bedrock.html">11</a></td></tr>
+<tr><td>Streaming</td><td>Send output as it is made. It improves the time to the first token or the first audio, not the total time.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Real-time input</td><td>A WebSocket per client; latest wins, so stale frames are dropped and counted, not queued; a majority over recent frames stops the output flickering.</td><td><a href="../lessons/0037-stream-frames-over-a-websocket.html">37</a></td></tr>
+<tr><td>Throughput and latency</td><td>p50 and p95 under load, frames per second, the drop rate, and what limited yours.</td><td><a href="../lessons/0038-load-test-and-metrics.html">38</a></td></tr>
+<tr><td>Cost per 1,000 requests</td><td>Input tokens × input price + output tokens × output price; input usually dominates in RAG, so shrink context first.</td><td><a href="../lessons/0022-numbers-for-the-readme.html">22</a></td></tr>
+<tr><td>Small model in front of a large one</td><td>Route by confidence: the small model keeps what it is sure about. Three rows (large only, small only, routed) with cost, latency and agreement. Routing cannot catch sure-and-wrong.</td><td><a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
+<tr><td>Per-hour vs per-token</td><td>A hosted machine costs the same busy or idle; an API costs per call. The small model wins on narrow, high-volume work if the machine stays busy.</td><td><a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
+<tr><td>Shipping</td><td>Multi-stage Docker images, one Compose file, health checks, a cost cap on the demo.</td><td><a href="../lessons/0021-ship-with-docker-compose.html">21</a></td></tr>
+</table>
+<p>Your numbers: ____ frames/s, p95 ____ ms, dropped ____ %; one hour costs ____ (teacher), 0 (student), ____ (routed at ____).</p>
+
+<h2 id="design">System design answer, in order</h2>
+<table>
+<tr><th>#</th><th>Step</th><th>Minutes</th></tr>
+<tr><td>1</td><td>Clarify requirements and non-goals</td><td>4</td></tr>
+<tr><td>2</td><td>Estimate: users → messages → tokens → money and machines</td><td>4</td></tr>
+<tr><td>3</td><td>High-level architecture, request path then offline paths</td><td>6</td></tr>
+<tr><td>4</td><td>Deep dive: knowledge and retrieval</td><td>6</td></tr>
+<tr><td>5</td><td>Deep dive: actions, routing, human handover</td><td>6</td></tr>
+<tr><td>6</td><td>Evaluation, guardrails, observability</td><td>6</td></tr>
+<tr><td>7</td><td>Cost, failure modes, what ships first</td><td>5</td></tr>
+</table>
+<p>Worked example: <a href="../lessons/0040-design-a-support-chatbot.html">lesson 40</a>. Follow-ups to prepare: RAG or fine-tune; what changes on a voice channel; how to stop one user's data reaching another; how to A/B test a prompt; what happens when the model provider is down; how you would know quality dropped.</p>
+
+<h2 id="stories">Behavioural: STAR</h2>
+<table>
+<tr><th>Letter</th><th>One or two sentences on</th></tr>
+<tr><td>Situation</td><td>The project and the problem, concretely</td></tr>
+<tr><td>Task</td><td>What you specifically had to decide or deliver</td></tr>
+<tr><td>Action</td><td>What you did, first person, with the reasoning</td></tr>
+<tr><td>Result</td><td>A number, and what you would do differently</td></tr>
+</table>
+<p>Prompts and where to find each story in your own work are in <a href="../lessons/0041-ninety-day-retrieval.html">lesson 41</a>. Have four ready: a measurement that changed your mind, your longest bug, a trade-off you defend, something you got wrong first.</p>
+
+<h2 id="aws">AWS and the certification</h2>
+<p class="note udemy"><strong>Udemy:</strong> AWS-specific questions (Bedrock features and pricing modes, Guardrails, Knowledge Bases, Agents, SageMaker, responsible AI, security and governance) are covered by your AI Practitioner course, not by these lessons. For each managed service, prepare one sentence that maps it to what you built by hand: Knowledge Bases ↔ ragdocs, Bedrock Agents ↔ nod, model distillation ↔ mirror. Model customisation by fine-tuning is theory for you; say what it is and that you have not run it.</p>
+
+<h2 id="ask">Questions to ask them</h2>
+<ul>
+  <li>How do you evaluate a prompt or model change before it reaches users?</li>
+  <li>What does a trace of one request look like, and who reads them?</li>
+  <li>Which parts of the stack are Python, and where has that hurt?</li>
+  <li>What was the last quality regression, and how was it found?</li>
+</ul>
+
+<footer class="lesson-foot">
+  <p>Built from lessons 1 to 41. Sheets: <a href="rust-for-ts-developers.html">Rust</a>, <a href="python-for-ts-developers.html">Python</a>, <a href="rag-cheatsheet.html">RAG</a>, <a href="rust-services-cheatsheet.html">Rust services</a>, <a href="agents-and-mcp-cheatsheet.html">agents and MCP</a>, <a href="distillation-and-serving-cheatsheet.html">distillation and serving</a>. · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+</body>
+</html>

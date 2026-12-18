@@ -1,0 +1,592 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 36 · The forward pass in Rust</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 36 · Week 11, day 70 · about 45 minutes</div>
+  <h1>The forward pass in Rust</h1>
+  <p class="lede">Your student model is a JSON file with a few hundred numbers in it. Today a Rust program reads that file and classifies a frame, and a test proves it gives the same answer as Python to five decimal places.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Browser: landmarks</span><i>→</i>
+  <span>12 features</span><i>→</i>
+  <span class="now">Rust: model.json, forward pass</span><i>→</i>
+  <span>/predict and /ws</span><i>→</i>
+  <span>/metrics</span><i>→</i>
+  <span>Nod</span>
+</div>
+
+<p>Week 11 turns <code>model.json</code> from <a href="0035-quantise-and-publish.html">lesson 35</a> into a server that keeps up with a camera. Today the model sits behind a trait and runs from the command line. Tomorrow it gets an HTTP and WebSocket layer (<a href="0037-stream-frames-over-a-websocket.html">lesson 37</a>), then metrics and a load test (<a href="0038-load-test-and-metrics.html">lesson 38</a>). The pattern is the one from week 4: a trait, a fake, a real backend. In week 4 the real backend was a library. This time you write it, because the whole model is four small functions.</p>
+
+<p><strong>Your win today:</strong> <code>cargo run -- ../model.json ../data/parity.json</code> prints the same labels and probabilities as Python's <code>predict.py</code>, and <code>cargo test</code> proves it on 100 saved vectors to 1e-5.</p>
+
+<h2>1. The model is four functions</h2>
+
+<p>In <a href="0033-train-the-student.html">lesson 33</a> you saw what a layer computes and wrote it in Python. Nothing changes here except the language. One frame goes through these steps:</p>
+
+<ol>
+  <li><strong>Standardise.</strong> Subtract the training mean and divide by the training standard deviation, feature by feature. The model never saw raw features, so it must not see them now.</li>
+  <li><strong><code>dense</code>.</strong> For each output, multiply every input by a weight, add them up, add a bias. One row of <code>w</code> per output.</li>
+  <li><strong><code>relu</code>.</strong> Negative numbers become 0.</li>
+  <li><strong><code>dense</code> again</strong>, then <strong><code>softmax</code></strong>: five scores become five probabilities that add up to 1.</li>
+  <li><strong><code>argmax</code>.</strong> The position of the largest probability is the label.</li>
+</ol>
+
+<p><code>dense</code> is <code>dot</code> from <a href="0003-borrow-dont-take.html">lesson 3</a>, once per row. Side by side:</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>function dense(
+  w: number[][], b: number[], x: number[],
+): number[] {
+  return w.map((row, j) =&gt; dot(row, x) + b[j]);
+}</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>fn dense(
+    w: &amp;[Vec&lt;f32&gt;], b: &amp;[f32], x: &amp;[f32],
+) -&gt; Vec&lt;f32&gt; {
+    w.iter().zip(b).map(|(row, bias)| dot(row, x) + bias).collect()
+}</code></pre></div>
+</div>
+
+<p>Two differences matter. The Rust version borrows all three inputs as slices and owns only the <code>Vec</code> it returns, so calling it thirty times a second copies no weights. And <code>.zip(b)</code> walks the rows and the biases together, where TypeScript reaches for an index
+(<a href="https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.zip">std: Iterator::zip</a>).</p>
+
+<p class="note"><strong>Why "to 1e-5" and not "equal":</strong> a Python <code>float</code> is 64 bits. Your Rust code uses <code>f32</code>, which keeps about seven significant digits. The two programs do the same sums with different rounding, so the last digits differ. A parity test compares with a tolerance, as in <a href="0018-port-the-chunker-to-rust.html">lesson 18</a> you compared chunks exactly because text has no rounding.</p>
+
+<h2>2. serde turns the file into types, or refuses</h2>
+
+<p>You know <code>#[derive(Deserialize)]</code> from <a href="0004-load-json-or-fail-well.html">lesson 4</a>: the struct mirrors the JSON. New today is an <code>enum</code> for a field that may only hold certain strings.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>type Act = "relu" | "softmax";
+
+interface Layer {
+  w: number[][];
+  b: number[];
+  act: Act; // a promise, not a check
+}</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Act { Relu, Softmax }
+
+#[derive(Deserialize)]
+struct Layer {
+    w: Vec&lt;Vec&lt;f32&gt;&gt;,
+    b: Vec&lt;f32&gt;,
+    act: Act, // checked while parsing
+}</code></pre></div>
+</div>
+
+<p><code>JSON.parse</code> followed by <code>as Layer</code> checks nothing: a file with <code>"act": "tanh"</code> loads, and the bug appears later, somewhere else. serde reads the string <code>"relu"</code> into the variant <code>Act::Relu</code> (that is what <code>rename_all = "lowercase"</code> arranges) and fails the whole load on anything it does not know
+(<a href="https://serde.rs/container-attrs.html#rename_all">serde: container attributes</a>).</p>
+
+<p>serde checks the types. It cannot check that a layer with 16 outputs is followed by a layer with 16 inputs. You write that check yourself and run it once, at load. After that, a loaded model is known to be well formed, and the forward pass has nothing left to fail on. That is why <code>predict</code> will return a plain <code>Prediction</code> and not a <code>Result</code>.</p>
+
+<h2>3. The trait, the fake and the real one</h2>
+
+<pre><code>pub trait Classifier: Send + Sync {
+    fn predict(&amp;self, features: &amp;[f32]) -&gt; Prediction;
+}</code></pre>
+
+<p>This is <code>Embedder</code> from <a href="0019-async-rust-and-an-embed-service.html">lesson 19</a> with a new job. <code>Send + Sync</code> tells the compiler a classifier may be shared between threads, which the server needs tomorrow. Two types implement it. <code>MlpClassifier</code> runs your <code>model.json</code>. <code>FakeClassifier</code> is three rules you can read at a glance, and it can pretend to be slow. Every HTTP test, and the load test in lesson 38, runs on the fake, so they need no model file and their answers are known in advance.</p>
+
+<p>Today a <code>Box&lt;dyn Classifier&gt;</code> holds whichever one you asked for: a trait object with one owner
+(<a href="https://doc.rust-lang.org/book/ch18-02-trait-objects.html">Book 18.2</a>). Tomorrow it becomes an <code>Arc</code>, because many connections will share it.</p>
+
+<h2>Build it</h2>
+
+<p>Versions I ran this with: Rust 1.100.1, serde 1.0.230, serde_json 1.0.157. I have no camera, so my <code>model.json</code> is a stand-in: the same shape as yours (12 inputs, 16 hidden, 5 outputs), trained on made-up feature vectors. Your labels and probabilities will differ from mine. The shape of the output will not.</p>
+
+<ol class="steps">
+
+<li>
+<p>In <code>ai-engineer/mirror/</code>, create the crate and make sure the parity file from lesson 33 is there: 100 validation vectors, each with what <code>predict.py</code> said about it.</p>
+<pre><code>cargo new server --name mirror-server
+cd server
+cargo add serde --features derive
+cargo add serde_json
+cd ..
+uv run python -m mirror.predict --save-parity
+ls model.json data/parity.json</code></pre>
+</li>
+
+<li>
+<p>Create <code>server/src/nn.rs</code>. Three of the four functions are here. Read <code>relu</code> twice: it takes <code>&amp;mut [f32]</code> and changes the numbers where they are, as <code>normalize</code> did in lesson 3.</p>
+<pre><code>//! The forward pass: the four small functions a tiny neural network is made of.
+//! Every function borrows its numbers as slices and owns nothing.
+
+/// Multiply matching positions and add the results (lesson 3).
+fn dot(a: &amp;[f32], b: &amp;[f32]) -&gt; f32 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// One layer: for every row of `w`, dot(row, x) + that row's bias.
+/// `w` has one row per output and one column per input.
+pub fn dense(w: &amp;[Vec&lt;f32&gt;], b: &amp;[f32], x: &amp;[f32]) -&gt; Vec&lt;f32&gt; {
+    w.iter().zip(b).map(|(row, bias)| dot(row, x) + bias).collect()
+}
+
+/// Negative numbers become 0, in place.
+pub fn relu(x: &amp;mut [f32]) {
+    for v in x.iter_mut() {
+        *v = v.max(0.0);
+    }
+}
+// softmax goes here (step 3)
+
+/// The position of the largest value. The first one wins a tie.
+pub fn argmax(x: &amp;[f32]) -&gt; usize {
+    let mut best = 0;
+    for i in 1..x.len() {
+        if x[i] &gt; x[best] {
+            best = i;
+        }
+    }
+    best
+}</code></pre>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Write <code>softmax</code> between <code>relu</code> and <code>argmax</code>.</p>
+<pre><code>/// Scores of any size -&gt; probabilities that add up to 1.
+pub fn softmax(x: &amp;[f32]) -&gt; Vec&lt;f32&gt;</code></pre>
+<ul>
+  <li>The formula: each output is <code>exp(x[i])</code> divided by the sum of all the <code>exp</code> values.</li>
+  <li>First find the largest score and subtract it from every score before <code>exp</code>. The result is the same, because the common factor cancels in the division. Without it, <code>exp(1000.0)</code> is infinity in <code>f32</code> and the answer is <code>NaN</code>.</li>
+  <li>Floats have no <code>.max()</code> over an iterator, because of <code>NaN</code> (lesson 5). Fold instead: <code>x.iter().copied().fold(f32::NEG_INFINITY, f32::max)</code>.</li>
+  <li>Add these tests to the end of the file. All four must pass with <code>cargo test</code>.</li>
+</ul>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dense_is_rows_times_input_plus_bias() {
+        let w = vec![vec![1.0, 2.0], vec![0.0, -1.0], vec![0.5, 0.5]];
+        let out = dense(&amp;w, &amp;[10.0, 0.0, -1.0], &amp;[3.0, 4.0]);
+        assert_eq!(out, vec![21.0, -4.0, 2.5]);
+    }
+
+    #[test]
+    fn relu_zeroes_the_negatives_in_place() {
+        let mut x = vec![-2.0, 0.0, 3.5];
+        relu(&amp;mut x);
+        assert_eq!(x, vec![0.0, 0.0, 3.5]);
+    }
+
+    #[test]
+    fn softmax_adds_up_to_one_and_survives_big_scores() {
+        let p = softmax(&amp;[1000.0, 1001.0, 999.0]);
+        let total: f32 = p.iter().sum();
+        assert!((total - 1.0).abs() &lt; 1e-6, "sum was {total}");
+        assert!((p[1] - 0.66524096).abs() &lt; 1e-6, "p[1] was {}", p[1]);
+    }
+
+    #[test]
+    fn argmax_takes_the_first_of_a_tie() {
+        assert_eq!(argmax(&amp;[0.1, 0.7, 0.7, 0.2]), 1);
+    }
+}</code></pre>
+<details><summary>Compare with my version</summary>
+<pre><code>/// Scores of any size -&gt; probabilities that add up to 1.
+pub fn softmax(x: &amp;[f32]) -&gt; Vec&lt;f32&gt; {
+    // Subtracting the largest score first changes nothing in the result
+    // and keeps exp() from overflowing to infinity.
+    let top = x.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let exps: Vec&lt;f32&gt; = x.iter().map(|v| (v - top).exp()).collect();
+    let total: f32 = exps.iter().sum();
+    exps.iter().map(|e| e / total).collect()
+}</code></pre>
+</details>
+</li>
+
+<li>
+<p>Create <code>server/src/classifier.rs</code>: the trait, the fake, the file format, the check and the real forward pass. Find the five steps of section 1 in the last function.</p>
+<pre><code>//! What the server needs from a model, a fake that needs no file,
+//! and the real one: model.json loaded with serde.
+
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::nn::{argmax, dense, relu, softmax};
+
+/// How many numbers describe one frame (lesson 32).
+pub const N_FEATURES: usize = 12;
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Prediction {
+    pub label: String,
+    pub confidence: f32,
+    pub probs: Vec&lt;f32&gt;,
+}
+
+/// Anything that can turn one frame's features into a state.
+/// `Send + Sync`: safe to share between threads (lesson 19).
+pub trait Classifier: Send + Sync {
+    fn predict(&amp;self, features: &amp;[f32]) -&gt; Prediction;
+}
+
+pub const LABELS: [&amp;str; 5] = ["focused", "away", "down", "slouch", "absent"];
+
+/// Not a model: three rules you can read. `delay` lets it pretend to be slow.
+pub struct FakeClassifier {
+    pub delay: Duration,
+}
+
+impl Classifier for FakeClassifier {
+    fn predict(&amp;self, features: &amp;[f32]) -&gt; Prediction {
+        std::thread::sleep(self.delay);
+        let best = if features[11] &lt; 0.5 {
+            4 // face_seen is 0: nobody there
+        } else if features[0].abs() &gt; 0.25 {
+            1 // yaw: the head is turned
+        } else {
+            0
+        };
+        let mut probs = vec![0.025; LABELS.len()];
+        probs[best] = 0.9;
+        Prediction { label: LABELS[best].to_string(), confidence: 0.9, probs }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Act {
+    Relu,
+    Softmax,
+}
+
+#[derive(Debug, Deserialize)]
+struct Layer {
+    w: Vec&lt;Vec&lt;f32&gt;&gt;, // rows = outputs, columns = inputs
+    b: Vec&lt;f32&gt;,
+    act: Act,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelFile {
+    labels: Vec&lt;String&gt;,
+    mean: Vec&lt;f32&gt;,
+    std: Vec&lt;f32&gt;,
+    layers: Vec&lt;Layer&gt;,
+}
+
+/// The real classifier. If you hold one, its shapes have been checked.
+#[derive(Debug)]
+pub struct MlpClassifier {
+    model: ModelFile,
+}
+
+impl MlpClassifier {
+    pub fn load(path: &amp;str) -&gt; Result&lt;Self, String&gt; {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+        Self::from_json(&amp;text)
+    }
+
+    pub fn from_json(text: &amp;str) -&gt; Result&lt;Self, String&gt; {
+        let model: ModelFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        check(&amp;model)?;
+        Ok(Self { model })
+    }
+}
+
+/// Every shape mistake is caught here, once, so `predict` has nothing left to fail on.
+fn check(model: &amp;ModelFile) -&gt; Result&lt;(), String&gt; {
+    if model.mean.len() != N_FEATURES || model.std.len() != N_FEATURES {
+        return Err(format!("mean and std must have {N_FEATURES} values each"));
+    }
+    if model.std.iter().any(|s| *s == 0.0) {
+        return Err("std contains 0: dividing by it gives infinity".to_string());
+    }
+    let mut width = N_FEATURES; // how many numbers flow into the next layer
+    for (i, layer) in model.layers.iter().enumerate() {
+        if layer.w.len() != layer.b.len() {
+            return Err(format!("layer {i}: {} rows of w but {} biases", layer.w.len(), layer.b.len()));
+        }
+        if layer.w.iter().any(|row| row.len() != width) {
+            return Err(format!("layer {i}: every row of w must have {width} columns"));
+        }
+        width = layer.b.len();
+    }
+    match model.layers.last() {
+        Some(last) if last.act == Act::Softmax &amp;&amp; width == model.labels.len() =&gt; Ok(()),
+        Some(_) =&gt; Err(format!("the last layer must be softmax with {} outputs", model.labels.len())),
+        None =&gt; Err("the model has no layers".to_string()),
+    }
+}
+
+impl Classifier for MlpClassifier {
+    fn predict(&amp;self, features: &amp;[f32]) -&gt; Prediction {
+        assert_eq!(features.len(), N_FEATURES, "callers check the length first");
+        let m = &amp;self.model;
+        // Standardise with the TRAINING mean and std, exactly as train.py did.
+        let mut x: Vec&lt;f32&gt; =
+            features.iter().zip(&amp;m.mean).zip(&amp;m.std).map(|((v, mean), std)| (v - mean) / std).collect();
+        for layer in &amp;m.layers {
+            x = dense(&amp;layer.w, &amp;layer.b, &amp;x);
+            match layer.act {
+                Act::Relu =&gt; relu(&amp;mut x),
+                Act::Softmax =&gt; x = softmax(&amp;x),
+            }
+        }
+        let best = argmax(&amp;x);
+        Prediction { label: m.labels[best].clone(), confidence: x[best], probs: x }
+    }
+}</code></pre>
+<p>Three things to notice. <code>Some(last) if last.act == Act::Softmax &amp;&amp; …</code> is a <em>match guard</em>: a pattern with a condition (<a href="https://doc.rust-lang.org/book/ch19-03-pattern-syntax.html">Book 19.3</a>). <code>assert_eq!</code> in <code>predict</code> is for a mistake by the programmer, not by a user: the server checks the length before it calls. And <code>x</code> is one variable that is replaced layer after layer, so the loop works for a model with one layer (your logistic regression) or three.</p>
+</li>
+
+<li>
+<p>Add the tests to the end of <code>classifier.rs</code>. The first is the parity test. It reads the file Python wrote and compares every probability.</p>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Deserialize)]
+    struct Expected {
+        features: Vec&lt;f32&gt;,
+        label: String,
+        probs: Vec&lt;f32&gt;,
+    }
+
+    /// The parity test: Rust must agree with Python's predict.py on every saved vector.
+    #[test]
+    fn matches_python_on_every_saved_vector() {
+        let model = MlpClassifier::load("../model.json").expect("model.json should load");
+        let text = std::fs::read_to_string("../data/parity.json").expect("run `uv run python -m mirror.predict --save-parity` first");
+        let rows: Vec&lt;Expected&gt; = serde_json::from_str(&amp;text).unwrap();
+        assert_eq!(rows.len(), 100);
+
+        let mut worst = 0.0_f32;
+        for (i, row) in rows.iter().enumerate() {
+            let got = model.predict(&amp;row.features);
+            assert_eq!(got.label, row.label, "vector {i}: label differs");
+            for (g, want) in got.probs.iter().zip(&amp;row.probs) {
+                let diff = (g - want).abs();
+                assert!(diff &lt; 1e-5, "vector {i}: Rust {g}, Python {want}");
+                worst = worst.max(diff);
+            }
+        }
+        println!("largest difference over {} vectors: {worst:e}", rows.len());
+    }
+
+    #[test]
+    fn a_wrong_shape_is_refused_at_load() {
+        let text = r#"{"labels": ["a", "b"], "mean": [0, 0], "std": [1, 1],
+                       "layers": [{"w": [[1, 2], [3, 4]], "b": [0, 0], "act": "softmax"}]}"#;
+        let err = MlpClassifier::from_json(text).unwrap_err();
+        assert_eq!(err, "mean and std must have 12 values each");
+    }
+
+    #[test]
+    fn an_unknown_activation_is_refused_by_serde() {
+        let text = r#"{"labels": [], "mean": [], "std": [], "layers": [{"w": [], "b": [], "act": "tanh"}]}"#;
+        let err = MlpClassifier::from_json(text).unwrap_err();
+        assert!(err.contains("unknown variant `tanh`"), "got: {err}");
+    }
+
+    #[test]
+    fn the_fake_reads_yaw_and_face_seen() {
+        let fake = FakeClassifier { delay: Duration::ZERO };
+        let mut f = [0.0_f32; N_FEATURES];
+        assert_eq!(fake.predict(&amp;f).label, "absent");
+        f[11] = 1.0;
+        assert_eq!(fake.predict(&amp;f).label, "focused");
+        f[0] = -0.4;
+        assert_eq!(fake.predict(&amp;f).label, "away");
+    }
+}</code></pre>
+<p><code>cargo test</code> runs from the crate folder, which is why the paths start with <code>../</code>.</p>
+</li>
+
+<li>
+<p>Replace <code>server/src/main.rs</code> with a small command-line program.</p>
+<pre><code>mod classifier;
+mod nn;
+
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use classifier::{Classifier, FakeClassifier, MlpClassifier};
+
+/// One row of parity.json. The file has more fields; serde skips what we do not name.
+#[derive(Deserialize)]
+struct Row {
+    features: Vec&lt;f32&gt;,
+}
+
+fn classify_file(model_path: &amp;str, vectors_path: &amp;str) -&gt; Result&lt;(), String&gt; {
+    // Box&lt;dyn Trait&gt;: one owner, type chosen at run time.
+    let classifier: Box&lt;dyn Classifier&gt; = if model_path == "fake" {
+        Box::new(FakeClassifier { delay: Duration::ZERO })
+    } else {
+        Box::new(MlpClassifier::load(model_path)?)
+    };
+    let text = std::fs::read_to_string(vectors_path).map_err(|e| format!("{vectors_path}: {e}"))?;
+    let rows: Vec&lt;Row&gt; = serde_json::from_str(&amp;text).map_err(|e| e.to_string())?;
+
+    let start = Instant::now();
+    let predictions: Vec&lt;_&gt; = rows.iter().map(|row| classifier.predict(&amp;row.features)).collect();
+    let took = start.elapsed();
+
+    for p in &amp;predictions {
+        let probs: Vec&lt;String&gt; = p.probs.iter().map(|x| format!("{x:.4}")).collect();
+        println!("{:&lt;8} {:.4}  [{}]", p.label, p.confidence, probs.join(" "));
+    }
+    eprintln!("{} vectors in {:?}: {:?} each", rows.len(), took, took / rows.len() as u32);
+    Ok(())
+}
+
+fn main() {
+    let args: Vec&lt;String&gt; = std::env::args().skip(1).collect();
+    let result = match args.as_slice() {
+        [model, vectors] =&gt; classify_file(model, vectors),
+        _ =&gt; Err("usage: mirror-server &lt;model.json | fake&gt; &lt;parity.json&gt;".to_string()),
+    };
+    if let Err(err) = result {
+        eprintln!("error: {err}");
+        std::process::exit(1);
+    }
+}</code></pre>
+<p><code>match args.as_slice()</code> with the pattern <code>[model, vectors]</code> is a <em>slice pattern</em>: it matches only when there are exactly two arguments, and names them in the same breath
+(<a href="https://doc.rust-lang.org/reference/patterns.html#slice-patterns">Rust Reference: slice patterns</a>). It does the work of <code>if (args.length === 2)</code> followed by two lines of destructuring. Tomorrow a second arm, <code>[model]</code>, starts the server.</p>
+</li>
+
+<li>
+<p>Run the tests, then the program.</p>
+<pre><code>cd server
+cargo test
+cargo test matches_python -- --nocapture
+cargo run -- ../model.json ../data/parity.json</code></pre>
+<span class="cap">My run (stand-in model; the second command's extra line, then the first five of 100 lines)</span>
+<pre class="out"><code>test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+largest difference over 100 vectors: 2.0861626e-7
+
+focused  0.5845  [0.5845 0.3717 0.0030 0.0402 0.0006]
+away     0.5470  [0.0998 0.5470 0.0154 0.3163 0.0216]
+down     0.8832  [0.0215 0.0912 0.8832 0.0017 0.0025]
+slouch   0.9131  [0.0431 0.0328 0.0078 0.9131 0.0032]
+absent   0.9924  [0.0002 0.0037 0.0035 0.0002 0.9924]
+100 vectors in 569.299µs: 5.692µs each</code></pre>
+<p>I printed the same 100 lines from my Python forward pass and ran <code>diff</code> on the two outputs: no difference at four decimals. The largest gap anywhere was 0.0000002, which is <code>f32</code> against <code>f64</code> and nothing else. Now try <code>cargo run --release</code> with the same arguments. Mine:</p>
+<pre class="out"><code>100 vectors in 27.497µs: 274ns each</code></pre>
+<p>About 0.3 microseconds a frame. A camera gives you a frame every 33,000 microseconds. Remember this number: in lesson 38 it tells you where the time does <em>not</em> go.</p>
+</li>
+
+<li>
+<p>Try the fake, which needs no model, and the two failures.</p>
+<pre><code>cargo run -- fake ../data/parity.json
+cargo run -- ../model.json
+cargo run -- nope.json ../data/parity.json</code></pre>
+<span class="cap">My run (first two lines of the fake, then the two errors)</span>
+<pre class="out"><code>focused  0.9000  [0.9000 0.0250 0.0250 0.0250 0.0250]
+away     0.9000  [0.0250 0.9000 0.0250 0.0250 0.0250]
+error: usage: mirror-server &lt;model.json | fake&gt; &lt;parity.json&gt;
+error: nope.json: No such file or directory (os error 2)</code></pre>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>In <code>predict</code>, replace the standardising expression with a plain copy, so the model gets raw features:</p>
+
+<pre><code>let mut x: Vec&lt;f32&gt; = features.to_vec();</code></pre>
+
+<p><strong>Before you run anything,</strong> decide: does <code>cargo run -- ../model.json ../data/parity.json</code> crash, print nonsense like <code>NaN</code>, or print something that looks fine? And what does <code>cargo test</code> say?</p>
+
+<details>
+<summary>Run both and compare</summary>
+<pre class="out"><code>focused  0.5919  [0.5919 0.1688 0.2047 0.0266 0.0080]
+focused  0.5723  [0.5723 0.1391 0.2452 0.0345 0.0088]
+down     0.4729  [0.3876 0.1261 0.4729 0.0088 0.0046]
+focused  0.4956  [0.4956 0.1415 0.2636 0.0847 0.0146]
+down     0.2497  [0.2337 0.2490 0.2497 0.1845 0.0832]</code></pre>
+<pre class="err"><code>thread 'classifier::tests::matches_python_on_every_saved_vector' (41216) panicked at src/classifier.rs:159:17:
+vector 0: Rust 0.5918853, Python 0.5844801</code></pre>
+<p>No crash and no <code>NaN</code>. It prints tidy probabilities that add up to 1, and on my vectors 72 of the 100 labels are wrong: everything became "focused" or "down". The program cannot know. Only a comparison with the reference can, and the parity test stopped at the very first vector. This bug has a name, <em>training-serving skew</em>: the serving code prepares its input differently from the training code. It is the most common way a model that scored well offline does badly live, and you will guard against it a second time tomorrow, when the browser computes the features. Put the line back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Why does <code>softmax</code> subtract the largest score before calling <code>exp</code>?</p>
+    <button>It makes the probabilities larger</button>
+    <button>It sorts the scores first</button>
+    <button>It stops <code>exp</code> from overflowing</button>
+    <button>It removes the negative scores</button>
+    <p class="explain">The result is unchanged, because the common factor cancels. But <code>exp</code> of a large <code>f32</code> is infinity, and infinity divided by infinity is <code>NaN</code>.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p><code>model.json</code> has a layer with <code>"act": "tanh"</code>. What happens?</p>
+    <button>Loading fails with an error</button>
+    <button>Loading works, predicting then panics</button>
+    <button>The layer is silently skipped</button>
+    <button>The compiler rejects the file</button>
+    <p class="explain">serde cannot turn <code>"tanh"</code> into a variant of <code>Act</code>, so <code>from_json</code> returns <code>Err</code> before any <code>MlpClassifier</code> exists. The compiler never sees the file; this is a check at run time, done once.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Why does <code>predict</code> return a <code>Prediction</code> and not a <code>Result</code>?</p>
+    <button>Traits cannot return a <code>Result</code></button>
+    <button>Arithmetic on floats never fails</button>
+    <button>The caller ignores errors anyway</button>
+    <button>Shapes were checked at load</button>
+    <p class="explain">Every way the forward pass could go wrong is a shape mistake, and <code>check</code> rules those out when the file is loaded. What is left cannot fail, so the type says so.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 19: what does <code>Send + Sync</code> on the trait promise?</p>
+    <button>Calls finish within a deadline</button>
+    <button>Sharing between threads is safe</button>
+    <button>Values are copied when sent</button>
+    <button>Methods may be called asynchronously</button>
+    <p class="explain">Retrieval from <a href="0019-async-rust-and-an-embed-service.html">lesson 19</a>: <code>Send</code> means a value may move to another thread, <code>Sync</code> means several threads may use it at once. Tomorrow every connection shares one classifier, and the compiler will insist on both.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Get all eight tests passing on <strong>your</strong> <code>model.json</code> and note the largest difference the parity test prints. If it fails, do not loosen the tolerance. Print the vector, run it through <code>predict.py</code> by hand and find the step where the two part ways. The usual causes: a transposed <code>w</code>, or a mean and std that were not the training ones.</li>
+  <li>Write one test with a model small enough to do on paper: two inputs, one layer, two outputs, weights you choose. Work out the two probabilities by hand first. This is the test that tells you which side is wrong when parity fails.</li>
+  <li>Load the quantised file too. <code>model.q8.json</code> from lesson 35 has <code>w_q</code> (integers) and <code>scale</code> where the float file has <code>w</code>, and the weights come back as <code>w_q * scale</code>. Give <code>MlpClassifier</code> a second constructor for it and run the parity vectors through both. Write down how far the quantised probabilities are from the float ones, and whether any label changes.</li>
+  <li>Record the release-build time per frame in <code>RUNS.md</code>, next to the time <code>predict.py</code> takes for the same 100 vectors.</li>
+  <li><strong>Done when:</strong> the Rust CLI agrees with <code>predict.py</code> on all 100 vectors, your hand-worked test passes, and both numbers are written down.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://doc.rust-lang.org/book/ch18-02-trait-objects.html">Section 18.2 of <em>The Rust Programming Language</em></a>, on trait objects. You have now used one three times (<code>Embedder</code>, the MCP tools, <code>Classifier</code>), and the chapter explains what the <code>dyn</code> costs and when a generic is the better choice.</p>
+
+<p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (trait objects, serde), <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the parity test fails, send me the one line it prints; the vector number and the two values usually say which step is wrong. Next is <a href="0037-stream-frames-over-a-websocket.html">lesson 37: stream frames over a WebSocket</a>.</p>
+  <p><button class="mark-done" data-lesson="0036">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

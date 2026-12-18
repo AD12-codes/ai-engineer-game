@@ -8,6 +8,10 @@
 //   node tools/verify-content.mjs cert       only the cert bank
 import { loadAll } from "../server/content.mjs";
 import { grade, tool } from "../server/runner.mjs";
+import { checkLab, smokeTest } from "../server/lab.mjs";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 
 const args = process.argv.slice(2);
 const content = loadAll();
@@ -52,6 +56,26 @@ async function checkLesson(id) {
     else if (sol.tests.length < 3) fail(where, `only ${sol.tests.length} tests; write at least 3`);
     else console.log(`  ok   ${where} solution passes ${sol.tests.length} tests`);
     if (sol.tests.some((t) => t.doc === t.name.replace(/_/g, " "))) fail(where, "every test needs a one-sentence doc (docstring in Python, /// above the fn in Rust)");
+
+    if (c.lab) {
+      if (c.kind !== "python") fail(where, "only a python challenge can carry a lab");
+      const bad = checkLab(c.lab);
+      bad.forEach((m) => fail(where, m));
+      if (!bad.length && c.kind === "python") {
+        const dir = await mkdtemp(path.join(os.tmpdir(), "aeg-lab-"));
+        try {
+          for (const [name, code] of [["solution", c.solution], ["starter", c.starter]]) {
+            const f = path.join(dir, `${name}.py`);
+            await writeFile(f, code);
+            const err = await smokeTest(f, c.lab);
+            // The starter may raise NotImplementedError from the learner's part, but must define the entry.
+            if (name === "solution" && err) fail(where, `LAB ${err}`.slice(0, 900));
+            if (name === "starter" && /could not load/.test(err)) fail(where, `LAB starter must define ${c.lab.entry}: ${err}`.slice(0, 900));
+          }
+          console.log(`  ok   ${where} lab (${c.lab.instrument}, ${c.lab.steps.length} steps) runs on sample frames`);
+        } finally { await rm(dir, { recursive: true, force: true }); }
+      }
+    }
 
     const st = await grade(c, c.starter);
     if (st.stage !== "tests") fail(where, `STARTER must compile/load so the learner sees failing tests, not a crash [${st.stage}] ${st.error}`.slice(0, 1200));

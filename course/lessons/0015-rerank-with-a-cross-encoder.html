@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 15 · Rerank with a cross-encoder</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 15 · Week 3, day 17 · about 35 minutes</div>
+  <h1>Rerank with a cross-encoder</h1>
+  <p class="lede">Hybrid search is good at getting the right chunk into the top 20. Today a second, slower model reads the question and each candidate together and decides which five deserve to reach the prompt.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Question</span><i>→</i>
+  <span>Vector + BM25</span><i>→</i>
+  <span>Fuse, keep 20</span><i>→</i>
+  <span class="now">Cross-encoder rerank</span><i>→</i>
+  <span>Top k</span><i>→</i>
+  <span>Answer</span>
+</div>
+
+<p>Recall@5 tells you whether the evidence reached the model. When the evidence sits at rank 9, it was retrieved and still lost. The cheap retrievers have done their part; what is missing is a better judge for a short list. This is the standard two-stage design: retrieve wide and cheap, rerank narrow and careful.</p>
+
+<p><strong>Your win today:</strong> <code>"mode": "hybrid_rerank"</code> works in <code>/search</code>, the eval table gets its third row, and you know what the extra accuracy costs in milliseconds.</p>
+
+<h2>1. Two ways to compare a question and a passage</h2>
+
+<p>The embedding model you have used since week 1 is a <em>bi-encoder</em>. It turns the question into a vector and each passage into a vector, separately, and the two only meet as a cosine. That is why it is fast: passage vectors are computed once at indexing time. It is also why it is blunt: the model never reads the question and the passage side by side.</p>
+
+<p>A <em>cross-encoder</em> takes the pair as one input and outputs one relevance score. It can match "how long do I have to complain" against "within 30 days" because it sees both at once. The price is that nothing can be computed ahead: one model run per pair, at query time. The Sentence-BERT paper gives the scale of that cost when you compare everything with everything: "Finding the most similar pair in a collection of 10,000 sentences requires about 50 million inference computations" (<a href="https://arxiv.org/abs/1908.10084">Reimers and Gurevych, 2019</a>). So you never run it over the corpus, only over the 20 candidates.</p>
+
+<p>The model here is a small MiniLM cross-encoder trained on the MS MARCO passage ranking task (<a href="https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2">model card</a>), which fastembed runs through ONNX, with no PyTorch install (<a href="https://github.com/qdrant/fastembed">fastembed README</a>). Its scores are raw model outputs: they can be negative and have no fixed range. Only their order means anything.</p>
+
+<h2>2. One function, same order out as in</h2>
+
+<p>The reranker sits behind one function, like the embedder and the model:</p>
+
+<pre><code>rerank(query: str, documents: list[str]) -&gt; list[float]</code></pre>
+
+<p>It returns one score per document <strong>in the order the documents came in</strong>. Sorting is the caller's job. That detail is a contract: in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service will implement the same function over HTTP, and Python will not need to change.</p>
+
+<p>Sorting one list by the values of another is a zip and a key function.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const ranked = pool
+  .map((r, i) =&gt; ({ r, s: scores[i] }))
+  .sort((a, b) =&gt; b.s - a.s);</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>ranked = sorted(
+    zip(scores, pool),
+    key=lambda pair: -pair[0])</code></pre></div>
+</div>
+
+<p><code>lambda</code> is an arrow function limited to a single expression. <code>sorted</code> takes a <code>key</code> that maps each item to the value to sort by, where JavaScript takes a comparator of two items. Negating the score sorts descending.</p>
+
+<h2>Build it</h2>
+
+<p>The pipeline code and tests were run with a fake reranker. The real cross-encoder needs a model download from Hugging Face that I could not do, so step 1's command has no pasted output.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>ragdocs/rerank.py</code>. fastembed is already installed.</p>
+<pre><code>from functools import lru_cache
+
+RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
+
+
+@lru_cache(maxsize=1)
+def _model():
+    from fastembed.rerank.cross_encoder import TextCrossEncoder
+
+    return TextCrossEncoder(RERANK_MODEL)
+
+
+def rerank(query: str, documents: list[str]) -&gt; list[float]:
+    """One relevance score per document, in the same order as the input."""
+    return [float(score) for score in _model().rerank(query, documents)]</code></pre>
+<p>Try it:</p>
+<pre><code>uv run python -c '
+from ragdocs.rerank import rerank
+print(rerank("when can I go to the ombudsman",
+             ["Lockers are rented yearly.", "Escalate to the ombudsman after 30 days."]))'</code></pre>
+<p>The first run downloads the model (about 80 MB). You should get a list of two floats with the second clearly higher than the first.</p>
+</li>
+
+<li>
+<p>In <code>models.py</code>, finish the mode: <code>Mode = Literal["vector", "hybrid", "hybrid_rerank"]</code>. In <code>pipeline.py</code>, change the import to <code>from ragdocs import embedder, llm, rerank as reranker, store</code> and add a field to <code>Pipeline</code> below <code>generate</code>:</p>
+<pre><code>    rerank: Callable[[str, list[str]], list[float]] = reranker.rerank</code></pre>
+<p>Now write the last part of <code>search</code> yourself. At the moment it ends with <code>return results[:k]</code>. Replace that line so that:</p>
+<ul>
+  <li>mode <code>"hybrid"</code> still returns <code>results[:k]</code>;</li>
+  <li>otherwise the first <code>self.candidates</code> fused results are the pool;</li>
+  <li><code>self.rerank</code> is called once, with the query and the pool's texts;</li>
+  <li>the pool is sorted by reranker score, highest first, and the top <code>k</code> are returned;</li>
+  <li>each returned result carries the reranker score in <code>score</code>. <code>result.model_copy(update={"score": s})</code> makes a changed copy of a pydantic model.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>    def search(self, query: str, k: int = 5, mode: Mode = "vector") -&gt; list[SearchResult]:
+        vector = self.embed([query])[0]
+        if mode == "vector":
+            return store.search(self.client, vector, k)
+
+        dense = store.search(self.client, vector, self.candidates)
+        lexical = [chunk for chunk, _ in self.bm25().search(query, self.candidates)]
+        by_id: dict[str, Chunk] = {chunk.chunk_id: chunk for chunk in [*lexical, *dense]}
+        fused = rrf([[c.chunk_id for c in dense], [c.chunk_id for c in lexical]])
+        results = [
+            SearchResult(**{**by_id[chunk_id].model_dump(), "score": score})
+            for chunk_id, score in fused
+        ]
+        if mode == "hybrid":
+            return results[:k]
+
+        pool = results[: self.candidates]
+        scores = self.rerank(query, [result.text for result in pool])
+        ranked = sorted(zip(scores, pool), key=lambda pair: -pair[0])
+        return [result.model_copy(update={"score": score}) for score, result in ranked[:k]]</code></pre>
+</details>
+</li>
+
+<li>
+<p>Add a fake to <code>tests/fakes.py</code>. It scores a document by how many of the query's words it contains.</p>
+<pre><code>def fake_rerank(query: str, documents: list[str]) -&gt; list[float]:
+    words = set(query.lower().split())
+    return [float(len(words &amp; set(doc.lower().split()))) for doc in documents]</code></pre>
+<p><code>words &amp; set(...)</code> is set intersection. In <code>tests/conftest.py</code>, import <code>fake_rerank</code> and pass <code>rerank=fake_rerank</code> when building the <code>Pipeline</code>. Then add this test to <code>tests/test_pipeline.py</code>:</p>
+<pre><code>def test_all_modes_return_k_results(pipeline):
+    for mode in ("vector", "hybrid", "hybrid_rerank"):
+        assert len(pipeline.search("gold loan value", k=3, mode=mode)) == 3</code></pre>
+<pre><code>uv run pytest -q tests/test_pipeline.py::test_all_modes_return_k_results</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>1 passed in 0.06s</code></pre>
+<p>The <code>file::test_name</code> form runs a single test. Run the whole suite as well; everything should still pass.</p>
+</li>
+
+<li>
+<p>Measure the third mode on your corpus and compare it with the two rows you have:</p>
+<pre><code>uv run python -m eval.run_eval --mode hybrid_rerank --k 5</code></pre>
+<p>Watch MRR more than recall@5 here. A reranker cannot find evidence that is not among the 20 candidates, but it should move evidence it does receive towards rank 1.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>The <code>key=</code> in the sort looks optional: tuples sort by their first element anyway, so <code>sorted(zip(scores, pool), reverse=True)</code> should do the same. Save this as <code>try_sort.py</code>. <strong>Before you run it,</strong> predict what the two <code>print</code> lines show. Note that two of the scores are equal.</p>
+
+<pre><code>from ragdocs.models import SearchResult
+
+
+def result(n: int) -&gt; SearchResult:
+    return SearchResult(chunk_id=f"d#{n}", doc_id="d", title="t", source="s", text="x", score=0.0)
+
+
+pool = [result(0), result(1), result(2)]
+scores = [2.0, 5.0, 2.0]
+
+ranked = sorted(zip(scores, pool), key=lambda pair: -pair[0])
+print([r.chunk_id for _, r in ranked])
+
+ranked = sorted(zip(scores, pool), reverse=True)
+print([r.chunk_id for _, r in ranked])</code></pre>
+
+<details>
+<summary>Then run <code>uv run python try_sort.py</code> and compare</summary>
+<pre class="err"><code>['d#1', 'd#0', 'd#2']
+Traceback (most recent call last):
+TypeError: '&lt;' not supported between instances of 'SearchResult' and 'SearchResult'</code></pre>
+<p>The first sort works. The second crashes, but only because of the tie: when two first elements are equal, Python compares the second elements to break it, and two <code>SearchResult</code> objects have no <code>&lt;</code>. With real reranker scores a tie is rare, so this bug can pass every manual test and then take down a request in production. With <code>key=</code>, only the score is ever compared, and equal scores keep their original order because Python's sort is stable.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="0">
+    <p>Why is the cross-encoder run on 20 candidates and not on every chunk in the corpus?</p>
+    <button>Each pair costs one run</button>
+    <button>It accepts only twenty inputs</button>
+    <button>Its scores drift when scaled</button>
+    <button>Qdrant cannot store its output</button>
+    <p class="explain">Nothing can be precomputed: the score depends on the question and the passage together, so cost grows with the number of candidates at query time.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>In what order does <code>rerank(query, documents)</code> return its scores?</p>
+    <button>Highest score first, then descending</button>
+    <button>Lowest score first, then ascending</button>
+    <button>Same order as the documents</button>
+    <button>Grouped by the source document</button>
+    <p class="explain">One score per input document, position for position. The caller sorts. The Rust <code>/rerank</code> endpoint in week 4 keeps the same contract.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>The evidence for a question is not among the 20 fused candidates. What can the reranker do about it?</p>
+    <button>Fetch it from Qdrant</button>
+    <button>Nothing, it only reorders</button>
+    <button>Raise its score manually</button>
+    <button>Ask BM25 for more</button>
+    <p class="explain">Reranking reorders what retrieval found. Recall of the candidate stage is the ceiling; raise <code>candidates</code> if evidence is being cut off there.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>From lesson 14: in reciprocal rank fusion, what does a document's score depend on?</p>
+    <button>Its cosine and BM25 scores</button>
+    <button>Its length and its title</button>
+    <button>Its chunk id and source</button>
+    <button>Its rank in each list</button>
+    <p class="explain">From <a href="0014-bm25-and-rank-fusion.html">lesson 14</a>: the sum of 1 / (60 + rank). Fusion uses ranks only; the reranker is the first stage since BM25 that looks at the text again.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Save the report as <code>eval/results/hybrid_rerank.json</code> and add the third row to the README table.</li>
+  <li>Measure latency per mode. Write <code>scripts/time_modes.py</code>: for 20 golden questions and each mode, time <code>pipeline.search</code> with <code>time.perf_counter</code> and print the median in milliseconds. Add a latency column to the table. Skip the first call of each mode, which loads a model or builds the index.</li>
+  <li>Try <code>candidates</code> at 10, 20 and 50 for <code>hybrid_rerank</code> and record MRR and median latency for each. Pick the setting you can defend and write one sentence on why.</li>
+  <li>Set <code>ASK_MODE</code> in <code>.env</code> to the mode with the best trade-off, restart the API, and ask three questions that used to fail.</li>
+  <li>Note the median rerank time. It is the number the Rust service in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> has to beat.</li>
+  <li><strong>Done when:</strong> the README table has three rows with recall@5, MRR and median latency, all from the same golden set, and <code>/ask</code> runs in the mode you chose.</li>
+</ul>
+
+<p class="note"><strong>Heads-up for week 4:</strong> the Rust library you will use in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> does not ship this exact reranker model. That lesson has you switch both sides to a model both libraries support and re-measure, so keep today's numbers labelled with the model name.</p>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is the Sentence Transformers guide <a href="https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html">Retrieve &amp; Re-Rank</a>, written by the people who trained the model you are using. It covers the same two-stage pipeline.</p>
+
+<p>The three modes and the rerank contract are on the <a href="../reference/rag-cheatsheet.html#hybrid">RAG cheat sheet</a>. <code>lambda</code>, <code>sorted</code> and <code>zip</code> are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me your three-row table when it exists; reading it together is the best interview practice in this project. Next is <a href="0016-judge-faithfulness.html">lesson 16: judge the answers themselves for faithfulness and relevance</a>.</p>
+  <p><button class="mark-done" data-lesson="0015">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

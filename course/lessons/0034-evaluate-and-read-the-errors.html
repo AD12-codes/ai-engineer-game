@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 34 · Evaluate and read the errors</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 34 · Week 9, day 60 · about 40 minutes</div>
+  <h1>Evaluate and read the errors</h1>
+  <p class="lede">Your student is right on about four val frames in five. The score table says how often it is wrong. It does not say why, or what to do on Monday. Today you build the tool that does, and use it to decide how the data changes.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Capture, label, split</span><i>→</i>
+  <span>Train the student</span><i>→</i>
+  <span class="now">Read the errors</span><i>→</i>
+  <span>Quantise + publish</span><i>→</i>
+  <span>Rust server</span><i>→</i>
+  <span>Nod's attention gate</span>
+</div>
+
+<p>Next week has three days for "more sessions, relabel, run 2". Without today those days turn into trying settings until a number moves. With it you walk in with a short list: record this kind of session, relabel these frames, look hard at this feature. On a dataset of 900 frames, the data is almost always the cheaper thing to fix.</p>
+
+<p><strong>Your win today:</strong> an <code>errors</code> command that puts every wrong val frame in exactly one category and prints a list of data changes, and an <code>ANALYSIS.md</code> with three changes for week 10, each tied to the group it should shrink.</p>
+
+<p class="note"><strong>Honest label.</strong> Every command was run for real on the synthetic stand-in data from lesson 32, with a script standing in for you at the audit page. The categories and counts are from that data. I have not seen your errors and will not guess them.</p>
+
+<h2>1. Which file you are allowed to read</h2>
+
+<p>Reading wrong frames and then changing the data is a choice made from those frames. If you read errors on test, the test set has shaped the model and its number stops being an estimate of anything (the rule from <a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a>). So error analysis happens on <strong>val only</strong>. Test is scored once, at the end of next week, and not opened.</p>
+
+<p>Know how small val is. It is one session, one day. The logistic regression that scored 0.580 on my val session scored 0.818 on my test session when I scored test once at the very end. Neither number is "the" accuracy. One session tells you about one day, which is the strongest argument for recording more of them.</p>
+
+<h2>2. Reading a confusion matrix</h2>
+
+<p>Here is the student from <a href="0033-train-the-student.html">lesson 33</a> on val, from my stand-in data:</p>
+
+<pre class="out"><code>model.val: n=157  accuracy=0.815  macro_f1=0.830
+             prec recall     f1    n   focus  away  down slouc absen
+  focused    0.71   0.95   0.81   43      41     1     0     1     0
+  away       0.95   0.53   0.68   40       9    21    10     0     0
+  down       0.73   1.00   0.84   27       0     0    27     0     0
+  slouch     0.95   0.71   0.82   28       8     0     0    20     0
+  absent     1.00   1.00   1.00   19       0     0     0     0    19</code></pre>
+
+<p>Rows are the teacher's label, columns are what the student said. Read one row at a time.</p>
+
+<ul>
+  <li><strong>Along a row is recall.</strong> The <code>away</code> row: 40 frames, 21 found, 9 called <code>focused</code>, 10 called <code>down</code>. Recall 21 / 40 = 0.53. The student misses half the times you look away.</li>
+  <li><strong>Down a column is precision.</strong> The <code>away</code> column: 1 + 21 = 22 calls, 21 right. Precision 0.95. When it does say <code>away</code>, believe it.</li>
+  <li><strong>Pairs, not totals.</strong> "<code>away</code> is weak" is not a finding. "<code>away</code> is called <code>down</code> ten times and <code>focused</code> nine times" is two findings with different causes.</li>
+</ul>
+
+<p>Which side matters depends on the use. In week 12 Nod opens its microphone while Mirror says <code>focused</code>. A frame wrongly called <code>focused</code> means Nod listens when you had turned away, so the <code>focused</code> <em>column</em> (precision 0.71 here) is the one to watch for that feature.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> confusion matrix, precision, recall and F1 are exam topics by name. Watch the section on model evaluation metrics in your AI Practitioner course; you now have your own matrix to read while you do.</p>
+
+<h2>3. The teacher sees pixels, the student sees geometry</h2>
+
+<p>A wrong frame means the student disagreed with the teacher. That can happen for five different reasons, and each one has a different fix. The tool checks them in this order and stops at the first that applies, so every frame lands in one group and the counts add up.</p>
+
+<table>
+<tr><th>Category</th><th>Test</th><th>What it means</th><th>Data change</th></tr>
+<tr><td><code>landmarks_failed</code></td><td><code>face_seen</code> is 0 and the teacher did not say <code>absent</code></td><td>The teacher saw a person. The face model did not, so eight of twelve numbers are zero.</td><td>Fix a feature</td></tr>
+<tr><td><code>teacher_wrong</code></td><td>You labelled the frame by hand and disagree with the teacher</td><td>The student was marked wrong against a wrong answer.</td><td>Relabel</td></tr>
+<tr><td><code>not_in_training_data</code></td><td>Some feature is more than 3 standard deviations from the train mean</td><td>The frame shows something no training session contains.</td><td>Record sessions that contain it</td></tr>
+<tr><td><code>borderline_pose</code></td><td>The top two probabilities are within 0.2, or the teacher's own confidence was <code>low</code></td><td>The pose sits between two states. Student or teacher was unsure.</td><td>More frames near that border; sharper definition</td></tr>
+<tr><td><code>geometry_gap</code></td><td>None of the above</td><td>Clear landmarks, familiar numbers, a confident student, a confident teacher, and they disagree.</td><td>Read the frames</td></tr>
+</table>
+
+<p>The last row is the one this project is about. The teacher labelled a <em>picture</em>. It can see a curved back, a phone in your hand, eyes that have moved while the head has not. The student gets twelve numbers, and none of them holds any of that. When the label depends on something the features do not carry, no amount of training closes the gap. You have three honest moves: add a feature that carries it, change the definition so the label depends only on what the features can see, or accept the errors and say so in the model card. This is a property of distilling from pixels to geometry, not a bug in your code.</p>
+
+<p>Notice that not one row says "train longer" or "try another setting".</p>
+
+<p>Counting and grouping use two standard-library types (<a href="https://docs.python.org/3/library/collections.html">collections</a>):</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const groups = new Map&lt;string, Entry[]&gt;();
+if (!groups.has(cat)) groups.set(cat, []);
+groups.get(cat)!.push(entry);</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>groups = defaultdict(list)
+groups[cat].append(entry)
+Counter(pairs).most_common(3)</code></pre></div>
+</div>
+
+<p><code>defaultdict(list)</code> makes the empty list the first time a key is touched. <code>Counter.most_common(3)</code> gives the three most frequent items with their counts.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p><code>mirror/errors.py</code>. You write <code>category</code>.</p>
+<pre><code>"""Put every wrong val frame in one category and turn the counts into data changes."""
+import argparse
+import json
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from mirror.audit import HAND_FILE, LABELS_FILE, REVIEW_FILE, load_states
+from mirror.features import FEATURE_NAMES
+from mirror.predict import Prediction, load_model, predict
+from mirror.score import read_jsonl
+
+FACE_SEEN = FEATURE_NAMES.index("face_seen")
+FAR = 3.0     # standard deviations from the training mean
+CLOSE = 0.2   # gap between the two highest probabilities
+
+CHANGES = {
+    "landmarks_failed": "Fix a feature: these frames have no face points, so eight of twelve numbers are zero.",
+    "teacher_wrong": "Relabel: your hand label disagrees with the teacher. Fix data/labels.jsonl, then check train too.",
+    "not_in_training_data": "Record sessions that contain this: a feature is far outside anything in train.",
+    "borderline_pose": "Record more frames near the border of this pair, and sharpen the definition in the prompt.",
+    "geometry_gap": "Read these frames: the teacher saw something the twelve numbers do not carry.",
+}
+
+
+def z_scores(model: dict, features: list[float]) -&gt; list[float]:
+    return [(f - m) / s for f, m, s in zip(features, model["mean"], model["std"])]
+
+
+def analyse(rows: list[dict], model: dict, hand: dict[str, str], confidence: dict[str, str]) -&gt; dict[str, list[dict]]:
+    groups = defaultdict(list)
+    for row in rows:
+        pred = predict(model, row["features"])
+        cat = category(row, pred, model, hand.get(row["id"]), confidence.get(row["id"], "high"))
+        if cat != "ok":
+            z = z_scores(model, row["features"])
+            far = max(range(len(z)), key=lambda i: abs(z[i]))
+            groups[cat].append({"id": row["id"], "pair": f"{row['label']} -&gt; {pred.label}",
+                                "confidence": pred.confidence, "far": f"{FEATURE_NAMES[far]} z={z[far]:+.1f}"})
+    return groups
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--model", type=Path, default=Path("model.json"))
+    parser.add_argument("--to-review", action="store_true", help="write the wrong frames to data/review.json")
+    args = parser.parse_args()
+
+    model = load_model(args.model)
+    rows = read_jsonl(Path("data/val.jsonl"))  # val only. Never test.
+    hand = load_states(HAND_FILE)
+    confidence = {row["id"]: row["confidence"] for row in read_jsonl(LABELS_FILE)}
+    groups = analyse(rows, model, hand, confidence)
+    wrong = sum(len(g) for g in groups.values())
+
+    if args.to_review:
+        ids = sorted(e["id"] for g in groups.values() for e in g if e["id"] not in hand)
+        REVIEW_FILE.write_text(json.dumps(ids))
+        raise SystemExit(f"wrote {len(ids)} ids to {REVIEW_FILE}; label them at /audit, then delete the file")
+
+    print(f"{wrong} of {len(rows)} val frames wrong, {sum(e['id'] in hand for g in groups.values() for e in g)} of them hand-checked")
+    for cat, entries in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        pairs = Counter(e["pair"] for e in entries).most_common(3)
+        print(f"\n{len(entries):3}  {cat}   " + ", ".join(f"{p} x{n}" for p, n in pairs))
+        for e in entries[:3]:
+            print(f"       {e['id']}  {e['pair']:18} p={e['confidence']:.2f}  {e['far']}")
+    print("\nData changes, biggest group first:")
+    for cat, entries in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        pair = Counter(e["pair"] for e in entries).most_common(1)[0][0]
+        feature = Counter(e["far"].split()[0] for e in entries).most_common(1)[0][0]
+        print(f"  [{len(entries):2}] {cat} (mostly {pair}; {feature}): {CHANGES[cat]}")</code></pre>
+<p>Now write, above <code>analyse</code>:</p>
+<pre><code>def category(row: dict, pred: Prediction, model: dict, hand: str | None, teacher_confidence: str) -&gt; str</code></pre>
+<ul>
+  <li><code>row</code> is one line of <code>val.jsonl</code>. <code>hand</code> is your label for that frame, or <code>None</code> if you never labelled it.</li>
+  <li>Return <code>"ok"</code> when the prediction matches the teacher's label.</li>
+  <li>Otherwise apply the table in section 3, top to bottom, and return the first category that fits. Use <code>z_scores</code>, <code>FAR</code> and <code>CLOSE</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def category(row: dict, pred: Prediction, model: dict, hand: str | None, teacher_confidence: str) -&gt; str:
+    """One category per frame: the first rule that applies."""
+    if pred.label == row["label"]:
+        return "ok"
+    if row["features"][FACE_SEEN] == 0.0 and row["label"] != "absent":
+        return "landmarks_failed"
+    if hand is not None and hand != row["label"]:
+        return "teacher_wrong"
+    if max(abs(z) for z in z_scores(model, row["features"])) &gt; FAR:
+        return "not_in_training_data"
+    top_two = sorted(pred.probs, reverse=True)[:2]
+    if top_two[0] - top_two[1] &lt; CLOSE or teacher_confidence == "low":
+        return "borderline_pose"
+    return "geometry_gap"</code></pre>
+<p>The order matters. A frame with no face also has features far from the mean, and it must be counted as a landmark failure, not as "not in training data". First match wins.</p>
+</details>
+</li>
+
+<li>
+<p>Run it on the student.</p>
+<pre><code>uv run python -m mirror.errors</code></pre>
+<span class="cap">Expected shape (stand-in data)</span>
+<pre class="out"><code>29 of 157 val frames wrong, 5 of them hand-checked
+
+ 11  not_in_training_data   away -&gt; down x9, slouch -&gt; focused x2
+       s02/0027  away -&gt; down       p=0.65  roll z=+4.7
+       s02/0029  away -&gt; down       p=0.55  roll z=+4.4
+       s02/0031  away -&gt; down       p=0.55  roll z=+4.4
+
+  8  borderline_pose   slouch -&gt; focused x4, away -&gt; focused x2, away -&gt; down x1
+       s02/0035  slouch -&gt; focused  p=0.43  shoulder_slope z=+2.2
+       s02/0037  slouch -&gt; focused  p=0.40  shoulder_slope z=+2.3
+       s02/0046  slouch -&gt; focused  p=0.74  eye_open_right z=+1.0
+
+  8  geometry_gap   away -&gt; focused x7, slouch -&gt; focused x1
+       s02/0036  slouch -&gt; focused  p=0.48  shoulder_slope z=+2.2
+       s02/0076  away -&gt; focused    p=0.51  roll z=-1.0
+       s02/0077  away -&gt; focused    p=0.59  eye_open_left z=+0.5
+
+  1  teacher_wrong   slouch -&gt; focused x1
+       s02/0063  slouch -&gt; focused  p=0.39  head_forward z=+1.1
+
+  1  landmarks_failed   focused -&gt; away x1
+       s02/0149  focused -&gt; away    p=0.99  face_seen z=-2.3
+
+Data changes, biggest group first:
+  [11] not_in_training_data (mostly away -&gt; down; roll): Record sessions that contain this: a feature is far outside anything in train.
+  [ 8] borderline_pose (mostly slouch -&gt; focused; shoulder_slope): Record more frames near the border of this pair, and sharpen the definition in the prompt.
+  [ 8] geometry_gap (mostly away -&gt; focused; shoulder_slope): Read these frames: the teacher saw something the twelve numbers do not carry.
+  [ 1] teacher_wrong (mostly slouch -&gt; focused; head_forward): Relabel: your hand label disagrees with the teacher. Fix data/labels.jsonl, then check train too.
+  [ 1] landmarks_failed (mostly focused -&gt; away; face_seen): Fix a feature: these frames have no face points, so eight of twelve numbers are zero.</code></pre>
+<p>Each example line shows the frame, the pair (teacher's label, then the student's), the student's confidence, and the feature furthest from the train mean with its z-score. Only 5 of the 29 wrong frames have a hand label, because the audit sample was spread over all sessions. So <code>teacher_wrong</code> is almost empty, and that is not because the teacher was right.</p>
+</li>
+
+<li>
+<p>Label the wrong frames yourself, blind. <code>--to-review</code> writes their ids to a file that the audit page from lesson 32 picks up in place of its usual sample. The page still shows no labels: not the teacher's, not the student's.</p>
+<pre><code>uv run python -m mirror.errors --to-review
+uv run uvicorn mirror.capture:app --port 8020     # label at http://localhost:8020/audit, then Ctrl+C
+rm data/review.json
+uv run python -m mirror.errors</code></pre>
+<span class="cap">Expected shape (stand-in data)</span>
+<pre class="out"><code>wrote 24 ids to data/review.json; label them at /audit, then delete the file</code></pre>
+<pre class="out"><code>29 of 157 val frames wrong, 29 of them hand-checked
+
+ 11  not_in_training_data   away -&gt; down x9, slouch -&gt; focused x2
+       s02/0027  away -&gt; down       p=0.65  roll z=+4.7
+       s02/0029  away -&gt; down       p=0.55  roll z=+4.4
+       s02/0031  away -&gt; down       p=0.55  roll z=+4.4
+
+  8  geometry_gap   away -&gt; focused x7, slouch -&gt; focused x1
+       s02/0036  slouch -&gt; focused  p=0.48  shoulder_slope z=+2.2
+       s02/0076  away -&gt; focused    p=0.51  roll z=-1.0
+       s02/0077  away -&gt; focused    p=0.59  eye_open_left z=+0.5
+
+  5  teacher_wrong   slouch -&gt; focused x4, focused -&gt; slouch x1
+       s02/0037  slouch -&gt; focused  p=0.40  shoulder_slope z=+2.3
+       s02/0046  slouch -&gt; focused  p=0.74  eye_open_right z=+1.0
+       s02/0058  slouch -&gt; focused  p=0.50  head_forward z=+1.1
+
+  4  borderline_pose   away -&gt; focused x2, slouch -&gt; focused x1, away -&gt; down x1
+       s02/0035  slouch -&gt; focused  p=0.43  shoulder_slope z=+2.2
+       s02/0081  away -&gt; down       p=0.43  roll z=+1.7
+       s02/0118  away -&gt; focused    p=0.39  shoulder_slope z=-0.9
+
+  1  landmarks_failed   focused -&gt; away x1
+       s02/0149  focused -&gt; away    p=0.99  face_seen z=-2.3
+
+Data changes, biggest group first:
+  [11] not_in_training_data (mostly away -&gt; down; roll): Record sessions that contain this: a feature is far outside anything in train.
+  [ 8] geometry_gap (mostly away -&gt; focused; shoulder_slope): Read these frames: the teacher saw something the twelve numbers do not carry.
+  [ 5] teacher_wrong (mostly slouch -&gt; focused; head_forward): Relabel: your hand label disagrees with the teacher. Fix data/labels.jsonl, then check train too.
+  [ 4] borderline_pose (mostly away -&gt; focused; shoulder_slope): Record more frames near the border of this pair, and sharpen the definition in the prompt.
+  [ 1] landmarks_failed (mostly focused -&gt; away; face_seen): Fix a feature: these frames have no face points, so eight of twelve numbers are zero.</code></pre>
+<p>Five frames moved into <code>teacher_wrong</code>, four of them the same pair: the teacher said <code>slouch</code>, you and the student both said <code>focused</code>. That is the pair the audit in lesson 32 flagged. The student was right and was being marked down for it.</p>
+</li>
+
+<li>
+<p>Now read. Open the pictures for at least the three example frames in every group (<code>data/raw/s02/0027.jpg</code> and so on), and all of them in the biggest two. Then fill in <code>ANALYSIS.md</code>. Here is how I would read my own stand-in output, to show the shape of the reasoning:</p>
+<table>
+<tr><th>Group</th><th>Count</th><th>What I see</th><th>Change for week 10</th></tr>
+<tr><td><code>not_in_training_data</code></td><td>11</td><td>All have <code>roll</code> more than four standard deviations out. The val session has stretches with the head tilted, chin on a hand. No train session has that.</td><td>Record two sessions that include leaning on a hand, in every state.</td></tr>
+<tr><td><code>geometry_gap</code></td><td>8</td><td>Seven are <code>away</code> called <code>focused</code> with ordinary numbers. To settle from the pictures: is the head barely turned, or did only the eyes move?</td><td>If the head barely turned: record more small turns. If only the eyes moved: change the definition, since no feature sees eyes.</td></tr>
+<tr><td><code>teacher_wrong</code></td><td>5</td><td>Four are <code>slouch</code> against my <code>focused</code>.</td><td>Sharpen the <code>slouch</code> sentence in the prompt, relabel, and audit that pair in train too.</td></tr>
+</table>
+<p>Then one more check that needs no tool. Lesson 33 found that logistic regression leaned on <code>face_size</code>. The feature is there so the model can know how far away you are, and it turned into a shortcut. That is a "fix a feature" finding even though no category caught it for the MLP: record sessions at clearly different distances, so that distance stops lining up with any one state.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>You now have hand labels for every wrong val frame, and some of them disagree with the teacher. Score the student again, using your label wherever you gave one. <strong>Before you run it,</strong> decide: does accuracy go up, down or stay the same? And is the new number more honest than the old one?</p>
+
+<pre><code>from pathlib import Path
+
+from mirror.audit import HAND_FILE, load_states
+from mirror.predict import load_model, predict
+from mirror.score import read_jsonl, score
+
+rows = read_jsonl(Path("data/val.jsonl"))
+hand = load_states(HAND_FILE)
+model = load_model(Path("model.json"))
+pred = [predict(model, row["features"]).label for row in rows]
+teacher = [row["label"] for row in rows]
+fixed = [hand.get(row["id"], row["label"]) for row in rows]  # your label where you gave one
+
+print(f"hand labels on val: {sum(row['id'] in hand for row in rows)}")
+print(f"gold labels changed: {sum(a != b for a, b in zip(teacher, fixed))}")
+print(f"accuracy against the teacher: {score(teacher, pred)['accuracy']:.3f}")
+print(f"accuracy after the fixes:     {score(fixed, pred)['accuracy']:.3f}")</code></pre>
+
+<details>
+<summary>Then run <code>uv run python</code> on it and compare</summary>
+<pre class="out"><code>hand labels on val: 39
+gold labels changed: 6
+accuracy against the teacher: 0.815
+accuracy after the fixes:     0.854</code></pre>
+<p>Up by four points, and the model did not change. Fixing a wrong gold label is right, so the new number is closer to the truth about those six frames. But look at <em>which</em> frames you checked: almost only the ones the student got wrong. A frame where the teacher was wrong and the student copied the mistake is still being counted as correct, because you never looked at it. You have removed errors that hurt the score and left the ones that help it. The honest version is to hand-label val without regard to what the student said: all 157 frames take about ten minutes at the audit page. Put that on next week's list, and report the number against your own labels next to the number against the teacher's.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="3">
+    <p>You read thirty wrong <em>test</em> frames, then record a new session to fix what you saw. What has happened to the test score?</p>
+    <button>It became more reliable</button>
+    <button>Nothing changed at all</button>
+    <button>It needs more frames</button>
+    <button>It stopped being honest</button>
+    <p class="explain">The test set has now steered a choice about the data, so the model has been fitted to it by hand. Its score no longer estimates how the model does on days it has never met.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The student's <code>away</code> class has precision 0.95 and recall 0.53. Which sentence is true?</p>
+    <button>When it says away, it is usually right</button>
+    <button>It finds nearly every frame that is away</button>
+    <button>Half of its away calls are false alarms</button>
+    <button>It never confuses away with any other state</button>
+    <p class="explain">Precision is about the calls it makes: 95% of them are right. Recall is about the frames that exist: it finds only 53% of them. High precision with low recall is a cautious model.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>A wrong frame has <code>face_seen = 0.0</code> and the teacher said <code>away</code>. Which category does it get?</p>
+    <button><code>teacher_wrong</code></button>
+    <button><code>landmarks_failed</code></button>
+    <button><code>borderline_pose</code></button>
+    <button><code>geometry_gap</code></button>
+    <p class="explain">It is the first test in the list: the teacher saw a person and the face model found none. Its features are also far from the mean, which is why this test must run before the others.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>In <a href="0013-golden-set-recall-and-mrr.html">lesson 13</a> you built a golden set and a recall script before you changed retrieval. Which habit is the same today?</p>
+    <button>Train longer before measuring anything</button>
+    <button>Tune settings on test data</button>
+    <button>Fix the measurement, then improve</button>
+    <button>Trust the largest model's labels</button>
+    <p class="explain">Lesson 13, spaced retrieval: the scorer and the data it runs on come first, and get checked, before any attempt to raise the number. Today's relabelling is the same move, applied to the gold labels.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li><strong>Day 60.</strong> Run <code>errors</code> on your own model, review the wrong frames blind, and read the pictures. Fill in <code>ANALYSIS.md</code> with at least three rows: group, count, what you see, the change.</li>
+  <li><strong>Day 60.</strong> Hand-label all of val at the audit page (put every val id in <code>data/review.json</code>), then report two accuracies: against the teacher and against you.</li>
+  <li><strong>Day 60.</strong> Add <code>tests/test_errors.py</code>: one made-up frame per category, and one that could fit two categories to pin down the order.</li>
+  <li><strong>Next week, days 63 to 65.</strong> Do the changes: record the sessions your list asks for, relabel, run <code>mirror.dataset</code> and the training runs again with one change at a time, and run <code>errors</code> again to see whether each group shrank. On day 65, and only then, score majority, rule and your final model on <code>data/test.jsonl</code> with <code>mirror.score --gold data/test.jsonl</code>, once, and put that table in the README.</li>
+  <li><strong>Done when:</strong> <code>ANALYSIS.md</code> has three changes, each naming a group and a count, and none of them is a model setting.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The scikit-learn guide to <a href="https://scikit-learn.org/stable/modules/model_evaluation.html#precision-recall-f-measure-metrics">precision, recall and F-measures</a> is the primary source for section 2; it defines each number and shows the multi-class averages, of which macro is the one you use.</p>
+
+<p>The <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a> lists the five error categories and their fixes.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a group is large and you cannot name its cause, or the pictures in one group have nothing in common, send me the report and three frame ids and we will read them together. Next is <a href="0035-quantise-and-publish.html">lesson 35: quantise and publish</a>, on day 66, after your data changes.</p>
+  <p><button class="mark-done" data-lesson="0034">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script>
+<script src="../assets/progress.js"></script>
+</body>
+</html>

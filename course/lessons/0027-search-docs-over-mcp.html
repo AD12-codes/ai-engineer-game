@@ -1,0 +1,386 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 27 · Search docs over MCP</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 27 · Week 7, days 43 to 44 · about 45 minutes</div>
+  <h1>Search docs over MCP</h1>
+  <p class="lede">The hello server becomes useful: one tool calls your ragdocs service over HTTP, one searches files on disk, and every failure has a name and a message a model can act on.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Nod agent (Python)</span><i>→</i>
+  <span>MCP client</span><i>→</i>
+  <span>stdin / stdout</span><i>→</i>
+  <span class="now">docs-mcp: search_docs, find_files</span><i>→</i>
+  <span>ragdocs /search</span>
+</div>
+
+<p>Yesterday's server had no state and could not fail. Real tools hold connections and fail constantly: ragdocs is down, <code>k</code> is 99, the glob pattern is broken. This lesson covers two days: steps 1 to 3 and 5 on day 43, the rest on day 44.</p>
+
+<p><strong>Your win today:</strong> you type a <code>tools/call</code> line for <code>search_docs</code> and get passages from your own corpus back through Rust, and three deliberately bad calls each return a one-line explanation instead of a crash.</p>
+
+<h2>1. State lives in the struct</h2>
+
+<p><code>DocsServer</code> now has fields: an HTTP client, the ragdocs URL and a root folder. Tool methods read them through <code>&amp;self</code>. The struct derives <code>Clone</code>, which is cheap: <code>reqwest::Client</code> keeps its connection pool behind a shared pointer, and its documentation recommends creating one client and reusing it (<a href="https://docs.rs/reqwest/latest/reqwest/struct.Client.html">reqwest::Client</a>). It is the <code>Arc</code> idea from <a href="0019-async-rust-and-an-embed-service.html">lesson 19</a>, already done for you.</p>
+
+<h2>2. Errors are an enum, and thiserror writes the boilerplate</h2>
+
+<p>In TypeScript you would make a class per failure and <code>throw</code>. In Rust the failures of one module are the variants of one enum, and functions return it in a <code>Result</code>. The <code>thiserror</code> crate derives the two things an error type needs: a human-readable message (<code>#[error("...")]</code>) and conversions from other error types (<code>#[from]</code>) (<a href="https://docs.rs/thiserror/latest/thiserror/">thiserror</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>class BadK extends Error {
+  constructor(public k: number) {
+    super(`k must be 1..20, got ${k}`);
+  }
+}
+class HttpError extends Error {}
+
+try { await search(q, k); }
+catch (e) {
+  if (e instanceof BadK) { /* ... */ }
+}</code></pre>
+</div>
+<div><span class="cap">Rust</span>
+<pre><code>#[derive(Debug, Error)]
+enum ToolError {
+    #[error("k must be 1..20, got {0}")]
+    BadK(u32),
+    #[error("could not reach ragdocs: {0}")]
+    Http(#[from] reqwest::Error),
+}
+
+if let Err(ToolError::BadK(k)) =
+    search(q, k).await { /* ... */ }</code></pre>
+</div>
+</div>
+
+<p><code>#[from]</code> is what makes <code>?</code> pleasant. When a line ends in <code>.send().await?</code> and fails with a <code>reqwest::Error</code>, the <code>?</code> operator converts it into <code>ToolError::Http</code> on the way out, because the derive wrote <code>impl From&lt;reqwest::Error&gt; for ToolError</code> (<a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2</a>).</p>
+
+<h2>3. At the tool boundary, an error becomes text</h2>
+
+<p>The MCP specification separates protocol errors from tool execution errors, which are "reported in tool results with <code>isError: true</code>" and cover API failures and invalid input (<a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP specification: tools</a>). In rmcp 3.12 a tool method that returns <code>Result&lt;String, String&gt;</code> does exactly that: <code>Ok</code> becomes normal content, <code>Err</code> becomes content with <code>isError: true</code>. So the inner functions return <code>Result&lt;_, ToolError&gt;</code>, which tests can match on, and the thin tool method converts with <code>.map_err(|e| e.to_string())</code>.</p>
+
+<h2>Build it</h2>
+
+<p>Versions used: rmcp 3.12.0, reqwest 0.13.5, thiserror 2.0.21, globset 0.4.22, walkdir 2.5.1, tempfile 3.27.0. Output below is from real runs; ragdocs was a local stand-in that answers <code>POST /search</code> in the P1 contract with canned passages. On 2026-12-18 I ran everything on this page again with cargo 1.100.1, where <code>cargo add</code> gave rmcp 3.16.0 and walkdir 3.1.1: the code compiled unchanged and the replies were the same.</p>
+
+<ol class="steps">
+
+<li>
+<p>In <code>rust/docs-mcp/</code>:</p>
+<pre><code>cargo add reqwest --no-default-features --features json
+cargo add thiserror globset walkdir
+cargo add --dev tempfile</code></pre>
+<p>Without reqwest's default features there is no TLS: ragdocs is plain HTTP on localhost, and the build is much faster. For an <code>https://</code> URL, add the <code>rustls</code> feature.</p>
+</li>
+
+<li>
+<p>Create <code>src/error.rs</code>.</p>
+<pre><code>use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum ToolError {
+    #[error("k must be between 1 and 20, got {0}")]
+    BadK(u32),
+
+    #[error("could not reach ragdocs: {0}")]
+    Http(#[from] reqwest::Error),
+
+    #[error("ragdocs answered with HTTP {0}")]
+    Status(u16),
+
+    #[error("bad glob pattern: {0}")]
+    Pattern(#[from] globset::Error),
+}</code></pre>
+</li>
+
+<li>
+<p>Create <code>src/ragdocs.rs</code>. The request struct borrows its strings (<code>&amp;'a str</code>) because it only lives for one call; the response structs own theirs. serde ignores JSON fields you do not list, such as <code>doc_id</code>.</p>
+<pre><code>use serde::{Deserialize, Serialize};
+
+use crate::error::ToolError;
+
+#[derive(Serialize)]
+struct SearchRequest&lt;'a&gt; {
+    query: &amp;'a str,
+    k: u32,
+    mode: &amp;'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchResponse {
+    results: Vec&lt;Hit&gt;,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Hit {
+    pub chunk_id: String,
+    pub title: String,
+    pub source: String,
+    pub text: String,
+    pub score: f32,
+}
+
+pub async fn search(
+    http: &amp;reqwest::Client,
+    base_url: &amp;str,
+    query: &amp;str,
+    k: u32,
+) -&gt; Result&lt;Vec&lt;Hit&gt;, ToolError&gt; {
+    if !(1..=20).contains(&amp;k) {
+        return Err(ToolError::BadK(k));
+    }
+    let body = SearchRequest { query, k, mode: "hybrid" };
+    let response = http
+        .post(format!("{base_url}/search"))
+        .json(&amp;body)
+        .send()
+        .await?;
+    if !response.status().is_success() {
+        return Err(ToolError::Status(response.status().as_u16()));
+    }
+    let parsed: SearchResponse = response.json().await?;
+    Ok(parsed.results)
+}</code></pre>
+<p>Now write <code>pub fn render(hits: &amp;[Hit]) -> String</code> in the same file. Requirements: <code>"No results."</code> for an empty slice; otherwise, per hit, a first line <code>[n] title (chunk_id) score=0.91</code> (numbered from 1, score with two decimals), a line <code>source: URL</code>, then the text; one blank line between hits and none at the end.</p>
+<details><summary>Compare with my version</summary>
+<pre><code>pub fn render(hits: &amp;[Hit]) -&gt; String {
+    if hits.is_empty() {
+        return "No results.".to_string();
+    }
+    let mut out = String::new();
+    for (i, hit) in hits.iter().enumerate() {
+        out.push_str(&amp;format!(
+            "[{}] {} ({}) score={:.2}\nsource: {}\n{}\n\n",
+            i + 1,
+            hit.title,
+            hit.chunk_id,
+            hit.score,
+            hit.source,
+            hit.text
+        ));
+    }
+    out.trim_end().to_string()
+}</code></pre>
+</details>
+</li>
+
+<li>
+<p>Create <code>src/files.rs</code>. The pattern is matched against each path <em>relative to the root</em>, and only paths found by walking the root are ever considered. A pattern such as <code>../*</code> therefore matches nothing: there is no code path that looks outside.</p>
+<pre><code>use std::path::Path;
+
+use globset::Glob;
+use walkdir::WalkDir;
+
+use crate::error::ToolError;
+
+const MAX_MATCHES: usize = 50;
+
+pub fn find_files(root: &amp;Path, pattern: &amp;str) -&gt; Result&lt;Vec&lt;String&gt;, ToolError&gt; {
+    let matcher = Glob::new(pattern)?.compile_matcher();
+    let mut found = Vec::new();
+    for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(relative) = entry.path().strip_prefix(root) else {
+            continue;
+        };
+        if matcher.is_match(relative) {
+            found.push(relative.display().to_string());
+        }
+    }
+    found.sort();
+    found.truncate(MAX_MATCHES);
+    Ok(found)
+}</code></pre>
+<p><code>Glob::new(pattern)?</code> uses the second <code>#[from]</code>. <code>let Ok(x) = ... else { continue; };</code> is let-else: bind on success, otherwise leave.</p>
+</li>
+
+<li>
+<p>Replace <code>src/main.rs</code>. Keep your <code>use</code> lines from yesterday and add <code>mod error; mod files; mod ragdocs;</code> at the top, plus <code>use std::path::PathBuf;</code> and <code>use std::time::Duration;</code>.</p>
+<pre><code>#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct SearchDocsArgs {
+    /// What to look for, in plain words.
+    query: String,
+    /// How many passages to return (1 to 20). Defaults to 5.
+    #[serde(default = "default_k")]
+    k: u32,
+}
+
+fn default_k() -&gt; u32 {
+    5
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct FindFilesArgs {
+    /// A glob such as "*.json" or "clean/*2024*".
+    pattern: String,
+}
+
+#[derive(Clone)]
+struct DocsServer {
+    http: reqwest::Client,
+    ragdocs_url: String,
+    root: PathBuf,
+}
+
+#[tool_router]
+impl DocsServer {
+    #[tool(
+        description = "Search the document corpus. Returns numbered passages with title, chunk id and source URL.",
+        annotations(read_only_hint = true)
+    )]
+    async fn search_docs(
+        &amp;self,
+        Parameters(SearchDocsArgs { query, k }): Parameters&lt;SearchDocsArgs&gt;,
+    ) -&gt; Result&lt;String, String&gt; {
+        let hits = ragdocs::search(&amp;self.http, &amp;self.ragdocs_url, &amp;query, k)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(ragdocs::render(&amp;hits))
+    }
+
+    #[tool(
+        description = "List files under the documents folder whose path matches a glob pattern. At most 50 paths.",
+        annotations(read_only_hint = true)
+    )]
+    async fn find_files(
+        &amp;self,
+        Parameters(FindFilesArgs { pattern }): Parameters&lt;FindFilesArgs&gt;,
+    ) -&gt; Result&lt;String, String&gt; {
+        let found = files::find_files(&amp;self.root, &amp;pattern).map_err(|e| e.to_string())?;
+        if found.is_empty() {
+            return Ok("No files match.".to_string());
+        }
+        Ok(found.join("\n"))
+    }
+}
+
+#[tool_handler(name = "docs-mcp", version = "0.1.0")]
+impl ServerHandler for DocsServer {}
+
+#[tokio::main]
+async fn main() -&gt; anyhow::Result&lt;()&gt; {
+    let ragdocs_url =
+        std::env::var("RAGDOCS_URL").unwrap_or_else(|_| "http://localhost:8000".to_string());
+    let root = PathBuf::from(std::env::var("DOCS_ROOT").unwrap_or_else(|_| ".".to_string()));
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+
+    // stdout carries the protocol. Anything for a human goes to stderr.
+    eprintln!("docs-mcp: ragdocs at {ragdocs_url}, files under {}", root.display());
+
+    let server = DocsServer { http, ragdocs_url, root };
+    let service = server.serve(stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}</code></pre>
+</li>
+
+<li>
+<p>Start ragdocs, build, and call both tools by hand. Put the two handshake lines from lesson 26 first in <code>calls.jsonl</code>, then:</p>
+<pre><code>{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_docs","arguments":{"query":"KYC periodic updation","k":1}}}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"find_files","arguments":{"pattern":"clean/*.json"}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"search_docs","arguments":{"query":"KYC","k":99}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"find_files","arguments":{"pattern":"["}}}</code></pre>
+<pre><code>(cat calls.jsonl; sleep 2) | DOCS_ROOT=../../../ragdocs/data ./target/debug/docs-mcp</code></pre>
+<span class="cap">Expected replies, sorted by id (real run against the stand-in; your id 3 and 4 show your corpus)</span>
+<pre class="out"><code>{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"[1] Master Direction - Know Your Customer (KYC) Direction, 2016 (kyc-2016#3) score=0.91\nsource: https://example.org/rbi/kyc-2016\nRegulated entities shall carry out periodic updation of KYC at least once in every two years for high risk customers."}],"isError":false}}
+{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"clean/fema-2024.json\nclean/kyc-2016.json"}],"isError":false}}
+{"jsonrpc":"2.0","id":5,"result":{"content":[{"type":"text","text":"k must be between 1 and 20, got 99"}],"isError":true}}
+{"jsonrpc":"2.0","id":6,"result":{"content":[{"type":"text","text":"bad glob pattern: error parsing glob '[': unclosed character class; missing ']'"}],"isError":true}}</code></pre>
+<p>Each error text is the <code>#[error]</code> string of one variant. The initialize reply now says <code>"serverInfo":{"name":"docs-mcp","version":"0.1.0"}</code>.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Point the server at a port where nothing listens and send the handshake plus the id 3 line:</p>
+
+<pre><code>(cat calls.jsonl; sleep 2) | RAGDOCS_URL=http://127.0.0.1:9 ./target/debug/docs-mcp</code></pre>
+
+<p><strong>Before you run it:</strong> does the server crash, return a JSON-RPC <code>error</code>, or return a result? Which <code>ToolError</code> variant is involved, and which line of your code created it?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"could not reach ragdocs: error sending request for url (http://127.0.0.1:9/search)"}],"isError":true}}</code></pre>
+<p>A result with <code>isError: true</code>, and the server keeps running. The variant is <code>Http</code>, and no line of yours names it: the <code>?</code> after <code>.send().await</code> called the <code>From</code> impl that <code>#[from]</code> generated.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>What does <code>#[from]</code> on <code>Http(#[from] reqwest::Error)</code> generate?</p>
+    <button>A retry loop for failed calls</button>
+    <button>A <code>From</code> conversion that <code>?</code> uses</button>
+    <button>A log line on every error</button>
+    <button>A JSON schema for the variant</button>
+    <p class="explain">It writes <code>impl From&lt;reqwest::Error&gt; for ToolError</code>, which is what <code>?</code> calls to convert the error.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>A tool method returns <code>Err("k must be between 1 and 20, got 99".to_string())</code>. What does the client receive?</p>
+    <button>A JSON-RPC error, code -32602</button>
+    <button>Nothing; the server process exits</button>
+    <button>An empty result, <code>isError: false</code></button>
+    <button>That text with <code>isError: true</code></button>
+    <p class="explain">Tool execution errors travel as ordinary results flagged with <code>isError</code>, so the model can read them.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why can <code>find_files</code> not return a path outside <code>DOCS_ROOT</code>?</p>
+    <button>It only walks inside the root</button>
+    <button>It rejects all patterns containing dots</button>
+    <button>The operating system always forbids it</button>
+    <button>globset strips out parent directory parts</button>
+    <p class="explain">Candidates come only from walking the root, and matching is on the relative path. Safety by construction beats filtering input.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 4: what does <code>?</code> do when the value is an <code>Err</code>?</p>
+    <button>Panics with the error's message</button>
+    <button>Replaces it with a default</button>
+    <button>Returns it to the caller</button>
+    <button>Logs it and carries on</button>
+    <p class="explain">Retrieval from <a href="0004-load-json-or-fail-well.html">lesson 4</a>: <code>?</code> unwraps <code>Ok</code> and returns early on <code>Err</code>. Today you saw the extra step: it converts the error with <code>From</code> first.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Day 43: get <code>search_docs</code> working against your real ragdocs and commit.</li>
+<li>Day 44: add <code>find_files</code> and tests. In <code>files.rs</code>, a <code>#[cfg(test)] mod tests</code> using <code>tempfile::tempdir()</code>: finds <code>*.json</code> in subfolders; <code>../*</code> finds nothing; <code>"["</code> gives <code>Err(ToolError::Pattern(_))</code> (use <code>assert!(matches!(...))</code>). In <code>ragdocs.rs</code>: two tests for <code>render</code>, and one <code>#[tokio::test]</code> showing <code>k = 0</code> fails before any network call. I ran these six; all pass.</li>
+<li>Add an optional <code>mode</code> argument to <code>search_docs</code> (an enum with three variants, default hybrid) and check how it appears in <code>tools/list</code>.</li>
+<li><strong>Done when:</strong> <code>cargo test</code> passes, both tools answer by hand against your own data, and stopping ragdocs produces an <code>isError</code> result, not a crash.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>Chapter 9.2 of the Rust Book, <a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Recoverable Errors with Result</a>, now that you have a reason to care how <code>?</code> converts errors. Then the <a href="https://docs.rs/thiserror/latest/thiserror/">thiserror documentation</a>. The <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> covers error handling in handlers; the <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the two kinds of MCP error side by side.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Lifetimes on <code>SearchRequest&lt;'a&gt;</code>, the let-else line, why the tool returns <code>String</code> errors: ask about whichever one you typed without fully believing. When you finish, tell me your prediction and paste one real <code>search_docs</code> reply. Next is <a href="0028-connect-the-agent-to-mcp.html">lesson 28: connect the agent to MCP</a>.</p>
+  <p><button class="mark-done" data-lesson="0027">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

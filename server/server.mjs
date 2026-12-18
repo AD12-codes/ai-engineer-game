@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // The game server. No dependencies: `node server/server.mjs`, then open the
-// printed address. It only listens on this computer.
+// printed address. It only listens on this computer, unless it is deployed
+// with a password: see "Put it on a server" in the README.
 import http from "node:http";
 import { randomBytes } from "node:crypto";
 import { readFile, writeFile, mkdir, stat } from "node:fs/promises";
@@ -9,15 +10,21 @@ import path from "node:path";
 import { loadAll, ROOT, COURSE_DIR, EXT } from "./content.mjs";
 import { grade, tool } from "./runner.mjs";
 import * as game from "./game.mjs";
+import { LabSession, judge } from "./lab.mjs";
+import * as auth from "./auth.mjs";
 
 const PORT = Number(process.env.PORT || 4173);
-const HOST = "127.0.0.1";
+const HOST = process.env.AEG_HOST || "127.0.0.1";
+// The name the game is reached by when it is deployed, such as game.example.com.
+const PUBLIC_HOST = (process.env.AEG_PUBLIC_HOST || "").trim().toLowerCase();
+const LOCAL = ["127.0.0.1", "localhost", "::1"].includes(HOST);
 const TOKEN = randomBytes(16).toString("hex");
 const PUBLIC = path.join(ROOT, "public");
 const WORK = process.env.AEG_WORK_DIR || path.join(ROOT, "workspace");
 
 let content = loadAll();
 let state = game.load();
+let lab = null; // the one live lab in progress: { id, lesson, ch, session, steps: [[{ t, out }]], cur }
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2", ".md": "text/plain; charset=utf-8", ".sh": "text/plain; charset=utf-8", ".txt": "text/plain; charset=utf-8" };
 
@@ -43,7 +50,7 @@ async function serveFile(res, base, rel) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0; const chunks = [];
-    req.on("data", (c) => { size += c.length; if (size > 2_000_000) { reject(new HttpError(413, "Too large")); req.destroy(); } else chunks.push(c); });
+    req.on("data", (c) => { size += c.length; if (size > 8_000_000) { reject(new HttpError(413, "Too large")); req.destroy(); } else chunks.push(c); });
     req.on("end", () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {}); } catch { reject(new HttpError(400, "Body is not JSON")); } });
     req.on("error", reject);
   });
@@ -90,7 +97,7 @@ async function lessonPayload(lesson) {
     const open = c.passed || c.revealed;
     const shown = Math.min(ch.hints.length, c.hints + (c.hintsAfter || 0));
     challenges.push({
-      id: ch.id, kind: ch.kind, title: ch.title, brief: ch.brief, tests: ch.tests, requires: ch.requires || null,
+      id: ch.id, kind: ch.kind, title: ch.title, brief: ch.brief, tests: ch.tests, requires: ch.requires || null, lab: ch.lab || null,
       file: EXT[ch.kind] ? path.relative(ROOT, workFile(lesson, ch)) : null,
       code: await readCode(lesson, ch),
       hintCount: ch.hints.length, hints: ch.hints.slice(0, shown),
@@ -193,6 +200,52 @@ async function api(req, res, url) {
     return send(res, 200, { result, gained, record: c, solution: c.passed ? ch.solution : null, explain: c.passed ? ch.explain : null, state: commit() });
   }
 
+  if (!GET && seg[0] === "lab") {
+    const stopLab = () => { lab?.session.stop(); lab = null; };
+    if (seg[1] === "start") {
+      const lesson = lessonOf(body.lesson); const ch = challengeOf(lesson, body.ch);
+      requireUnlocked(lesson);
+      if (!ch.lab) bad("This challenge has no live lab.", 404);
+      if (!game.chRec(state, lesson.id, ch.id).passed) bad("Pass the tests first. The lab runs the same file.", 403);
+      stopLab();
+      await readCode(lesson, ch);
+      const session = new LabSession(workFile(lesson, ch), ch.lab.entry);
+      const ready = await session.ready;
+      if (!ready.ok) { session.stop(); return send(res, 200, { error: ready.error }); }
+      lab = { id: randomBytes(8).toString("hex"), lesson, ch, session, steps: ch.lab.steps.map(() => []), cur: -1 };
+      return send(res, 200, { id: lab.id });
+    }
+    if (!lab || body.id !== lab.id) bad("This lab is no longer running. Start it again.", 409);
+    if (seg[1] === "step") {
+      const n = Number(body.step);
+      if (!Number.isInteger(n) || n < 0 || n >= lab.steps.length) bad("No such step");
+      lab.cur = n; lab.steps[n] = [];
+      const r = await lab.session.reset();
+      if (!r.ok) { stopLab(); return send(res, 200, { error: r.error }); }
+      return send(res, 200, { ok: true });
+    }
+    if (seg[1] === "frames") {
+      const frames = Array.isArray(body.frames) ? body.frames.slice(0, 200) : bad("No frames");
+      const outputs = [];
+      for (const f of frames) {
+        const r = await lab.session.frame(f);
+        if (!r.ok) { const prints = lab.session.takePrints(); stopLab(); return send(res, 200, { error: r.error, prints }); }
+        outputs.push(r.out);
+        if (lab.cur >= 0) lab.steps[lab.cur].push({ t: Number(f?.t) || 0, out: r.out });
+      }
+      return send(res, 200, { outputs, prints: lab.session.takePrints() });
+    }
+    if (seg[1] === "finish") {
+      const steps = lab.ch.lab.steps.map((st, i) => judge(st.rule, lab.steps[i]));
+      const ok = steps.every((x) => x.ok);
+      const { lesson, ch } = lab;
+      stopLab();
+      const gained = game.recordLab(state, lesson, ch, ok);
+      return send(res, 200, { ok, steps, gained, record: game.chRec(state, lesson.id, ch.id), state: commit() });
+    }
+    if (seg[1] === "stop") { stopLab(); return send(res, 200, { ok: true }); }
+  }
+
   if (!GET && p === "/hint") {
     const lesson = lessonOf(body.lesson); const ch = challengeOf(lesson, body.ch);
     const shown = game.useHint(state, lesson, ch);
@@ -270,6 +323,41 @@ async function api(req, res, url) {
 // ---------- server
 
 const allowedHosts = new Set([`127.0.0.1:${PORT}`, `localhost:${PORT}`]);
+if (PUBLIC_HOST) allowedHosts.add(PUBLIC_HOST);
+if (!LOCAL && !auth.enabled) {
+  console.error("Refusing to start: AEG_HOST opens the game to other computers, and the game runs the code it is sent.\nSet AEG_PASSWORD (12 characters or more) as well.");
+  process.exit(1);
+}
+auth.init(game.SAVE_DIR);
+// Behind an HTTPS proxy the session cookie must only travel over HTTPS.
+const SECURE = Boolean(PUBLIC_HOST);
+const OPEN = /^\/(theme\.css|app\.css|art\/[\w.-]+|fonts\/[\w.-]+)$/; // what the sign-in page itself needs
+
+function readForm(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on("data", (c) => { size += c.length; if (size > 4096) { reject(new HttpError(413, "Too large")); req.destroy(); } else chunks.push(c); });
+    req.on("end", () => resolve(new URLSearchParams(Buffer.concat(chunks).toString("utf8"))));
+    req.on("error", reject);
+  });
+}
+
+async function signIn(req, res, url) {
+  const redirect = (to, cookie) => { res.writeHead(303, { location: to, "cache-control": "no-store", ...(cookie ? { "set-cookie": cookie } : {}) }); res.end(); };
+  if (url.pathname === "/logout") return redirect("/login", auth.clearCookie(SECURE));
+  if (req.method === "POST") {
+    const origin = req.headers.origin;
+    if (origin && !allowedHosts.has(origin.replace(/^https?:\/\//, ""))) return send(res, 403, "Forbidden", "text/plain");
+    const form = await readForm(req);
+    if (auth.check(form.get("password"))) return redirect("/", auth.sessionCookie(SECURE));
+    return redirect(auth.waitSeconds() ? "/login?wait=" + auth.waitSeconds() : "/login?wrong=1");
+  }
+  if (auth.signedIn(req)) return redirect("/");
+  const wait = Number(url.searchParams.get("wait")) || 0;
+  const note = wait ? `Too many wrong tries. Wait ${wait} seconds, then try again.` : url.searchParams.has("wrong") ? "That password is not right." : "";
+  const html = await readFile(path.join(PUBLIC, "login.html"), "utf8");
+  return send(res, 200, html.replace("__NOTE__", note ? `<p class="note" role="alert">${note}</p>` : ""), TYPES[".html"]);
+}
 
 const server = http.createServer(async (req, res) => {
   try {
@@ -277,6 +365,14 @@ const server = http.createServer(async (req, res) => {
     // the API runs code, so a web page elsewhere must not be able to reach it.
     if (!allowedHosts.has(req.headers.host || "")) return send(res, 403, "Forbidden", "text/plain");
     const url = new URL(req.url, `http://${req.headers.host}`);
+
+    if (auth.enabled) {
+      if (url.pathname === "/login" || url.pathname === "/logout") return await signIn(req, res, url);
+      if (!auth.signedIn(req) && !OPEN.test(url.pathname)) {
+        if (url.pathname.startsWith("/api/")) return send(res, 401, { error: "Sign in again: your session has ended." });
+        res.writeHead(303, { location: "/login", "cache-control": "no-store" }); return res.end();
+      }
+    }
 
     if (url.pathname.startsWith("/api/")) {
       const origin = req.headers.origin;
@@ -288,7 +384,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method !== "GET" && req.method !== "HEAD") return send(res, 405, "Method not allowed", "text/plain");
     if (url.pathname === "/" || url.pathname === "/index.html") {
       const html = await readFile(path.join(PUBLIC, "index.html"), "utf8");
-      return send(res, 200, html.replace("__AEG_TOKEN__", TOKEN), TYPES[".html"]);
+      return send(res, 200, html.replace("__AEG_TOKEN__", TOKEN).replace("__AEG_AUTH__", auth.enabled ? "1" : ""), TYPES[".html"]);
     }
     if (url.pathname.startsWith("/course/")) return serveFile(res, COURSE_DIR, decodeURIComponent(url.pathname.slice("/course/".length)));
     return serveFile(res, PUBLIC, decodeURIComponent(url.pathname));
@@ -307,7 +403,8 @@ server.on("error", (e) => {
 
 server.listen(PORT, HOST, () => {
   const ready = Object.values(content.lessons).filter((l) => l.ready).length;
-  console.log(`\n  AI Engineer: the game\n  Open  http://localhost:${PORT}\n`);
+  console.log(`\n  AI Engineer: the game\n  Open  ${PUBLIC_HOST ? "https://" + PUBLIC_HOST : "http://localhost:" + PORT}\n`);
+  if (auth.enabled) console.log(`  Sign-in       on${auth.weak ? "  (WARNING: the password is shorter than 12 characters)" : ""}`);
   console.log(`  Lessons from  ${COURSE_DIR}${existsSync(COURSE_DIR) ? "" : "  (NOT FOUND: set AEG_COURSE_DIR)"}`);
   console.log(`  Missions      ${ready} of ${content.order.length} ready, ${Object.keys(content.cert.byId).length} certification questions`);
   console.log(`  Your code     ${WORK}`);

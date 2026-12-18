@@ -1,12 +1,12 @@
 {
   "title": "The ninety-day retrieval",
-  "summary": "No new material: a mixed review of all thirteen weeks, pulled from memory first and checked second, across vecsearch, ragdocs, opsagent and tinyserve.",
+  "summary": "No new material: a mixed review of all thirteen weeks, pulled from memory first and checked second, across vecsearch, ragdocs, nod and mirror.",
   "concepts": [
     "retrieval practice and spacing",
     "cosine top-k over borrowed slices",
     "rank fusion, recall@k and MRR",
-    "the agent loop and its limits",
-    "LoRA, QLoRA and serving quantisation",
+    "the agent loop, voice and confirmation",
+    "teacher, student and a leak-free split",
     "explaining each project in two minutes"
   ],
   "challenges": [
@@ -66,29 +66,29 @@
       "explain": "A Rust `&str` is UTF-8 bytes, and `₹` takes three of them, so `len()` is 6 while there are 4 characters. Python's `len(\"₹999\")` is 4. A port that cuts at `len()` would produce different chunks from the Python chunker, and slicing a `&str` in the middle of a character panics. The parity test between the two chunkers exists to catch this. JavaScript's `\"₹999\".length` is also 4, which is why the habit does not carry over."
     },
     {
-      "q": "From opsagent and the integration. tinyserve is down. The model asks for `triage_ticket`, and the registry returns this for the call:\n\n```python\n('{\"error\": \"tinyserve unavailable: ConnectError\"}', True)\n```\n\nWhat does `run_agent` do next?",
+      "q": "From nod. `delete_task` is a risky tool, so the loop calls:\n\n```python\nconfirm(\"delete_task\", {\"id\": 3})   # speaks \"Delete task 3? Thumbs up to confirm.\", then waits up to 8 seconds\n```\n\nThe microphone hears a clear \"yes, go ahead\". No hand comes into view, and the 8 seconds run out. What happens?",
       "options": [
-        "It raises `ConnectError`, and the caller of `run_agent` has to catch it",
-        "It returns at once, with `stopped_reason` set to a value that marks the error",
-        "It sends the text back to the model as the tool's result, and the loop goes on",
-        "It calls the tool again until it succeeds or `max_steps` is reached"
+        "`confirm` returns `True`: the transcript holds a clear yes, and speech is how you talk to Nod",
+        "`confirm` keeps waiting: a confirmation question has to be answered before the loop may go on",
+        "`confirm` returns `False`: only a held thumbs-up confirms, and time running out counts as a no",
+        "`confirm` raises `TimeoutError`, and `run_agent` ends with that as its `stopped_reason`"
       ],
       "answer": 2,
-      "explain": "The tool reported its failure as a value, so from the loop's point of view the call worked and returned text. That text becomes a `toolResult` in the next message, and the model can answer honestly (\"triage is unavailable\") or classify the ticket itself and say so. Nothing is raised, and the loop has no retry logic; it only ends on a plain-text reply, a valid `final_answer`, or `max_steps`. This is the reason tools return errors and do not throw them."
+      "explain": "A spoken yes never confirms. Speech is the channel an attacker can reach: a video playing in the room, a document read aloud, text in a tool result. The gesture is a second channel that the model cannot write to. `confirm` denies by default, so anything other than a thumbs-up held for a second, including silence until the time runs out, returns `False`, and the loop carries on with a refusal as the tool's result. Nothing is raised: a declined action is a value, like every other tool outcome."
     },
     {
-      "q": "From tinyserve. You trained with QLoRA (frozen base held in 4-bit NF4) and you serve a Q4_K_M GGUF. A reviewer says: \"So the 4-bit model you trained on is the file you ship.\" What is the accurate correction?",
+      "q": "From mirror. The same frames and the same model, scored after two different ways of splitting (the numbers are made up for this question):\n\n```\nsplit by frame      accuracy 0.97   macro-F1 0.96\nsplit by session    accuracy 0.84   macro-F1 0.80\n```\n\nWhich row belongs in the README, and why?",
       "options": [
-        "Correct as stated: NF4 and Q4_K_M are two names for the same 4-bit file format",
-        "Nearly: the 4-bit training copy is converted to GGUF, and the adapter is loaded beside it at run time",
-        "No: the adapters are quantised to 4 bits during training and the base stays at 16 bits throughout",
-        "No: the adapter is merged into a full-precision base, then that is converted and quantised"
+        "By frame: it is the higher score, and both test sets hold the same number of frames",
+        "By frame: a random split of single rows is the standard, unbiased way to make a test set",
+        "The mean of the two rows, since each split has its own bias and the two cancel out",
+        "By session: frames from one session are near-duplicates, so the frame split measures memory"
       ],
       "answer": 3,
-      "explain": "The two 4-bit steps are separate. NF4 is a training-time memory trick: the frozen base is stored in 4 bits so it fits on a small GPU, while the adapters train in ordinary floats. For shipping, the adapter is merged into the base loaded fresh at 16 bits, because the 4-bit copy has already lost information. The merged model is then converted to GGUF and quantised to Q4_K_M for size and speed, and scored again, since quantising can change answers. After merging there is no adapter left to load at run time."
+      "explain": "Two frames half a second apart are almost the same picture. A split by frame puts one in train and its twin in test, so the model is tested on pictures it has, in effect, already seen, and the score says nothing about tomorrow's session. Keeping whole sessions on one side removes that leak, and the lower number is the honest one. A random split by row is only unbiased when rows are independent, which neighbouring video frames are not. The same rule applies to users, documents and conversations."
     },
     {
-      "q": "Across the projects you used the same testing move three times: a `FakeGenerator` behind `trait TextGenerator` in the Rust server, a scripted model driving `run_agent`, and a fake transport under `triage_ticket`. What do tests built this way prove, and what do they not prove?",
+      "q": "Across the projects you used the same testing move three times: a `FakeClassifier` behind `trait Classifier` in the Rust server, a scripted model driving `run_agent`, and a fake teacher passed to `classify`. What do tests built this way prove, and what do they not prove?",
       "options": [
         "They prove your own code around the model; they say nothing about the quality of its answers",
         "They prove the model's answers are correct, because the fake returns the output you expect",
@@ -96,7 +96,7 @@
         "They prove latency and throughput figures, because the fake responds at a fixed, known speed"
       ],
       "answer": 0,
-      "explain": "Putting the model or the network behind an interface lets fast, deterministic tests pin everything around it: the SSE framing, the 400 on empty messages, the step limit, the error values. That is real coverage of code you wrote, and it runs in CI with no GPU. A fake cannot tell you whether the real model classifies tickets well or whether retrieval finds the evidence; those are measured with recall@5, MRR, the 30-task suite and the triage test set. Lesson 38 also showed that the fake's throughput numbers do not transfer to a real model."
+      "explain": "Putting the model or the network behind an interface lets fast, deterministic tests pin everything around it: the shape of the WebSocket replies, dropping stale frames, the step limit, the error values. That is real coverage of code you wrote, and it runs in CI with no camera and no API key. A fake cannot tell you whether the student labels frames well or whether retrieval finds the evidence; those are measured with recall@5, MRR, the 30-task suite and the scorer on a held-out session. A fake's speed is not the real model's speed either."
     }
   ]
 }

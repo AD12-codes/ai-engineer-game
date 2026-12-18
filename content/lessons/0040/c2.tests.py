@@ -27,7 +27,7 @@ def test_money_goes_to_a_human():
 
 
 def test_high_priority_goes_to_a_human():
-    """Anything the triage model marks high priority goes to a person, and that reason wins over the intent."""
+    """Anything labelled high priority goes to a person, and that reason wins over the intent."""
     got = next_step(triage("how_to", "high"))
     assert got == ("human", "high_priority"), f"expected ('human', 'high_priority'), got {got!r}"
     got = next_step(triage("refund", "high"))
@@ -35,7 +35,7 @@ def test_high_priority_goes_to_a_human():
 
 
 def test_low_confidence_goes_to_a_human():
-    """A label the triage model is unsure about (below 0.6) is not acted on; exactly 0.6 is trusted."""
+    """A label that is still unsure (below 0.6) is not acted on; exactly 0.6 is trusted."""
     got = next_step(triage("shipping"), confidence=0.59)
     assert got == ("human", "low_confidence"), f"expected ('human', 'low_confidence'), got {got!r}"
     got = next_step(triage("shipping"), confidence=0.6)

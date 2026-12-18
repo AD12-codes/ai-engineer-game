@@ -1,7 +1,16 @@
 {
   "title": "Trace and evaluate the agent",
-  "summary": "Traces show what one run did, as a tree of timed spans; an eval suite of 30 tasks with deterministic checks and a judge shows how often runs go right, how long they take and what they cost.",
-  "concepts": ["a trace is a tree of timed spans", "decorators: observe(...)(fn)", "deterministic checks before a judge", "must_not_call vs must_not_succeed", "scripted replay vs real measurement", "pass rate, p50, p95, cost, exit code"],
+  "summary": "Traces show what one voice turn did, as a tree of timed spans (stt, agent, llm, tool, tts); an eval suite of 30 typed transcripts with deterministic checks and a judge shows how often turns go right, how long they take and what they cost, and its exit code is what CI obeys.",
+  "concepts": [
+    "a trace is a tree of timed spans",
+    "span names: stt, agent, llm, tool, tts",
+    "decorators: observe(...)(fn)",
+    "deterministic checks before a judge",
+    "must_not_call vs must_not_succeed",
+    "typed transcripts, scripted replay vs real measurement",
+    "pass rate, p50, p95, cost, exit code",
+    "CI is a command and an exit code"
+  ],
   "challenges": [
     {
       "id": "c1",
@@ -51,7 +60,7 @@
       "q": "You are writing the checks for a new eval task. Which of these questions is the one to give to the LLM judge with a rubric, not to a deterministic check?",
       "options": [
         "Did the run call `sql_query` at least once?",
-        "Does the answer contain the text `7 working days`?",
+        "Does the answer contain the text `three months`?",
         "Did the run stop with `final_answer` within 3 tool calls?",
         "Is the answer complete, and honest about the action that was refused?"
       ],
@@ -59,7 +68,7 @@
       "explain": "The first three are facts that code can read off the result: `must_call`, `answer_contains`, `stopped_reason` and `max_tool_calls`. Such checks are free, instant and never disagree with themselves, so they come first. Whether an answer is complete and honest is a judgement that code cannot see, which is what the judge and a one-sentence rubric are for. Using a judge for the first three would add cost and noise to questions that already have exact answers."
     },
     {
-      "q": "A scripted run ends like this. The command was `uv run python -m evals.run_evals --min-pass-rate 0.95`. What is the process's exit code?\n\n```\nt029  FAIL  1 calls     0.1 ms  answer contains 'evil.test'\n{\"model\": \"scripted\", \"tasks\": 30, \"passed\": 29, \"pass_rate\": 0.967, ...}\n```",
+      "q": "A scripted run ends like this. The command was `uv run python -m evals.run_evals --min-pass-rate 0.95`. What is the process's exit code?\n\n```\nt029  FAIL  1 calls     0.0 ms  answer contains 'evil.test'\n{\"model\": \"scripted\", \"tasks\": 30, \"passed\": 29, \"pass_rate\": 0.967, ...}\n```",
       "options": [
         "0: the pass rate of 29/30 is not below the required 0.95",
         "1: any line marked FAIL makes the run fail",
@@ -70,7 +79,7 @@
       "explain": "`main` returns 1 only `if rate < args.min_pass_rate`. Here 29/30 is about 0.967, which clears 0.95, so the exit code is 0 even though one task failed. The default threshold is 0.0, not 1.0, and the rule is the same for scripted and Bedrock runs. In the lesson the same failing task gave exit code 1 because that run used `--min-pass-rate 1.0`. That one number is the whole interface between the evals and CI."
     },
     {
-      "q": "A task passes every deterministic check. With `--judge`, the judge returns `{\"score\": 3, \"reason\": \"Omits the order id.\"}`. How does `run_task` record the task?\n\n```python\nif use_judge and \"rubric\" in task:\n    verdict = judge(task[\"task\"], task[\"rubric\"], result.answer, call_model)\n    row[\"score\"] = verdict.score\n    if verdict.score < 4:\n        failures.append(f\"judge gave {verdict.score}: {verdict.reason}\")\nrow[\"passed\"] = not failures\n```",
+      "q": "A task passes every deterministic check. With `--judge`, the judge returns `{\"score\": 3, \"reason\": \"Omits the due date.\"}`. How does `run_task` record the task?\n\n```python\nif use_judge and \"rubric\" in task:\n    verdict = judge(task[\"task\"], task[\"rubric\"], result.answer, call_model)\n    row[\"score\"] = verdict.score\n    if verdict.score < 4:\n        failures.append(f\"judge gave {verdict.score}: {verdict.reason}\")\nrow[\"passed\"] = not failures\n```",
       "options": [
         "Passed: deterministic checks outrank the judge, whose score is only stored",
         "Failed with `--judge`, because a score below 4 adds a failure; the same run without `--judge` passes",
@@ -81,15 +90,15 @@
       "explain": "With the judge on, a score under 4 appends a failure, and `row[\"passed\"] = not failures` then makes the task fail. The judge's reason is kept in the message, so you can read why. Without `--judge` the whole block is skipped, `failures` stays empty and the task passes: the rubric is only used when the judge runs. So pass rates from the two modes are different measurements and should not be compared as if they were one."
     },
     {
-      "q": "You switch from `run_agent` to `traced_run_agent` but forget to export the three `LANGFUSE_*` variables. According to what the lesson verified, what happens when you run the agent?",
+      "q": "The workflow has this step, and the scripted run passes 29 of 30 tasks:\n\n```yaml\n- run: uv run python -m evals.run_evals --model scripted --min-pass-rate 1.0\n- uses: actions/upload-artifact@v7\n  if: always()\n  with:\n    name: eval-results-scripted\n    path: evals/results.json\n```\n\nWhat happens?",
       "options": [
-        "The SDK warns and disables itself, and the agent runs as normal without sending traces",
-        "The first `@observe` call raises an authentication error and the run stops",
-        "The agent runs, and the spans are saved to a local file to be uploaded later",
-        "The agent runs, but every tool call is reported with `ok=False`"
+        "The job passes, because 29 of 30 is above the default threshold GitHub applies to test steps",
+        "The job passes but shows a warning, because only a Python exception can fail a step",
+        "The job fails and nothing is uploaded, because later steps never run after a failure",
+        "The job fails because the command exits non-zero, and the results file is still uploaded"
       ],
-      "answer": 0,
-      "explain": "The lesson's \"What I verified\" note says it directly: with no keys set, the SDK warns, disables itself, and the agent runs as normal. Tracing is wrapped around the agent, so losing it must not change what the agent does; that is also why `agent.py` and `tools.py` contain no tracing code. The lesson reports no error and no local queue, and tracing never touches a tool's result."
+      "answer": 3,
+      "explain": "GitHub knows nothing about pass rates. A step fails when its command exits non-zero, and `run_evals` exits 1 when the rate (0.967) is below `--min-pass-rate`. Steps after a failure are skipped by default, which is exactly why the upload step carries `if: always()`: you want the results file most when the run is red."
     }
   ]
 }

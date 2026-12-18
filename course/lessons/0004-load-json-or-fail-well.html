@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 4 · Load JSON or fail well</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 4 · Week 1, day 3 · about 40 minutes</div>
+  <h1>Load JSON or fail well</h1>
+  <p class="lede">Reading a file can fail in a dozen ways. Rust makes you say what happens in each, without a single <code>try</code>, <code>catch</code> or <code>null</code>.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>sentences.txt</span><i>→</i>
+  <span>embed.py</span><i>→</i>
+  <span>embeddings.json</span><i>→</i>
+  <span class="now">load</span><i>→</i>
+  <span>cosine</span><i>→</i>
+  <span>top_k</span><i>→</i>
+  <span>CLI</span>
+</div>
+
+<p>Yesterday Python wrote <code>embeddings.json</code> and you wrote the maths. Today the Rust side reads that file into typed records. This is the boundary between two programs, which is where bad data gets in: a missing file, a string where a number should be, one vector shorter than the rest. <code>load</code> has to turn each of those into a clear message instead of a crash three functions later.</p>
+
+<p><strong>Your win today:</strong> <code>cargo run</code> prints <code>loaded 5 records, 3 dimensions</code> for a good file, and one readable line for each of three broken ones.</p>
+
+<h2>1. A function that can fail returns a Result</h2>
+
+<p>Rust has no exceptions. A function that can fail returns <code>Result&lt;T, E&gt;</code>, an ordinary enum with two variants, each carrying a value: <code>Ok(T)</code> for success or <code>Err(E)</code> for failure (<a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2</a>). Enum variants holding data is the one new piece of syntax; everything else is the <code>match</code> you know.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>try {
+  const text = readFileSync(path, "utf8");
+  use(text);
+} catch (e) {
+  report(e);
+}</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>match fs::read_to_string(path) {
+    Ok(text) =&gt; use_it(text),
+    Err(e) =&gt; report(e),
+}</code></pre></div>
+</div>
+
+<p>In TypeScript nothing in <code>readFileSync</code>'s type says it throws, and forgetting the <code>try</code> compiles. In Rust the failure is in the return type, and you cannot reach the <code>String</code> inside without saying what happens on <code>Err</code>.</p>
+
+<h2>2. The ? operator passes the error up</h2>
+
+<p>Most of the time the right thing to do with an error is hand it to your caller. Writing a <code>match</code> for that every time is noise, so Rust has <code>?</code>:</p>
+
+<div class="pair">
+<div><span class="cap">Longhand</span>
+<pre><code>let text = match fs::read_to_string(path) {
+    Ok(text) =&gt; text,
+    Err(e) =&gt; return Err(e.into()),
+};</code></pre></div>
+<div><span class="cap">With ?</span>
+<pre><code>let text = fs::read_to_string(path)?;</code></pre></div>
+</div>
+
+<p>On <code>Ok</code> it unwraps the value. On <code>Err</code> it returns from the function at once with that error, converting it to the function's error type if it can. It is a visible <code>throw</code>: every place an error can leave the function has a <code>?</code> on it.</p>
+
+<p>Two different things fail in <code>load</code>, the file system and the JSON parser, each with its own error type. So the function's error type is <code>Box&lt;dyn Error&gt;</code>. Read it today as "any kind of error, behind a pointer". Why that needs a <code>Box</code> and a <code>dyn</code> is a traits question, and traits are lesson 6.</p>
+
+<h2>3. Option replaces null</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const r = records[99];
+// type says Rec, value is undefined
+r.text; // TypeError at run time</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>match records.get(99) {
+    Some(r) =&gt; println!("{}", r.text),
+    None =&gt; println!("nothing there"),
+}</code></pre></div>
+</div>
+
+<p><code>Option&lt;T&gt;</code> is the other enum you will use daily: <code>Some(T)</code> or <code>None</code> (<a href="https://doc.rust-lang.org/book/ch06-01-defining-an-enum.html#the-option-enum-and-its-advantages-over-null-values">Book 6.1</a>). <code>records.get(99)</code> returns <code>Option&lt;&amp;Record&gt;</code>, a borrowed record or nothing, and the compiler will not let you touch the record until you have handled <code>None</code>. <code>Result</code> is for "this failed, and here is why"; <code>Option</code> is for "there may be nothing here, and that is normal".</p>
+
+<h2>4. serde checks the JSON against your struct</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const records =
+  JSON.parse(text) as Rec[];
+// a promise to the compiler;
+// nothing is checked</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>let records: Vec&lt;Record&gt; =
+    serde_json::from_str(&amp;text)?;
+// every field of every record
+// is checked while parsing</code></pre></div>
+</div>
+
+<p><code>#[derive(Deserialize)]</code> generates, at compile time, the code that builds your struct from data (<a href="https://serde.rs/derive.html">serde: Using derive</a>). <code>serde_json::from_str</code> then either returns fully valid records or an <code>Err</code> naming the line and column that did not fit. It is what <code>zod</code> does for you in TypeScript, driven by the type itself.</p>
+
+<h2>Build it</h2>
+
+<p>Work in <code>vecsearch/</code>. Keep <code>dot</code>, <code>norm</code> and <code>cosine</code> from <a href="0003-borrow-dont-take.html">lesson 3</a>; delete yesterday's <code>main</code>.</p>
+
+<ol class="steps">
+
+<li>
+<p>Add the two crates. I used serde 1.0.229 and serde_json 1.0.154.</p>
+<pre><code>cargo add serde --features derive
+cargo add serde_json</code></pre>
+</li>
+
+<li>
+<p>Make a tiny test file, <code>vecsearch/tiny.json</code>, with vectors you can reason about by eye. This is data; paste it.</p>
+<pre><code>[
+  {"id": 0, "text": "cricket bat",  "vector": [1.0, 0.0, 0.0]},
+  {"id": 1, "text": "cricket ball", "vector": [0.9, 0.1, 0.0]},
+  {"id": 2, "text": "dal recipe",   "vector": [0.0, 1.0, 0.0]},
+  {"id": 3, "text": "rice recipe",  "vector": [0.1, 0.9, 0.2]},
+  {"id": 4, "text": "night sky",    "vector": [0.0, 0.2, 1.0]}
+]</code></pre>
+</li>
+
+<li>
+<p>At the top of <code>src/main.rs</code>, add the imports, the record and the loader.</p>
+<pre><code>use std::error::Error;
+use std::fs;
+use std::path::Path;
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+struct Record {
+    id: u32,
+    text: String,
+    vector: Vec&lt;f32&gt;,
+}</code></pre>
+<pre><code>fn load(path: &amp;Path) -&gt; Result&lt;Vec&lt;Record&gt;, Box&lt;dyn Error&gt;&gt; {
+    let text = fs::read_to_string(path)?;
+    let records: Vec&lt;Record&gt; = serde_json::from_str(&amp;text)?;
+    Ok(records)
+}</code></pre>
+<p>Two <code>?</code>, two places it can fail. The annotation <code>Vec&lt;Record&gt;</code> is how serde knows what to build. The last line wraps the success value in <code>Ok</code>. Note the borrowing: <code>load</code> borrows the path and returns records it <em>owns</em>; the caller becomes their owner.</p>
+</li>
+
+<li>
+<p><code>main</code> may return a <code>Result</code> too, which lets you use <code>?</code> inside it.</p>
+<pre><code>fn main() -&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt; {
+    let records = load(Path::new("tiny.json"))?;
+    println!("loaded {} records", records.len());
+    println!("{:?}", records[0]);
+    Ok(())
+}</code></pre>
+<span class="cap">Expected (after some unused-code warnings)</span>
+<pre class="out"><code>loaded 5 records
+Record { id: 0, text: "cricket bat", vector: [1.0, 0.0, 0.0] }</code></pre>
+<p><code>()</code> is the empty value, Rust's <code>void</code>; <code>Ok(())</code> means "succeeded, nothing to report". If <code>main</code> returns an <code>Err</code>, Rust prints it and exits with a non-zero status.</p>
+</li>
+
+<li>
+<p>Your turn. A file where one vector is shorter than the others would make <code>dot</code> read past the end. Catch it at the door.</p>
+<pre><code>fn dimensions(records: &amp;[Record]) -&gt; Result&lt;usize, String&gt;</code></pre>
+<ul>
+  <li>No records at all: <code>Err</code> with the message <code>no records in file</code>. Use <code>records.first()</code>, which returns an <code>Option</code>, and <code>match</code> on it.</li>
+  <li>Any record whose vector length differs from the first one's: <code>Err</code> with <code>record 4 has 2 dimensions, expected 3</code> (with the real numbers). <code>format!</code> builds a <code>String</code>.</li>
+  <li>Otherwise <code>Ok</code> with the shared length. A length is a <code>usize</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>fn dimensions(records: &amp;[Record]) -&gt; Result&lt;usize, String&gt; {
+    let first = match records.first() {
+        Some(record) =&gt; record,
+        None =&gt; return Err(String::from("no records in file")),
+    };
+    let expected = first.vector.len();
+    for record in records {
+        if record.vector.len() != expected {
+            return Err(format!(
+                "record {} has {} dimensions, expected {}",
+                record.id,
+                record.vector.len(),
+                expected
+            ));
+        }
+    }
+    Ok(expected)
+}</code></pre>
+<p>A <code>match</code> is an expression, so its <code>Some</code> arm gives <code>first</code> its value while the <code>None</code> arm leaves the function. Here the error type is a plain <code>String</code>, the simplest error there is.</p>
+</details>
+</li>
+
+<li>
+<p>Use everything in <code>main</code>. Replace its body, keeping the final <code>Ok(())</code>:</p>
+<pre><code>    let records = load(Path::new("tiny.json"))?;
+    let dims = dimensions(&amp;records)?;
+    println!("loaded {} records, {} dimensions", records.len(), dims);
+
+    match records.get(1) {
+        Some(record) =&gt; println!("record 1: {:?}", record),
+        None =&gt; println!("there is no record 1"),
+    }
+    match records.get(99) {
+        Some(record) =&gt; println!("record 99: {:?}", record),
+        None =&gt; println!("there is no record 99"),
+    }
+
+    let score = cosine(&amp;records[0].vector, &amp;records[1].vector);
+    println!("{} vs {}: {}", records[0].text, records[1].text, score);</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>loaded 5 records, 3 dimensions
+record 1: Record { id: 1, text: "cricket ball", vector: [0.9, 0.1, 0.0] }
+there is no record 99
+cricket bat vs cricket ball: 0.9938837</code></pre>
+<p><code>dimensions(&amp;records)?</code> works even though its error is a <code>String</code> and <code>main</code>'s is <code>Box&lt;dyn Error&gt;</code>: that is the conversion <code>?</code> does for you. And <code>&amp;records[0].vector</code> lends a <code>Vec&lt;f32&gt;</code> to a function that wants <code>&amp;[f32]</code>, as in lesson 3.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Copy <code>tiny.json</code> to <code>bad.json</code>, and in the copy change record 3's id from <code>3</code> to <code>"three"</code>. Point <code>main</code> at <code>bad.json</code>. In TypeScript, <code>JSON.parse(text) as Rec[]</code> accepts this file and the string travels on until something does arithmetic with it.</p>
+
+<p><strong>Before you run it:</strong> does the program print "loaded 5 records"? If not, what does it tell you, and how precisely?</p>
+
+<details>
+<summary>Then run <code>cargo run</code> and compare</summary>
+<pre class="err"><code>Error: Error("invalid type: string \"three\", expected u32", line: 5, column: 16)</code></pre>
+<p>Nothing loads. serde stops at the exact character, the second <code>?</code> in <code>load</code> returns the error, the <code>?</code> in <code>main</code> returns it again, and Rust prints it. The output is the error's <code>Debug</code> form, which is why it looks like a struct; you will print errors properly in week 4. Try two more and predict each first: restore the id but delete one number from record 4's vector, then point <code>main</code> at a file that does not exist. My two runs printed:</p>
+<pre class="err"><code>Error: "record 4 has 2 dimensions, expected 3"
+Error: Os { code: 2, kind: NotFound, message: "No such file or directory" }</code></pre>
+<p>Three different failures, three different sources, one mechanism. Point <code>main</code> back at <code>tiny.json</code>.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor. Answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>What does <code>?</code> do when the <code>Result</code> in front of it is an <code>Err</code>?</p>
+    <button>Panics and prints the error</button>
+    <button>Replaces it with a default</button>
+    <button>Returns it from the function</button>
+    <button>Logs it and carries on</button>
+    <p class="explain">It is an early return of the error, converted to the function's error type. On <code>Ok</code> it unwraps the value instead.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p><code>records</code> has five items. What is the value of <code>records.get(99)</code>?</p>
+    <button>An <code>Err</code> holding a message</button>
+    <button>A <code>None</code> you must handle</button>
+    <button>A panic at run time</button>
+    <button>A default record of zeros</button>
+    <p class="explain"><code>get</code> returns <code>Option&lt;&amp;Record&gt;</code>. Indexing with <code>records[99]</code> is the form that panics.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The JSON has a string where <code>id: u32</code> is expected. What does <code>serde_json::from_str</code> return?</p>
+    <button>An <code>Err</code> with line and column</button>
+    <button>Records with that id as zero</button>
+    <button>Records with that entry left out</button>
+    <button>An <code>Ok</code> holding a raw string</button>
+    <p class="explain">Deserialising into a typed struct validates every field. One bad value fails the whole parse, with its position.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>From lesson 3: <code>load</code> takes <code>path: &amp;Path</code>. After calling it, can the caller still use its path?</p>
+    <button>No, the path was moved</button>
+    <button>No, the path was dropped</button>
+    <button>Yes, the path was cloned</button>
+    <button>Yes, it was only borrowed</button>
+    <p class="explain">This reaches back to lesson 3: <code>&amp;</code> in a parameter borrows. The function looks at the value and the caller keeps ownership, with nothing copied.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Point <code>main</code> at your real file, <code>embed/embeddings.json</code>. It should report 100 records and 384 dimensions. Then print <code>norm(&amp;records[0].vector)</code> and tell me what you notice about the number, and what that implies about the difference between <code>dot</code> and <code>cosine</code> for these vectors.</li>
+  <li>Predict, then run: remove the <code>-&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt;</code> and the <code>Ok(())</code> from <code>main</code> but keep a <code>?</code> in its body. Which error code do you get, and what fix does the compiler print for you?</li>
+  <li>Predict, then run: remove the first <code>?</code> in <code>load</code>. The error will be reported on the line <em>after</em> the one you changed. Work out why before reading the message to the end.</li>
+  <li>Compute and print the cosine between a few pairs of your own sentences: two from the same topic block, two from different blocks. Do the numbers match your intuition?</li>
+  <li>Then take a break and do <a href="0005-top-k-from-the-command-line.html">lesson 5</a>, today's second lesson, which turns this into a search tool.</li>
+</ul>
+
+<p><strong>Done when:</strong> your 100-record file loads with 384 dimensions, and each of the three broken files produces one readable error line instead of a panic.</p>
+
+<h2>Read next</h2>
+
+<p>The primary source is <a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2: Recoverable Errors with Result</a>. It builds up to <code>?</code> the same way this lesson did, then covers <code>unwrap</code> and <code>expect</code>, which you will see in other people's code, and when using them is fair.</p>
+
+<p>The errors section of <a href="../reference/rust-for-ts-developers.html#errors">Rust for TypeScript developers</a> lists today's types next to their TypeScript counterparts.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If an error from serde or the compiler is hard to read, paste it and we will take it apart. When you finish, tell me what the norm of your first vector was and what you concluded from it. Next is <a href="0005-top-k-from-the-command-line.html">lesson 5: top-k from the command line</a>.</p>
+  <p><button class="mark-done" data-lesson="0004">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

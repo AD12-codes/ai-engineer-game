@@ -37,7 +37,7 @@
       "explain": "`tool.fn(**args)` becomes `sql_query(query=\"SELECT 1\")`. Python rejects the unknown keyword with a `TypeError` before the function body runs. The call sits inside the registry's `try`, so the error comes back as text with `ok` set to `False`, and the model can read which argument was wrong. `call` never raises. The tool is known, so the unknown-tool branch is not taken, and Python does not guess that `query` was meant to be `sql`."
     },
     {
-      "q": "The model sends `SELECT 1; DROP TABLE orders`. The string starts with `select`, so the prefix check passes. In the lesson's `sql_query`, what happens next?",
+      "q": "The model sends `SELECT 1; DROP TABLE tasks`. The string starts with `select`, so the prefix check passes. In the lesson's `sql_query`, what happens next?",
       "options": [
         "`db.execute` raises, because it runs at most one statement per call",
         "The `SELECT` runs and the `DROP` is silently ignored",
@@ -59,7 +59,7 @@
       "explain": "With exactly 50 rows fetched you cannot tell a result of 50 from a result of 5,000. One extra row answers that: if 51 came back, something was left out. The model is told so through `truncated` and can narrow its query, and the tool still never loads more than 51 rows. Column names come from `cursor.description`, not from the rows, and `fetchmany(n)` returns up to `n` rows."
     },
     {
-      "q": "In real runs the model keeps writing `SELECT * FROM tickets WHERE state = 'open'`. Each time it gets `error: OperationalError: no such column: state` and then corrects itself to `status`. Which change removes the wasted round trip?",
+      "q": "In real runs the model keeps writing `SELECT * FROM tasks WHERE state = 'open'`. Each time it gets `error: OperationalError: no such column: state` and then corrects itself to `status`. Which change removes the wasted round trip?",
       "options": [
         "Catch `OperationalError` inside `sql_query` and return an empty result instead",
         "Raise `MAX_ROWS`, so the model sees more rows and can infer the column names",
@@ -67,7 +67,7 @@
         "Improve `SCHEMA_HINT` in the tool's description, because that is the only place the model learns the tables"
       ],
       "answer": 3,
-      "explain": "The model cannot see your database. It chooses tools and writes arguments from the tool description, so the table and column names have to be there, and a clearer hint fixes the guess at its source. Returning an empty result would hide the error and teach the model that there are no open tickets, which is worse than a crash. The row limit and the prefix check have nothing to do with column names."
+      "explain": "The model cannot see your database. It chooses tools and writes arguments from the tool description, so the table and column names have to be there, and a clearer hint fixes the guess at its source. Returning an empty result would hide the error and teach the model that there are no open tasks, which is worse than a crash. The row limit and the prefix check have nothing to do with column names."
     },
     {
       "q": "A colleague proposes to drop `mode=ro` and instead reject any SQL containing `DELETE`, `UPDATE`, `INSERT`, `DROP` or `ALTER`. Why is that a weaker design?",
@@ -78,12 +78,12 @@
         "The list would also stop the model from running `SELECT`, since every query contains one of those words"
       ],
       "answer": 1,
-      "explain": "The lesson's own example shows the problem with string checks: `WITH x AS (SELECT 1) DELETE FROM orders` passes the prefix test. A longer list has the same weakness, as it must anticipate every spelling of every write, and it also rejects harmless queries such as a search for the word \"update\" in a ticket subject. With `mode=ro` the database refuses writes however they are written. In production the same idea is a database user granted only `SELECT`. The check is kept for its clear message, not for safety."
+      "explain": "The lesson's own example shows the problem with string checks: `WITH x AS (SELECT 1) DELETE FROM tasks` passes the prefix test. A longer list has the same weakness, as it must anticipate every spelling of every write, and it also rejects harmless queries such as a search for the word \"update\" in a task title. With `mode=ro` the database refuses writes however they are written. In production the same idea is a database user granted only `SELECT`. The check is kept for its clear message, not for safety."
     },
     {
-      "q": "After this lesson, `run_agent` contains these lines and no tool names. You now want to add a fourth tool, `order_status`. What has to change?\n\n```python\nresponse = model(messages, tools.specs())\n# ...\ntext, ok = tools.call(use[\"name\"], use[\"input\"])\n```",
+      "q": "After this lesson, `run_agent` contains these lines and no tool names. You now want to add a fourth tool, `calendar_today`. What has to change?\n\n```python\nresponse = model(messages, tools.specs())\n# ...\ntext, ok = tools.call(use[\"name\"], use[\"input\"])\n```",
       "options": [
-        "The loop needs a new `elif use[\"name\"] == \"order_status\"` branch that calls the function",
+        "The loop needs a new `elif use[\"name\"] == \"calendar_today\"` branch that calls the function",
         "Both the loop and `ToolRegistry.call` need a new case for the tool's name",
         "Only the registry's contents: register one more `Tool` with its schema and function",
         "The system prompt must list the new tool, because the model cannot see `specs()`"

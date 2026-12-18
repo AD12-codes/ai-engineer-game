@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 13 · A golden set, recall and MRR</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 13 · Week 3, days 14 to 15 · about 40 minutes</div>
+  <h1>A golden set, recall and MRR</h1>
+  <p class="lede">Last week you judged search by reading a few results. This week you change the retriever three times, and "it looks better" will not do. Today you build the ruler.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span class="now">Golden set</span><i>→</i>
+  <span>Run search</span><i>→</i>
+  <span>Find the evidence</span><i>→</i>
+  <span>recall@5, MRR</span><i>→</i>
+  <span>README table</span>
+</div>
+
+<p>Week 2 gave you a working RAG service. Week 3 makes it measurably better: keyword search on Wednesday, a reranker on Thursday, answer quality on Friday. Each of those claims a gain, and each needs the same fixed set of questions to prove it. Evaluation is also the part of this project that interviewers ask about most.</p>
+
+<p><strong>Your win today:</strong> <code>uv run python -m eval.run_eval</code> prints recall@5 and MRR for vector search over your own golden questions. That is your baseline.</p>
+
+<h2>1. What goes in a golden set</h2>
+
+<p>One JSON object per line in <code>eval/golden.jsonl</code>. An illustrative line:</p>
+
+<pre><code>{"id": "q001", "question": "How often must KYC be updated for high risk customers?", "doc_id": "kyc-2016", "evidence": "at least once in every two years for high risk customers", "answerable": true}</code></pre>
+
+<ul>
+  <li><strong>question</strong>: what a user would type, in their words. If you copy the document's phrasing, keyword search will look better than it is.</li>
+  <li><strong>doc_id</strong> and <strong>evidence</strong>: the document that answers it and a short quote from it, copied exactly, that contains the answer. Keep the quote under about 150 characters.</li>
+  <li><strong>answerable</strong>: <code>false</code> for a handful of questions the corpus cannot answer (leave <code>doc_id</code> and <code>evidence</code> empty). Lesson 16 uses them to test abstaining.</li>
+</ul>
+
+<p>Fifty questions is the target for this project: each question is worth two percentage points, so differences of ten points are visible and differences of two are noise. Spread them over many documents and mix easy lookups with questions that need a specific number or clause.</p>
+
+<h2>2. Relevance by evidence, not by chunk id</h2>
+
+<p>A retrieved chunk counts as relevant when its <code>doc_id</code> matches and the evidence quote appears inside the chunk text, after collapsing all whitespace on both sides. We do not store chunk ids, because they change every time you change the chunker, and you will change it on day 18. The quote survives any chunking as long as it fits inside one chunk, which is why it should be shorter than the 200-character overlap.</p>
+
+<h2>3. Two numbers</h2>
+
+<p>For each question, find the <em>rank</em> of the first relevant chunk in the results: 1 for the top hit, or nothing if it is not there. Then:</p>
+
+<ul>
+  <li><strong>recall@5</strong> is the share of questions whose evidence shows up in the top 5. It answers: how often does the model even get to see the right passage?</li>
+  <li><strong>MRR</strong>, mean reciprocal rank, is the average of 1/rank, counting 0 when the evidence is missing (<a href="https://en.wikipedia.org/wiki/Mean_reciprocal_rank">Mean reciprocal rank</a>). It answers: how near the top is it? Rank 1 scores 1, rank 2 scores 0.5, rank 5 scores 0.2.</li>
+</ul>
+
+<p>Both come from the same list of ranks, and in Python both are one line.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const hits = ranks.filter(
+  (r) =&gt; r !== null &amp;&amp; r &lt;= k).length;
+const recall = hits / ranks.length;</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>hits = sum(1 for r in ranks
+           if r is not None and r &lt;= k)
+recall = hits / len(ranks)</code></pre></div>
+</div>
+
+<p><code>sum(... for ... if ...)</code> is a generator expression: a comprehension that feeds values to <code>sum</code> one at a time without building a list. Test for null with <code>is None</code>, not <code>==</code>. The type of a rank is <code>int | None</code>, which the type checker makes you handle, like <code>number | null</code> under <code>strictNullChecks</code>.</p>
+
+<h2>Build it</h2>
+
+<p>The metric functions and tests below were run as shown. The full command in step 6 needs your Qdrant and the real embedding model, which I could not run, so its output is described and not pasted.</p>
+
+<ol class="steps">
+
+<li>
+<pre><code>mkdir -p eval
+touch eval/__init__.py</code></pre>
+<p>Write your first five golden questions into <code>eval/golden.jsonl</code> now, from documents you have open. Use the three questions you noted on day 9. Copy each evidence quote from the file in <code>data/clean/</code>, not from the PDF, so the characters match.</p>
+</li>
+
+<li>
+<p>Create <code>eval/run_eval.py</code>. First the data and the relevance rule.</p>
+<pre><code>import argparse
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import get_args
+
+from pydantic import BaseModel
+
+from ragdocs.models import Chunk, Mode
+
+
+class GoldenItem(BaseModel):
+    id: str
+    question: str
+    doc_id: str
+    evidence: str
+    answerable: bool = True
+
+
+def load_golden(path: Path) -&gt; list[GoldenItem]:
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [GoldenItem.model_validate_json(line) for line in lines if line.strip()]
+
+
+def normalise(text: str) -&gt; str:
+    return " ".join(text.split())
+
+
+def is_relevant(chunk: Chunk, item: GoldenItem) -&gt; bool:
+    return chunk.doc_id == item.doc_id and normalise(item.evidence) in normalise(chunk.text)
+
+
+def first_relevant_rank(results: list[Chunk], item: GoldenItem) -&gt; int | None:
+    """1-based position of the first relevant result, or None."""
+    for rank, chunk in enumerate(results, start=1):
+        if is_relevant(chunk, item):
+            return rank
+    return None</code></pre>
+<p><code>text.split()</code> with no argument splits on any run of whitespace, so <code>" ".join(text.split())</code> turns newlines, tabs and double spaces into single spaces. A <code>for</code> loop that falls off the end returns <code>None</code> here, the missing case.</p>
+</li>
+
+<li>
+<p>Add recall, then write MRR yourself.</p>
+<pre><code>def recall_at_k(ranks: list[int | None], k: int) -&gt; float:
+    return sum(1 for rank in ranks if rank is not None and rank &lt;= k) / len(ranks)
+
+
+def mrr(ranks: list[int | None]) -&gt; float:</code></pre>
+<ul>
+  <li>Each rank contributes <code>1 / rank</code>; a missing rank contributes 0.</li>
+  <li>Divide by the number of questions, including the missing ones.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def mrr(ranks: list[int | None]) -&gt; float:
+    return sum(1 / rank for rank in ranks if rank is not None) / len(ranks)</code></pre>
+<p>The filter drops the <code>None</code> entries from the sum, but <code>len(ranks)</code> still counts them. Dividing by only the hits is the classic way to report an MRR that is too good.</p>
+</details>
+</li>
+
+<li>
+<p>Add the function that runs a whole set, and the command line.</p>
+<pre><code>def evaluate(items: list[GoldenItem], search: Callable[[str], list[Chunk]], k: int = 5) -&gt; dict:
+    answerable = [item for item in items if item.answerable]
+    ranks = [first_relevant_rank(search(item.question), item) for item in answerable]
+    misses = [item.id for item, rank in zip(answerable, ranks) if rank is None or rank &gt; k]
+    return {"n": len(answerable), f"recall@{k}": recall_at_k(ranks, k), "mrr": mrr(ranks), "misses": misses}
+
+
+def main() -&gt; None:
+    from ragdocs import store
+    from ragdocs.pipeline import Pipeline
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--golden", type=Path, default=Path("eval/golden.jsonl"))
+    parser.add_argument("--mode", default="vector", choices=get_args(Mode))
+    parser.add_argument("--k", type=int, default=5)
+    args = parser.parse_args()
+
+    items = load_golden(args.golden)
+    pipeline = Pipeline(client=store.get_client())
+    report = evaluate(items, lambda q: pipeline.search(q, args.k, args.mode), args.k)
+    print(json.dumps({"mode": args.mode, **report}, indent=2))
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<p><code>evaluate</code> takes the search as a function, so a test can pass a fake. <code>argparse</code> is the standard-library command-line parser. <code>get_args(Mode)</code> reads the allowed strings out of your <code>Literal</code> type, so when you add a mode to the model, the command line accepts it without another edit.</p>
+</li>
+
+<li>
+<p>Test the arithmetic by hand-checkable cases. Create <code>tests/test_eval.py</code>:</p>
+<pre><code>from eval.run_eval import GoldenItem, evaluate, first_relevant_rank, is_relevant, mrr, recall_at_k
+from ragdocs.models import Chunk
+
+
+def chunk(doc_id: str, text: str) -&gt; Chunk:
+    return Chunk(chunk_id=f"{doc_id}#0", doc_id=doc_id, title="t", source="s", text=text)
+
+
+ITEM = GoldenItem(id="q1", question="?", doc_id="kyc", evidence="every two years")
+
+
+def test_relevant_needs_same_doc_and_evidence():
+    assert is_relevant(chunk("kyc", "refreshed every\n two   years for"), ITEM)
+    assert not is_relevant(chunk("other", "every two years"), ITEM)
+    assert not is_relevant(chunk("kyc", "every ten years"), ITEM)
+
+
+def test_first_relevant_rank_is_one_based():
+    results = [chunk("x", "no"), chunk("kyc", "every two years"), chunk("kyc", "every two years")]
+    assert first_relevant_rank(results, ITEM) == 2
+    assert first_relevant_rank(results[:1], ITEM) is None
+
+
+def test_recall_and_mrr_by_hand():
+    ranks = [1, 3, None, 8]
+    assert recall_at_k(ranks, 5) == 0.5
+    assert mrr(ranks) == (1 + 1 / 3 + 0 + 1 / 8) / 4
+
+
+def test_evaluate_on_the_toy_corpus(pipeline):
+    items = [
+        GoldenItem(id="q1", question="How often are identity records refreshed for high risk customers?", doc_id="kyc", evidence="every two years for high risk customers"),
+        GoldenItem(id="q2", question="What is the limit for a single mobile transfer?", doc_id="transfers", evidence="100000 rupees"),
+        GoldenItem(id="q3", question="What does the bank pay when locker contents are lost?", doc_id="lockers", evidence="100 times the annual locker rent"),
+        GoldenItem(id="q4", question="Who is the chief executive?", doc_id="", evidence="", answerable=False),
+    ]
+    report = evaluate(items, lambda q: pipeline.search(q, 5, "vector"), k=5)
+    assert report == {"n": 3, "recall@5": 1.0, "mrr": 1.0, "misses": []}</code></pre>
+<pre><code>uv run pytest -q tests/test_eval.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>4 passed in 0.09s</code></pre>
+</li>
+
+<li>
+<p>Run it on your corpus, with Qdrant up and the index loaded:</p>
+<pre><code>uv run python -m eval.run_eval --mode vector --k 5</code></pre>
+<p>It prints a JSON report. This is the report from my run of the same command over the six-document toy corpus with the fake embedder and <code>--k 1</code>, to show the shape. Your numbers will be different and are the ones that matter.</p>
+<pre class="out"><code>{
+  "mode": "vector",
+  "n": 4,
+  "recall@1": 0.75,
+  "mrr": 0.75,
+  "misses": [
+    "q004"
+  ]
+}</code></pre>
+<p><code>misses</code> lists the ids of the questions whose evidence was not in the top k. That list is where the next improvement comes from.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Four questions. The first relevant chunk was at rank 1 for the first, rank 3 for the second, not found for the third, and rank 8 for the fourth. <strong>Work out recall@5 and MRR on paper</strong> (MRR to three decimals), then check.</p>
+
+<pre><code>uv run python -c '
+from eval.run_eval import mrr, recall_at_k
+ranks = [1, 3, None, 8]
+print(recall_at_k(ranks, 5), round(mrr(ranks), 3))'</code></pre>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>0.5 0.365</code></pre>
+<p>Two of four ranks are 5 or better, so recall@5 is 0.5. MRR is (1 + 1/3 + 0 + 1/8) / 4 = 0.365. The fourth question shows why you report both: its evidence was retrieved at rank 8, which still adds a little to MRR but nothing to recall@5, and the model would never have seen it with <code>k=5</code>.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Why does the golden set store an evidence quote instead of the id of the right chunk?</p>
+    <button>Quotes are shorter than ids</button>
+    <button>Qdrant cannot filter by id</button>
+    <button>Chunk ids change on re-chunking</button>
+    <button>Models read quotes more easily</button>
+    <p class="explain">Chunk ids depend on the chunker settings. A quote can be found again in whatever chunks the next strategy produces.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>The evidence for a question is first found at rank 4. What does that question add to recall@5 and to MRR?</p>
+    <button>A hit, and 0.25</button>
+    <button>A hit, and 4.0</button>
+    <button>A miss, and 0.25</button>
+    <button>A miss, and 0.0</button>
+    <p class="explain">Rank 4 is inside the top 5, so it counts as a hit. Its reciprocal rank is 1/4.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Evidence was found for 30 of 50 questions. What do you divide the sum of reciprocal ranks by to get MRR?</p>
+    <button>By 30, the hits only</button>
+    <button>By 20, the misses only</button>
+    <button>By 5, the cutoff k</button>
+    <button>By 50, all the questions</button>
+    <p class="explain">Misses count as zero and stay in the denominator. Dividing by the hits would reward a retriever for failing quietly.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 12: what does <code>/ask</code> return when the model's answer contains no valid citation?</p>
+    <button>The uncited answer, flagged risky</button>
+    <button>The fixed abstain sentence instead</button>
+    <button>A gateway error, status 502</button>
+    <button>The retrieved chunks, without answer</button>
+    <p class="explain">From <a href="0012-cite-or-say-i-dont-know.html">lesson 12</a>. It connects to today: if retrieval misses the evidence, the best outcome left is an honest abstention, so recall@5 puts a ceiling on answer quality.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<p>This lesson covers two days.</p>
+
+<ul>
+  <li><strong>Day 14:</strong> write the golden set up to 50 lines, including 5 to 8 with <code>"answerable": false</code>. Aim for at least 25 different documents. Write the question first, from what a user wants to know, then find the quote.</li>
+  <li>Write <code>scripts/check_golden.py</code>: for every answerable item, load <code>data/clean/{doc_id}.json</code> and assert that the normalised evidence is in the normalised text. Fix every item it rejects; a typo in a quote silently becomes a "miss".</li>
+  <li><strong>Day 15:</strong> run the baseline with <code>--k 5</code> and save the report as <code>eval/results/vector.json</code>. Then read every miss: run the question through <code>/search</code> with <code>k=20</code> and note whether the evidence is ranked low, split across a chunk boundary, or worded differently from the question.</li>
+  <li>Start the evaluation table in the README with one row: mode, recall@5, MRR. Add one sentence on what the misses have in common. It is the hypothesis that lessons 14 and 15 will test.</li>
+  <li><strong>Done when:</strong> <code>check_golden.py</code> passes for 50 questions, the baseline row is in the README, and you can name the most common reason for a miss.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is chapter 8 of <em>Introduction to Information Retrieval</em> (Manning, Raghavan, Schütze), <a href="https://nlp.stanford.edu/IR-book/html/htmledition/evaluation-of-ranked-retrieval-results-1.html">Evaluation of ranked retrieval results</a>. It covers precision at k and mean average precision, the siblings of the two metrics you used.</p>
+
+<p>The golden-set format, the relevance rule and both formulas are on the <a href="../reference/rag-cheatsheet.html#eval">RAG cheat sheet</a>. Generator expressions are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me five of your golden questions and I will tell you which ones are too easy or too close to the document's wording. Next, on day 16, is <a href="0014-bm25-and-rank-fusion.html">lesson 14: add keyword search with BM25 and fuse it with vector search</a>.</p>
+  <p><button class="mark-done" data-lesson="0013">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

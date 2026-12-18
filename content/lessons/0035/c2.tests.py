@@ -1,69 +1,83 @@
-from challenge import best_fit, bits_per_weight, size_gb, size_table
+from challenge import compare, safe_to_ship, weight_bytes
 
-TYPES = [("F16", 16.0), ("Q8_0", 8.5), ("Q4_K_M", 4.89)]
-PARAMS = 1.54e9
-
-
-def close(a, b, tol=1e-9):
-    return abs(a - b) < tol
+GOLD = ["away", "away", "down", "down"]
+BEFORE = ["away", "down", "down", "down"]
+AFTER = ["away", "away", "down", "away"]
 
 
-def test_bits_per_weight_with_a_scale_per_block():
-    """32 weights of 8 bits plus one 16-bit scale cost 8.5 bits per weight."""
-    got = bits_per_weight(8, 32)
-    assert close(got, 8.5), f"expected (8 * 32 + 16) / 32 = 8.5, got {got!r}"
+def mlp(inputs=12, hidden=16, outputs=5):
+    return {"layers": [
+        {"w": [[0.1] * inputs for _ in range(hidden)], "b": [0.0] * hidden, "act": "relu"},
+        {"w": [[0.1] * hidden for _ in range(outputs)], "b": [0.0] * outputs, "act": "softmax"},
+    ]}
 
 
-def test_bits_per_weight_depends_on_block_size():
-    """Smaller blocks spread the scale over fewer weights, so each weight costs more."""
-    assert close(bits_per_weight(4, 32), 4.5), f"expected 4.5 for 4 bits in blocks of 32, got {bits_per_weight(4, 32)!r}"
-    assert close(bits_per_weight(4, 8), 6.0), f"expected 6.0 for 4 bits in blocks of 8, got {bits_per_weight(4, 8)!r}"
-    assert close(bits_per_weight(4, 16, scale_bits=32), 6.0), "a 32-bit scale over 16 weights adds 2 bits each"
+def test_identical_predictions_change_nothing():
+    """The same predictions before and after give a drop of 0 and no changed labels."""
+    got = compare(GOLD, BEFORE, BEFORE)
+    assert set(got) == {"accuracy_before", "accuracy_after", "drop", "changed"}, f"unexpected keys {sorted(got)}"
+    assert got["accuracy_before"] == 0.75 and got["accuracy_after"] == 0.75, f"expected both accuracies 0.75, got {got}"
+    assert got["drop"] == 0.0 and got["changed"] == 0, f"expected drop 0.0 and changed 0, got {got}"
 
 
-def test_size_gb_for_the_lesson_model():
-    """1.54 billion parameters at 16 bits per weight is 3.08 GB."""
-    got = size_gb(PARAMS, 16.0)
-    assert close(got, 3.08), f"expected 1.54e9 * 16 / 8 / 1e9 = 3.08, got {got!r}"
+def test_labels_can_change_while_accuracy_stays():
+    """One answer fixed and one broken: accuracy is equal, but two labels changed."""
+    got = compare(GOLD, BEFORE, AFTER)
+    assert got["drop"] == 0.0, f"3 of 4 right both times: expected drop 0.0, got {got['drop']}"
+    assert got["changed"] == 2, f"frames 1 and 3 differ between before and after: expected changed 2, got {got['changed']}"
 
 
-def test_size_gb_for_the_interview_question():
-    """A 7B model at 4 bits per weight is 3.5 GB, and at 4.89 it is about 4.28 GB."""
-    assert close(size_gb(7e9, 4.0), 3.5), f"expected 3.5, got {size_gb(7e9, 4.0)!r}. Bits to bytes is a division by 8."
-    assert close(size_gb(7e9, 4.89), 4.27875), f"expected 4.27875, got {size_gb(7e9, 4.89)!r}"
+def test_a_real_drop_is_measured():
+    """Losing one of four correct answers is a drop of 0.25."""
+    got = compare(GOLD, GOLD, ["away", "away", "down", "absent"])
+    assert got["accuracy_before"] == 1.0, f"expected accuracy_before 1.0, got {got['accuracy_before']}"
+    assert abs(got["drop"] - 0.25) < 1e-9, f"expected drop 0.25, got {got['drop']}"
+    assert got["changed"] == 1, f"expected changed 1, got {got['changed']}"
 
 
-def test_size_table_matches_the_lesson_output():
-    """size_table prints the lesson's three lines for 1.54e9 parameters."""
-    got = size_table(PARAMS, TYPES)
-    want = ["F16      3.08 GB", "Q8_0     1.64 GB", "Q4_K_M   0.94 GB"]
-    assert got == want, f"expected {want!r}, got {got!r}"
+def test_a_lucky_gain_is_a_negative_drop():
+    """When the changed model scores higher, drop is below zero."""
+    got = compare(GOLD, BEFORE, GOLD)
+    assert abs(got["drop"] + 0.25) < 1e-9, f"0.75 before and 1.0 after: expected drop -0.25, got {got['drop']}"
 
 
-def test_size_table_keeps_the_given_order():
-    """size_table follows the order of the types it is given and pads a large size to the same width."""
-    got = size_table(70e9, [("Q4_K_M", 4.89), ("F16", 16.0)])
-    want = ["Q4_K_M  42.79 GB", "F16     140.00 GB"]
-    assert got == want, f"expected {want!r}, got {got!r}"
+def test_lists_must_line_up():
+    """Lists of different lengths, or empty lists, raise ValueError."""
+    for name, args in [("a short 'after' list", (GOLD, BEFORE, AFTER[:3])),
+                       ("a short 'before' list", (GOLD, BEFORE[:3], AFTER)),
+                       ("empty lists", ([], [], []))]:
+        try:
+            got = compare(*args)
+        except ValueError:
+            continue
+        except ZeroDivisionError:
+            assert False, f"{name}: expected ValueError, got ZeroDivisionError"
+        assert False, f"{name}: expected ValueError, got {got}"
 
 
-def test_best_fit_picks_the_most_precise_type_that_fits():
-    """With 2 GB to spend, Q8_0 (1.64 GB) wins: F16 is too big and Q4_K_M is less precise."""
-    got = best_fit(PARAMS, TYPES, 2.0)
-    assert got == "Q8_0", f"expected 'Q8_0', got {got!r}"
-    assert best_fit(PARAMS, TYPES, 1.0) == "Q4_K_M", "with 1 GB only Q4_K_M (0.94 GB) fits"
-    assert best_fit(PARAMS, TYPES, 8.0) == "F16", "with 8 GB everything fits, so take the full-precision file"
+def test_safe_to_ship_uses_the_drop():
+    """A drop within max_drop ships, a larger one does not, and a gain always ships."""
+    gold = ["away"] * 200
+    before = ["away"] * 200
+    one_lost = ["down"] + ["away"] * 199      # drop 0.005
+    four_lost = ["down"] * 4 + ["away"] * 196  # drop 0.02
+    assert safe_to_ship(gold, before, before) is True, "no change at all: expected True"
+    assert safe_to_ship(gold, before, one_lost) is True, "a drop of 0.005 is within 0.01: expected True"
+    assert safe_to_ship(gold, before, four_lost) is False, "a drop of 0.02 is above 0.01: expected False"
+    assert safe_to_ship(gold, before, four_lost, max_drop=0.05) is True, "a drop of 0.02 with max_drop 0.05: expected True"
+    assert safe_to_ship(gold, four_lost, before) is True, "the changed model is better: expected True"
 
 
-def test_best_fit_returns_none_when_nothing_fits():
-    """A budget smaller than the smallest file gives None."""
-    got = best_fit(PARAMS, TYPES, 0.5)
-    assert got is None, f"expected None, got {got!r}"
+def test_weight_bytes_for_mirror():
+    """The 12-16-5 model has 272 weights: 1088 bytes as float32 and 272 as int8."""
+    model = mlp()
+    assert weight_bytes(model, 32) == 1088, f"272 weights at 32 bits: expected 1088, got {weight_bytes(model, 32)}"
+    assert weight_bytes(model, 8) == 272, f"272 weights at 8 bits: expected 272, got {weight_bytes(model, 8)}"
+    assert weight_bytes(model, 4) == 136, f"272 weights at 4 bits: expected 136, got {weight_bytes(model, 4)}"
 
 
-def test_best_fit_does_not_depend_on_order():
-    """The answer is the same when the types are listed smallest first, and a size equal to the budget fits."""
-    shuffled = [("Q4_K_M", 4.89), ("F16", 16.0), ("Q8_0", 8.5)]
-    assert best_fit(PARAMS, shuffled, 2.0) == "Q8_0", f"expected 'Q8_0' whatever the order, got {best_fit(PARAMS, shuffled, 2.0)!r}"
-    assert best_fit(PARAMS, shuffled, 8.0) == "F16", "expected 'F16' whatever the order"
-    assert best_fit(1e9, [("Q8", 8.0), ("Q4", 4.0)], 1.0) == "Q8", "1e9 parameters at 8 bits is exactly 1.0 GB, which fits a 1.0 GB budget"
+def test_weight_bytes_rounds_up():
+    """Nine weights at 4 bits are 36 bits, which need 5 whole bytes."""
+    model = {"layers": [{"w": [[0.1, 0.2, 0.3]] * 3, "b": [0.0] * 3, "act": "softmax"}]}
+    got = weight_bytes(model, 4)
+    assert got == 5 and type(got) is int, f"36 bits need 5 bytes as an int: got {got!r}"

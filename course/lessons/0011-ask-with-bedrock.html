@@ -1,0 +1,361 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 11 · Ask with Bedrock</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 11 · Week 2, day 10 · about 40 minutes</div>
+  <h1>Ask with Bedrock</h1>
+  <p class="lede">Search returns passages. People want answers. Today a language model reads the passages you retrieved and writes the answer, and your service becomes a RAG system.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Question</span><i>→</i>
+  <span>Retrieve</span><i>→</i>
+  <span>Build prompt</span><i>→</i>
+  <span class="now">Bedrock Converse</span><i>→</i>
+  <span>Answer</span>
+</div>
+
+<p>Retrieval-augmented generation is two steps: fetch the passages most likely to hold the answer, then ask a model to answer from them. The idea of pairing a generator with a retriever over an external index comes from <a href="https://arxiv.org/abs/2005.11401">Lewis et al., 2020</a>. The model has never seen your corpus; whatever it knows about it arrives inside the prompt you build.</p>
+
+<p><strong>Your win today:</strong> <code>POST /ask</code> returns an answer generated on Amazon Bedrock from your own chunks, with the input and output token counts of the call.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the sections on Amazon Bedrock, foundation models, inference parameters (temperature, top p, max tokens) and Bedrock pricing in your AI Practitioner course. This lesson only uses them.</p>
+
+<h2>1. One request shape for every model</h2>
+
+<p>Each model family on Bedrock has its own native JSON format. The Converse API hides that: it "provides a consistent API that works with all Amazon Bedrock models that support messages" (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html">Bedrock: Inference using Converse API</a>). You can change model by changing one string.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (AWS SDK v3)</span>
+<pre><code>const res = await client.send(
+  new ConverseCommand({
+    modelId,
+    system: [{ text: system }],
+    messages: [{ role: "user",
+      content: [{ text: user }] }],
+    inferenceConfig: { maxTokens: 1024 },
+  }));</code></pre></div>
+<div><span class="cap">Python (boto3)</span>
+<pre><code>res = client.converse(
+
+    modelId=model_id,
+    system=[{"text": system}],
+    messages=[{"role": "user",
+      "content": [{"text": user}]}],
+    inferenceConfig={"maxTokens": 1024},
+)</code></pre></div>
+</div>
+
+<p>The response is a plain dict. The reply is at <code>res["output"]["message"]["content"]</code>, a list of content blocks, and the text is in the blocks that have a <code>"text"</code> key. <code>res["usage"]</code> holds <code>inputTokens</code> and <code>outputTokens</code>, which is what you are billed on. <code>res["stopReason"]</code> says why it stopped; <code>max_tokens</code> there means the answer was cut off (<a href="https://docs.aws.amazon.com/boto3/latest/reference/services/bedrock-runtime/client/converse.html">boto3: converse</a>).</p>
+
+<p>Two choices in our wrapper are deliberate. The model id comes from the environment, never from code. And the only inference setting sent is <code>maxTokens</code>: sampling settings such as temperature are not accepted by every model, so add them only when you know your model takes them.</p>
+
+<h2>2. There is no await, and that matters</h2>
+
+<p>Notice the Python column has no <code>await</code>. boto3 is synchronous: the call blocks its thread until the model has finished, often for seconds. In Node that would freeze the server. FastAPI has an answer, as long as you declare the route with plain <code>def</code>: "When you declare a <em>path operation function</em> with normal <code>def</code> instead of <code>async def</code>, it is run in an external threadpool that is then awaited, instead of being called directly (as it would block the server)" (<a href="https://fastapi.tiangolo.com/async/">FastAPI: Concurrency and async / await</a>).</p>
+
+<p>Python does have <code>async def</code> and <code>await</code>, and they work like JavaScript's. The rule that differs: in Python, a blocking call inside an <code>async def</code> route stalls every other request. So in this project routes stay plain <code>def</code> until a library gives you a real async client.</p>
+
+<h2>Build it</h2>
+
+<p>Version I ran: boto3 1.44. I could not reach AWS from the machine these lessons were written on. The request and response handling below is verified against the Bedrock service definition that ships inside botocore (step 3), and the pipeline is tested with a fake model. The live calls in steps 1 and 4 are unverified, so they have no pasted output.</p>
+
+<ol class="steps">
+
+<li>
+<pre><code>uv add boto3</code></pre>
+<p>You already made one Converse call in <a href="0001-set-up-the-toolbox.html">lesson 1</a> and wrote the model id that worked into <code>toolbox.md</code>. Check that <code>.env</code> in this project has the same <code>AWS_REGION</code> and <code>BEDROCK_MODEL_ID</code>, and that your CLI session is live (<code>aws login</code> if it has expired).</p>
+<p>If you want to see what else you could call, save this as <code>scripts/list_models.py</code> and run it with <code>uv run --env-file .env python scripts/list_models.py</code>:</p>
+<pre><code>import os
+
+import boto3
+
+bedrock = boto3.client("bedrock", region_name=os.environ["AWS_REGION"])
+
+print("Model ids:")
+for model in bedrock.list_foundation_models(byOutputModality="TEXT")["modelSummaries"]:
+    print(" ", model["modelId"], model.get("inferenceTypesSupported"))
+
+print("Inference profile ids:")
+for profile in bedrock.list_inference_profiles()["inferenceProfileSummaries"]:
+    print(" ", profile["inferenceProfileId"])</code></pre>
+<p>It prints two lists of ids. Some models are called by their model id, others only through an inference profile id, which looks like a model id with a region prefix. Either kind goes in <code>BEDROCK_MODEL_ID</code>. A small, cheap text model is the right choice for this project.</p>
+</li>
+
+<li>
+<p>Create <code>ragdocs/llm.py</code>.</p>
+<pre><code>import os
+from dataclasses import dataclass
+from functools import lru_cache
+
+import boto3
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
+@lru_cache(maxsize=1)
+def _client():
+    return boto3.client("bedrock-runtime", region_name=os.environ["AWS_REGION"])
+
+
+def generate(
+    system: str, user: str, *, model_id: str | None = None, max_tokens: int = 1024, client=None
+) -&gt; LLMResult:
+    client = client or _client()
+    response = client.converse(
+        modelId=model_id or os.environ["BEDROCK_MODEL_ID"],
+        system=[{"text": system}],
+        messages=[{"role": "user", "content": [{"text": user}]}],
+        inferenceConfig={"maxTokens": max_tokens},
+    )
+    blocks = response["output"]["message"]["content"]
+    text = "".join(block["text"] for block in blocks if "text" in block)
+    usage = response["usage"]
+    return LLMResult(text=text, input_tokens=usage["inputTokens"], output_tokens=usage["outputTokens"])</code></pre>
+<p><code>LLMResult</code> is a <code>dataclass</code>, not a pydantic model: use pydantic for data that crosses a boundary and must be checked, and a dataclass for values your own code builds (<a href="https://docs.python.org/3/library/dataclasses.html">Python: dataclasses</a>). <code>frozen=True</code> makes it read-only. The bare <code>*</code> in the signature means everything after it must be passed by name. <code>os.environ["X"]</code> raises <code>KeyError</code> when the variable is missing, which is what you want for required settings. <code>"".join(... for ... if ...)</code> is a comprehension without the list brackets.</p>
+</li>
+
+<li>
+<p>Test it without AWS. botocore ships a <code>Stubber</code>: "This class will allow you to stub out requests so you don’t have to hit an endpoint to write tests", and the canned response you give it is "validated against the service model to ensure correctness" (<a href="https://docs.aws.amazon.com/botocore/latest/reference/stubber.html">botocore: Stubber</a>). Create <code>tests/test_llm.py</code>:</p>
+<pre><code>import boto3
+from botocore.stub import Stubber
+
+from ragdocs.llm import LLMResult, generate
+
+
+def test_generate_sends_converse_request_and_reads_usage(monkeypatch):
+    monkeypatch.setenv("BEDROCK_MODEL_ID", "example.model-v1:0")
+    client = boto3.client(
+        "bedrock-runtime", region_name="us-east-1",
+        aws_access_key_id="test", aws_secret_access_key="test",
+    )
+    expected_request = {
+        "modelId": "example.model-v1:0",
+        "system": [{"text": "Be brief."}],
+        "messages": [{"role": "user", "content": [{"text": "Say hi."}]}],
+        "inferenceConfig": {"maxTokens": 1024},
+    }
+    canned_response = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": 12, "outputTokens": 3, "totalTokens": 15},
+        "metrics": {"latencyMs": 210},
+    }
+    with Stubber(client) as stubber:
+        stubber.add_response("converse", canned_response, expected_request)
+        result = generate("Be brief.", "Say hi.", client=client)
+    assert result == LLMResult(text="Hi.", input_tokens=12, output_tokens=3)</code></pre>
+<p><code>monkeypatch</code> is a built-in pytest fixture; here it sets an environment variable for the length of one test.</p>
+<pre><code>uv run pytest -q tests/test_llm.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>1 passed in 0.11s</code></pre>
+</li>
+
+<li>
+<p>Now the real thing:</p>
+<pre><code>uv run --env-file .env python -c '
+from ragdocs.llm import generate
+print(generate("You are terse.", "Say hello in five words."))'</code></pre>
+<p>You should see one line starting with <code>LLMResult(text=</code>, followed by two small token counts. If you get an error instead, read its code first. An expired session and a model id that needs an inference profile are the two usual causes; compare with the call that worked in lesson 1.</p>
+</li>
+
+<li>
+<p>Add the request and response models to <code>models.py</code>.</p>
+<pre><code>class AskRequest(BaseModel):
+    question: str = Field(min_length=1)
+    k: int = Field(default=5, ge=1, le=20)
+
+
+class Citation(BaseModel):
+    chunk_id: str
+    title: str
+    source: str
+
+
+class AskResponse(BaseModel):
+    answer: str
+    citations: list[Citation]
+    abstained: bool
+    latency_ms: int
+    input_tokens: int
+    output_tokens: int</code></pre>
+<p>Three of these fields are placeholders until tomorrow: <code>citations</code>, <code>abstained</code> and <code>latency_ms</code>.</p>
+</li>
+
+<li>
+<p>The prompt. In <code>pipeline.py</code> add <code>llm</code> to the import from <code>ragdocs</code>, import <code>LLMResult</code>, <code>AskResponse</code> and <code>Chunk</code>, and write this function yourself:</p>
+<pre><code>def build_user_prompt(question: str, chunks: list[Chunk]) -&gt; str:</code></pre>
+<ul>
+  <li>Start with the line <code>Sources:</code> and a blank line.</li>
+  <li>Then each chunk as <code>[n] title</code> on one line and the chunk text below it, numbered from 1, with a blank line between chunks.</li>
+  <li>End with a blank line and <code>Question: </code> followed by the question.</li>
+  <li>Hint: <code>enumerate(chunks, start=1)</code> and <code>"\n\n".join(...)</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def build_user_prompt(question: str, chunks: list[Chunk]) -&gt; str:
+    sources = "\n\n".join(
+        f"[{n}] {chunk.title}\n{chunk.text}" for n, chunk in enumerate(chunks, start=1)
+    )
+    return f"Sources:\n\n{sources}\n\nQuestion: {question}"</code></pre>
+<p>The numbers are there for a reason: tomorrow the model will cite them.</p>
+</details>
+</li>
+
+<li>
+<p>Give <code>Pipeline</code> a third field and an <code>ask</code> method.</p>
+<pre><code>SYSTEM = "Answer the question using only the numbered sources in the user message."
+
+# In class Pipeline: one new field below embed, and one new method.
+    generate: Callable[[str, str], LLMResult] = llm.generate
+
+    def ask(self, question: str, k: int = 5) -&gt; AskResponse:
+        chunks = self.search(question, k)
+        result = self.generate(SYSTEM, build_user_prompt(question, chunks))
+        return AskResponse(
+            answer=result.text,
+            citations=[],
+            abstained=False,
+            latency_ms=0,
+            input_tokens=result.input_tokens,
+            output_tokens=result.output_tokens,
+        )</code></pre>
+<p>Then add the route to <code>api.py</code>, importing <code>AskRequest</code> and <code>AskResponse</code>:</p>
+<pre><code>@app.post("/ask")
+def ask(req: AskRequest, pipeline: Pipeline = Depends(get_pipeline)) -&gt; AskResponse:
+    return pipeline.ask(req.question, req.k)</code></pre>
+</li>
+
+<li>
+<p>Add a fake model to <code>tests/fakes.py</code> (with <code>from ragdocs.llm import LLMResult</code> at the top):</p>
+<pre><code>class FakeLLM:
+    """Stands in for llm.generate. Returns a fixed reply and remembers the prompts."""
+
+    def __init__(self, reply: str):
+        self.reply = reply
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, system: str, user: str) -&gt; LLMResult:
+        self.calls.append((system, user))
+        return LLMResult(text=self.reply, input_tokens=len(user) // 4, output_tokens=len(self.reply) // 4)</code></pre>
+<p><code>__call__</code> lets an object be called like a function, so a <code>FakeLLM</code> can stand wherever <code>generate</code> is expected. In <code>tests/conftest.py</code>, import it and change the last line of the fixture to:</p>
+<pre><code>    return Pipeline(
+        client=client,
+        embed=fake_embed,
+        generate=FakeLLM("A single mobile transfer is limited to 100000 rupees [1]."),
+    )</code></pre>
+<p>Add this test to <code>tests/test_pipeline.py</code> and run the file; expect <code>2 passed</code>.</p>
+<pre><code>def test_ask_puts_numbered_sources_and_the_question_in_the_prompt(pipeline):
+    response = pipeline.ask("What is the mobile transfer limit?", k=2)
+    system, user = pipeline.generate.calls[0]
+    assert user.startswith("Sources:\n\n[1] Transfer limits\n")
+    assert "\n\n[2] " in user
+    assert user.endswith("Question: What is the mobile transfer limit?")
+    assert response.answer == "A single mobile transfer is limited to 100000 rupees [1]."
+    assert response.input_tokens &gt; 0</code></pre>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>In <code>llm.py</code>, change <code>"maxTokens"</code> to <code>"max_tokens"</code>, the spelling most Python code would use. <strong>Before you run the tests,</strong> decide: Python will not complain about a dict key, so does anything catch this before AWS does?</p>
+
+<details>
+<summary>Then run <code>uv run pytest -q tests/test_llm.py</code> and compare</summary>
+<pre class="err"><code>E               botocore.exceptions.StubAssertionError: Error getting response stub for operation Converse: Expected parameters:
+E               {'inferenceConfig': {'maxTokens': 1024},
+E                'messages': [{'content': [{'text': 'Say hi.'}], 'role': 'user'}],
+E                'modelId': 'example.model-v1:0',
+E                'system': [{'text': 'Be brief.'}]},
+E               but received:
+E               {'inferenceConfig': {'max_tokens': 1024},
+E                'messages': [{'content': [{'text': 'Say hi.'}], 'role': 'user'}],
+E                'modelId': 'example.model-v1:0',
+E                'system': [{'text': 'Be brief.'}]}</code></pre>
+<p>The stub caught it in a tenth of a second, offline and free. Without the test you would have found out from a parameter validation error on a live call. boto3 keeps the service's own camelCase names; they are not Python keyword style. Change it back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Why are the routes in <code>api.py</code> declared with <code>def</code> and not <code>async def</code>?</p>
+    <button>FastAPI cannot await async routes</button>
+    <button>Async routes skip body validation</button>
+    <button>Blocking calls run in threads</button>
+    <button>Plain routes use less memory</button>
+    <p class="explain">boto3 and the embedder block. FastAPI runs plain <code>def</code> routes in a threadpool, so one slow call does not stall the others. Inside <code>async def</code> it would.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>Where is the generated text in a Converse response?</p>
+    <button>In <code>usage</code>, under output text</button>
+    <button>In content blocks under output</button>
+    <button>In <code>stopReason</code>, as a string</button>
+    <button>In <code>metrics</code>, under completion text</button>
+    <p class="explain"><code>response["output"]["message"]["content"]</code> is a list of blocks; join the ones that have a <code>"text"</code> key.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>What does botocore's <code>Stubber</code> check about the canned response you give it?</p>
+    <button>That AWS would return it</button>
+    <button>That the model id exists</button>
+    <button>That token counts are realistic</button>
+    <button>That its shape is valid</button>
+    <p class="explain">It validates the response against the service model bundled with botocore, and compares the request with the parameters you said to expect.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>From lesson 10: what does <code>QdrantClient(":memory:")</code> give a test?</p>
+    <button>The same API, no server</button>
+    <button>A faster index, no payloads</button>
+    <button>A mock object, no search</button>
+    <button>A remote cluster, no setup</button>
+    <p class="explain">From <a href="0010-embed-and-store-in-qdrant.html">lesson 10</a>. It is the same pattern as today's stub and fake: keep the slow or paid dependency behind a seam, and test your own code against a stand-in.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Start the API with the real model and ask ten questions through <code>/ask</code>. For each, open the cited chunks' documents and judge the answer: right, wrong, or made up. Keep the notes; tomorrow's lesson fixes the made-up ones.</li>
+  <li>Handle failure. Wrap the <code>converse</code> call so a <code>botocore.exceptions.ClientError</code> becomes an HTTP 502 with a short message (<code>fastapi.HTTPException</code>), and test it with <code>stubber.add_client_error</code>.</li>
+  <li>Handle truncation: if <code>stopReason</code> is <code>max_tokens</code>, log a warning. Decide whether 1024 is enough for your corpus.</li>
+  <li>From the ten calls, write the average input and output tokens in the README. Look up the price per 1,000 tokens for your model and estimate the cost of 1,000 questions. You will redo this properly in <a href="0022-numbers-for-the-readme.html">lesson 22</a>.</li>
+  <li><strong>Done when:</strong> <code>/ask</code> answers real questions from your corpus, a Bedrock error gives a clean 502, and all tests pass with no network.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is the Bedrock user guide page <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html">Inference using Converse API</a>, then the request and response reference for <a href="https://docs.aws.amazon.com/boto3/latest/reference/services/bedrock-runtime/client/converse.html">boto3 converse</a>.</p>
+
+<p>The <code>generate</code> contract and the Converse shapes are on the <a href="../reference/rag-cheatsheet.html#llm">RAG cheat sheet</a>. For <code>async</code>, dataclasses and keyword-only arguments, see <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Bedrock access errors are the usual blocker today; paste the exact error code and your region and I will help you read it. Next is <a href="0012-cite-or-say-i-dont-know.html">lesson 12: make every answer cite its sources or admit it does not know</a>.</p>
+  <p><button class="mark-done" data-lesson="0011">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

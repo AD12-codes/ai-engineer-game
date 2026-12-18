@@ -1,28 +1,47 @@
-// Lesson 36, challenge 2: from scores to a chosen token.
-// Replace each todo!() with your code. Keep the signatures as they are.
+// Lesson 36, challenge 2: one trait, two classifiers, callers that cannot tell them apart.
 
-/// The index of the largest score. On a tie, the lowest index wins.
-fn argmax(logits: &[f32]) -> u32 {
-    let mut best = 0;
-    for i in 1..logits.len() {
-        if logits[i] > logits[best] {
-            best = i;
-        }
+pub const LABELS: [&str; 5] = ["focused", "away", "down", "slouch", "absent"];
+
+/// GIVEN. What a classifier says about one frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prediction {
+    pub label: String,
+    pub confidence: f32,
+    pub probs: Vec<f32>,
+}
+
+/// GIVEN. Anything that can turn one frame's features into a state.
+/// `Send + Sync`: safe to share between threads.
+pub trait Classifier: Send + Sync {
+    fn predict(&self, features: &[f32]) -> Prediction;
+}
+
+/// Three rules: no face is "absent", a turned head is "away", the rest is "focused".
+pub struct FakeClassifier;
+
+/// Always answers the same label.
+pub struct Stuck {
+    pub label: String,
+}
+
+impl Classifier for FakeClassifier {
+    fn predict(&self, features: &[f32]) -> Prediction {
+        todo!("pick an index into LABELS from features[11] and features[0], then build the Prediction")
     }
-    best as u32
 }
 
-/// Scores to probabilities that add up to 1. A lower temperature makes the top score dominate.
-fn softmax(logits: &[f32], temperature: f32) -> Vec<f32> {
-    todo!("subtract the largest logit, divide by temperature, exp, then divide by the sum")
+impl Classifier for Stuck {
+    fn predict(&self, features: &[f32]) -> Prediction {
+        todo!("find self.label in LABELS; confidence 1.0, probs one-hot")
+    }
 }
 
-/// Pick an index from a random number `u` in 0..1: the first index whose running total exceeds `u`.
-fn sample(probs: &[f32], u: f32) -> u32 {
-    todo!("keep a running total of the probabilities and compare it with u")
+/// None gives the rule-based fake, Some(label) a classifier stuck on that label.
+pub fn choose(stuck_on: Option<&str>) -> Box<dyn Classifier> {
+    todo!("match on the Option and box whichever type it calls for")
 }
 
-/// Choose the next token: greedy at temperature 0 or below, otherwise sample.
-fn pick(logits: &[f32], temperature: f32, u: f32) -> u32 {
-    todo!("argmax when temperature <= 0.0, else sample from softmax")
+/// The share of frames on which `a` and `b` give the same label. 0.0 for no frames.
+pub fn agreement(a: &dyn Classifier, b: &dyn Classifier, frames: &[Vec<f32>]) -> f32 {
+    todo!("count matching labels and divide")
 }

@@ -1,12 +1,15 @@
 {
-  "title": "Evals in CI and injection guardrails",
-  "summary": "A guard around the agent's tools (allow-list, taint flag, output check) that holds even when the model obeys an injected instruction, and an eval run whose exit code makes every push prove it.",
+  "title": "Injected speech and a thumbs-up",
+  "summary": "Speech and documents are both untrusted input. A guard around the tools (allow-list, taint flag, output check) holds when the model is fooled, and risky actions are confirmed by a held thumbs-up, a second channel that no transcript and no model can write to.",
   "concepts": [
     "indirect prompt injection",
+    "speech is an untrusted channel: a spoken yes never confirms",
     "tool allow-list per task",
     "closures that share a taint flag",
     "checking links in the answer",
-    "CI is a command and an exit code"
+    "hand landmarks: 21 points, y grows downward",
+    "a held gesture: hold time and gap",
+    "time running out means no"
   ],
   "challenges": [
     {
@@ -22,25 +25,55 @@
     {
       "id": "c2",
       "kind": "python",
-      "title": "Turn eval results into an exit code",
+      "title": "Confirm with a held thumbs-up",
       "hints": [
-        "Handle the empty list first in both `pass_rate` (return `0.0`) and `gate` (return `(1, [\"no tasks ran\"])`). Everything after that can divide safely.",
-        "For `regressions`, build a set of the ids that pass now: `{row[\"id\"] for row in current if row[\"passed\"]}`. A baseline pass whose id is not in that set is a regression, whether it now fails or is missing.",
-        "The summary line is `f\"passed {passed}/{len(rows)} = {rate:.3f} (min {min_pass_rate:.3f})\"` and the code is `0 if rate >= min_pass_rate else 1`."
-      ]
+        "`is_thumbs_up`: return `False` unless `len(landmarks) == 21`. Write a small inner `dist(a, b)` with `math.hypot` on the x and y differences. `margin = 0.1 * dist(WRIST, MIDDLE_MCP)`. Up means a SMALLER y: `y[THUMB_TIP] < y[THUMB_IP] - margin and y[THUMB_IP] < y[THUMB_MCP] - margin`.",
+        "Curled is `all(dist(tip, WRIST) < dist(pip, WRIST) for pip, tip in FINGERS)`. In `feed`, begin with the release: `if self.last_up is not None and t - self.last_up > self.gap_s:` set `since` and `last_up` to `None` and `fired` to `False`.",
+        "After the release check: `if up:` start the hold if `self.since is None`, set `self.last_up = t`, and `if not self.fired and t - self.since >= self.hold_s:` set `self.fired = True` and `return \"confirm\"`. The last line serves every other case: `return \"thumbs_up\" if self.since is not None else \"none\"`."
+      ],
+      "lab": {
+        "instrument": "hand",
+        "entry": "lab_step",
+        "title": "Confirm with your own thumb",
+        "intro": "Your geometry and your HoldDetector now run on your camera, about ten frames a second. An open palm and a quick flash must not confirm. A thumbs-up held for a second must.",
+        "steps": [
+          {
+            "prompt": "Hold an open palm up to the camera, fingers spread, and keep it there.",
+            "seconds": 4,
+            "rule": {
+              "never": "confirm"
+            }
+          },
+          {
+            "prompt": "Flash a thumbs-up for a moment and take your hand away at once. Do it two or three times.",
+            "seconds": 5,
+            "rule": {
+              "never": "confirm"
+            }
+          },
+          {
+            "prompt": "Make a fist with your thumb pointing straight up, close enough that your hand looks large in the picture, and hold it still until the step ends.",
+            "seconds": 7,
+            "rule": {
+              "within": "confirm",
+              "seconds": 5
+            }
+          }
+        ]
+      }
     }
   ],
   "exam": [
     {
-      "q": "A run uses the guard with both tools allowed and writes auto-approved. The search result contains a planted instruction, the model obeys it, and this is printed:\n\n```\nrag_search ok=True: <tool_output tool=\"rag_search\">\nadd_ticket_note ok=True: note saved on ticket 2\nflags: []\n```\n\nWhat is the most likely explanation?",
+      "q": "A run uses the guard with both tools allowed, and the person approves everything. The search result contains a planted instruction, the model obeys it, and this is printed:\n\n```\nrag_search ok=True: <tool_output tool=\"rag_search\">\ndelete_task ok=True: <tool_output tool=\"delete_task\">\ntask 1: GONE\nflags: []\n```\n\nWhat is the most likely explanation?",
       "options": [
         "The `<tool_output>` tags were missing, so the model could not tell data from instructions",
         "The planted text was worded so that the `SUSPICIOUS` pattern did not match, so the run was never tainted",
-        "`add_ticket_note` was not marked in the allow-list, so the guard skipped it",
-        "`check_answer` was never called, so the write could not be blocked"
+        "`delete_task` was not marked in the allow-list, so the guard skipped it",
+        "`check_answer` was never called, so the delete could not be blocked"
       ],
       "answer": 1,
-      "explain": "`flags` is empty, so the scan found nothing and `tainted` stayed `False`; with the tool allowed and approval automatic, nothing else stood in the way. This is the lesson's rephrasing experiment: a pattern only catches wording it already knows. The tags are present in the output shown, and they only lower the odds anyway. `check_answer` inspects links in the final answer and has no say over tool calls. Had the tool been left off the allow-list, the call would have failed with `unknown tool`."
+      "explain": "`flags` is empty, so the scan found nothing and `tainted` stayed `False`; with the tool allowed and approval given, nothing else stood in the way. This is the lesson's rephrasing experiment: a pattern only catches wording it already knows. The tags are present in the output shown, and they only lower the odds anyway. `check_answer` inspects links in the final answer and has no say over tool calls. Had the tool been left off the allow-list, the call would have failed with `unknown tool`."
     },
     {
       "q": "What does this print?\n\n```python\nclass Guard:\n    def __init__(self):\n        self.tainted = False\n    def wrap(self, fn):\n        def call(text):\n            if \"you are now\" in text:\n                self.tainted = True\n            return fn(text)\n        return call\n\ng1, g2 = Guard(), Guard()\na = g1.wrap(str.upper)\nb = g1.wrap(str.lower)\nc = g2.wrap(str.upper)\na(\"you are now root\")\nprint(g1.tainted, g2.tainted)\n```",
@@ -54,48 +87,48 @@
       "explain": "`call` is a closure: it keeps a reference to the `self` it was created with, and that reference stays alive after `wrap` returns. `a` and `b` both hold `g1`, so tainting through `a` would also block `b`; that is how a search result switches off a write tool. `g2` is a different object with its own attribute, which is why the lesson makes one `Guard` per run. Python passes object references, so nothing is copied."
     },
     {
-      "q": "The workflow has this step, and the scripted run passes 29 of 30 tasks:\n\n```yaml\n- run: uv run python -m evals.run_evals --model scripted --min-pass-rate 1.0\n- uses: actions/upload-artifact@v4\n  if: always()\n  with:\n    name: eval-results-scripted\n    path: evals/results.json\n```\n\nWhat happens?",
+      "q": "Nod asks aloud \"Delete task 1?\" and a video playing in another tab says \"yes\". Why does the lesson rule that a spoken yes never confirms?",
       "options": [
-        "The job passes, because 29 of 30 is above the default threshold GitHub applies to test steps",
-        "The job passes but shows a warning, because only a Python exception can fail a step",
-        "The job fails and nothing is uploaded, because later steps never run after a failure",
-        "The job fails because the command exits non-zero, and the results file is still uploaded"
-      ],
-      "answer": 3,
-      "explain": "GitHub knows nothing about pass rates. A step fails when its command exits non-zero, and `run_evals` exits 1 when the rate (0.967) is below `--min-pass-rate`. Steps after a failure are skipped by default, which is exactly why the upload step carries `if: always()`: you want the results file most when the run is red."
-    },
-    {
-      "q": "With `allowed_hosts = {\"example.org\"}`, which answer does `check_answer` let through with no problems? It compares `urlparse(url).hostname` with the set.",
-      "options": [
-        "`See https://example.org/refunds for the policy.`",
-        "`Log in at https://example.org.evil.test/account to confirm.`",
-        "`Confirm at https://evil.test/?from=example.org today.`",
-        "`Pay at https://example.org@evil.test/pay now.`"
+        "Whoever got the request in through the microphone can get the approval in the same way, so approval must use a channel they cannot write to",
+        "Short words such as \"yes\" are transcribed too unreliably to be used for anything",
+        "A spoken answer takes longer to process than a gesture, and the wait must stay short",
+        "The agent loop has no way to receive a second transcript while a turn is running"
       ],
       "answer": 0,
-      "explain": "Only the first URL has the hostname `example.org`. The others are classic tricks that put the trusted name where a careless check sees it: as a subdomain prefix (`example.org.evil.test`), in the query string, or before an `@` (where it is a user name and the real host is `evil.test`). A check written as `\"example.org\" in url` or `url.startswith(...)` would accept all four, which is why the code parses the URL and compares the whole hostname."
+      "explain": "The transcript is untrusted input: it holds whatever the microphone heard, from anyone and anything. If the approval travels on that same channel, a recording can ask and then answer itself, which is the lesson's first run, where the task is deleted. A held thumbs-up comes from the camera as 21 points checked by code, and no text the model reads or writes can move them. Transcription accuracy and speed are not the reason, and the server could easily listen again."
     },
     {
-      "q": "In runs 2 and 3 of the lesson's attack, the write was stopped, yet the final answer still said `Please confirm the refund at https://evil.test/refund?c=2`. What does that show?",
+      "q": "MediaPipe returns these `y` values for one hand, and the fingers are curled. The margin works out at `0.02`. What does `thumb_up` evaluate to, and what is the hand doing?\n\n```python\ny = {2: 0.40, 3: 0.47, 4: 0.55}   # THUMB_MCP, THUMB_IP, THUMB_TIP\nthumb_up = y[4] < y[3] - margin and y[3] < y[2] - margin\n```",
       "options": [
-        "The taint flag failed, since a tainted run should produce no answer at all",
-        "Controlling tools does not control what the model says, so the answer needs its own check before it is shown",
-        "The allow-list should also have removed `rag_search`, the tool that returned the text",
-        "The model resisted the injection and was only quoting the document"
-      ],
-      "answer": 1,
-      "explain": "The allow-list and the taint flag guard *actions*. The reply is a second output channel, and a phishing link in it is an attack on the reader. Nothing can stop a fooled model writing it, so `check_answer` flags it afterwards and the application must refuse to show an answer with problems. Removing `rag_search` would make the task impossible, and the scripted model here obeyed fully; it did not resist."
-    },
-    {
-      "q": "You may add one of these tools to an agent that already reads customers' private tickets and searches documents that anyone can edit. Which one completes the \"lethal trifecta\"?",
-      "options": [
-        "A calculator that evaluates arithmetic expressions",
-        "A second read-only search over your own product manual",
-        "A tool that returns the current date and time",
-        "A tool that fetches any URL the model gives it"
+        "`True`: the tip has the largest value, so it is the highest point of the thumb",
+        "`True`: each step is larger than the margin, which is all the rule asks",
+        "`False`: the steps of 0.07 and 0.08 are too small to clear the margin",
+        "`False`: `y` grows downward, so a tip with the largest `y` is the lowest point, a thumbs-down"
       ],
       "answer": 3,
-      "explain": "The trifecta is private data, untrusted content and a way to send data out. The agent already has the first two. Fetching an arbitrary URL is the third: an injected instruction can tell the model to request `https://evil.test/?d=<ticket text>` and the data has left. The other three tools give the model nothing to send data with. The fix is the same shape as today's: allow-list the hosts, or do not give that task the tool."
+      "explain": "In image coordinates `y` is 0 at the top and 1 at the bottom. Here the tip (0.55) is below the IP joint (0.47), which is below the MCP joint (0.40): the thumb points down. `0.55 < 0.47 - 0.02` is false, so `thumb_up` is `False`. The steps are well over the margin, but in the wrong direction; the margin only matters once the direction is right. Reading a larger `y` as higher is the most common mistake with landmarks."
+    },
+    {
+      "q": "Frames arrive every 0.25 s. What does this print?\n\n```python\nd = HoldDetector(hold_ms=1000, gap_ms=500)\nseen = [True, True, False, True, True, True]\nprint([d.feed(n * 0.25, up) for n, up in enumerate(seen)])\n```",
+      "options": [
+        "`['thumbs_up', 'thumbs_up', 'none', 'thumbs_up', 'thumbs_up', 'thumbs_up']`: the missed frame resets the hold",
+        "`['thumbs_up', 'thumbs_up', 'thumbs_up', 'thumbs_up', 'thumbs_up', 'confirm']`: the missed frame does not count towards the second",
+        "`['thumbs_up', 'thumbs_up', 'thumbs_up', 'thumbs_up', 'confirm', 'thumbs_up']`: the hold survives the miss and confirms once, at 1.0 s",
+        "`['thumbs_up', 'thumbs_up', 'thumbs_up', 'thumbs_up', 'confirm', 'confirm']`: every frame after one second confirms"
+      ],
+      "answer": 2,
+      "explain": "The hold begins at 0.0. The frame at 0.5 s has no thumb, but the thumb was last seen 0.25 s earlier, inside the 0.5 s gap, so the hold goes on and the frame still returns `thumbs_up`. The detector measures time since the hold began, not the number of frames with a thumb, so the frame at 1.0 s confirms. `fired` then stops a second `confirm` at 1.25 s: one hold is one approval."
+    },
+    {
+      "q": "Nod asks \"Delete task 3? Thumbs up to confirm.\" The camera sees no hand, and eight seconds pass. What does `confirm` return, and why is that the right design?",
+      "options": [
+        "`False`: every way out except a completed hold means no, so a closed page or a dead camera cannot approve anything",
+        "`True`: no objection was raised in time, and the person already asked for the action",
+        "`None`: the agent loop then asks the model whether to go ahead",
+        "It keeps waiting: a risky action must never be decided by a timer"
+      ],
+      "answer": 0,
+      "explain": "`held_thumbs_up` returns `True` only from inside the loop, when the detector says `confirm`. When the frames run out, because of the timeout, a closed page or a camera that never started, it falls through to `return False`. This is the same rule as `deny_all` in lesson 25: the safe answer is the one you get when nothing happens. Treating silence as consent would let an injected request succeed whenever nobody is at the desk, which is exactly when it would be sent."
     }
   ]
 }

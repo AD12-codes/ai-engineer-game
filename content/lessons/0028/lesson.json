@@ -77,7 +77,7 @@
       "explain": "The client owns the server's life: it launches the binary as a child, and the `async with` block is that whole lifetime. Leaving the block, by any route, runs the clean-up, which closes stdin and stops the child. That is the job `try/finally` (or `await using`) does in TypeScript. There is no long-lived server to reconnect to with stdio: each client starts its own process."
     },
     {
-      "q": "After today's work, `git diff opsagent/agent.py` is empty, yet the agent's steps are executed by a Rust binary. What makes that possible?",
+      "q": "After today's work, `git diff nod/agent.py` is empty, yet the agent's steps are executed by a Rust binary. What makes that possible?",
       "options": [
         "`run_agent` detects MCP tools by their name prefix and sends those calls to the client itself",
         "Each MCP tool is an ordinary `Tool` whose function is a bridge; the loop only calls `tools.call`",

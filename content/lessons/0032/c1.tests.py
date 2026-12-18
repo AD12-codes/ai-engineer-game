@@ -1,141 +1,87 @@
-import copy
-import json
 import random
 
-from challenge import SYSTEM_PROMPT, check_no_leakage, dedupe, split, to_chat
+from challenge import check_no_leak, split_rows, split_sessions
+
+SESSIONS = ["s01", "s02", "s03", "s04", "s05", "s06"]
 
 
-def ex(i, ticket=None, intent="billing"):
-    return {
-        "id": f"t{i:04d}",
-        "ticket": ticket if ticket is not None else f"Ticket number {i} about my invoice.",
-        "label": {"intent": intent, "priority": "low", "product": None, "summary": f"Summary {i}."},
-    }
+def rows_for(sessions, per_session=3):
+    return [{"id": f"{s}/{n:04d}", "session": s} for n in range(per_session) for s in sessions]
 
 
-def unique_rows(n):
-    return [ex(i) for i in range(n)]
+def test_every_session_lands_in_exactly_one_part():
+    """Six sessions give one test session, one val session and four train sessions, with none lost."""
+    got = split_sessions(SESSIONS)
+    assert set(got) == {"train", "val", "test"}, f"expected keys train, val and test, got {sorted(got)}"
+    sizes = (len(got["train"]), len(got["val"]), len(got["test"]))
+    assert sizes == (4, 1, 1), f"expected 4 train, 1 val, 1 test sessions, got {sizes}"
+    everything = got["train"] + got["val"] + got["test"]
+    assert sorted(everything) == SESSIONS, f"every session must appear exactly once, got {sorted(everything)}"
 
 
-def leakage_message(parts):
+def test_repeats_and_order_do_not_matter():
+    """One name per frame, in any order, gives the same split as the tidy list of names."""
+    messy = ["s04", "s01", "s06", "s01", "s03", "s02", "s05", "s04", "s04"]
+    assert split_sessions(messy) == split_sessions(SESSIONS), (
+        f"expected the same split for repeated, unordered names, got {split_sessions(messy)}")
+
+
+def test_follows_the_recipe_in_the_brief():
+    """Sorted names, random.Random(seed).shuffle, then test first, val next, train last."""
+    for seed in (0, 7, 42):
+        names = sorted(SESSIONS)
+        random.Random(seed).shuffle(names)
+        want = {"test": sorted(names[:1]), "val": sorted(names[1:3]), "train": sorted(names[3:])}
+        got = split_sessions(SESSIONS, seed=seed, n_val=2, n_test=1)
+        assert got == want, f"seed {seed}: expected {want}, got {got}"
+
+
+def test_too_few_sessions_is_an_error():
+    """Two sessions cannot fill train, val and test, so split_sessions raises ValueError."""
     try:
-        check_no_leakage(parts)
+        got = split_sessions(["s01", "s02", "s01"])
+    except ValueError:
+        return
+    assert False, f"expected ValueError for two sessions, got {got}"
+
+
+def test_clean_parts_pass_the_check():
+    """check_no_leak returns None when no session is shared."""
+    parts = {"train": rows_for(["s01", "s02"]), "val": rows_for(["s03"]), "test": rows_for(["s04"])}
+    assert check_no_leak(parts) is None, "expected None for parts that share no session"
+
+
+def test_a_shared_session_raises_and_is_named():
+    """A session in both train and val raises ValueError that names the session and both parts."""
+    parts = {"train": rows_for(["s01", "s02"]), "val": rows_for(["s02"]), "test": rows_for(["s04"])}
+    try:
+        check_no_leak(parts)
     except ValueError as err:
-        return str(err)
-    return None
+        message = str(err)
+        for word in ("s02", "train", "val"):
+            assert word in message, f"the message should mention {word!r}, got {message!r}"
+        return
+    assert False, "expected ValueError: s02 is in both train and val"
 
 
-def test_dedupe_keeps_the_first_of_each_ticket():
-    """dedupe drops tickets whose text differs only in case or spacing, and keeps the first one seen."""
-    rows = [
-        ex(1, "I was charged twice for Notely."),
-        ex(2, "Where is my order?"),
-        ex(3, "i was  charged twice for NOTELY."),
-        ex(4, "Where is my order?"),
-        ex(5, "Please cancel my plan."),
-    ]
-    got = [r["id"] for r in dedupe(rows)]
-    assert got == ["t0001", "t0002", "t0005"], f"expected ids ['t0001', 't0002', 't0005'], got {got!r}"
+def test_a_leak_between_val_and_test_is_caught_too():
+    """All three pairs are compared, not only train against the others."""
+    parts = {"train": rows_for(["s01"]), "val": rows_for(["s03"]), "test": rows_for(["s03", "s04"])}
+    try:
+        check_no_leak(parts)
+    except ValueError as err:
+        assert "s03" in str(err), f"the message should mention 's03', got {str(err)!r}"
+        return
+    assert False, "expected ValueError: s03 is in both val and test"
 
 
-def test_split_sizes_are_ten_ten_eighty():
-    """254 rows split into 25 test, 25 val and 204 train."""
-    parts = split(unique_rows(254))
-    sizes = {name: len(rows) for name, rows in parts.items()}
-    want = {"test": 25, "val": 25, "train": 204}
-    assert sizes == want, f"expected sizes {want!r}, got {sizes!r}"
-
-
-def test_split_uses_every_row_once():
-    """Every input row lands in exactly one of the three lists."""
-    rows = unique_rows(57)
-    parts = split(rows)
-    ids = sorted(r["id"] for part in parts.values() for r in part)
-    assert ids == sorted(r["id"] for r in rows), "the three lists together must hold each row exactly once"
-
-
-def test_split_is_the_seeded_shuffle():
-    """The split is a shuffle by random.Random(seed): test first, then val, then train, and the input is untouched."""
-    rows = unique_rows(40)
-    before = copy.deepcopy(rows)
-    parts = split(rows, seed=7)
-    assert rows == before, "split must shuffle a copy; the caller's list changed order"
-    shuffled = unique_rows(40)
-    random.Random(7).shuffle(shuffled)
-    want = [r["id"] for r in shuffled]
-    got = [r["id"] for r in parts["test"] + parts["val"] + parts["train"]]
-    assert got == want, f"expected test+val+train to be the seed-7 shuffle starting {want[:5]!r}, got {got[:5]!r}"
-    assert len(parts["test"]) == 4 and len(parts["val"]) == 4, "40 rows give 4 test and 4 val"
-
-
-def test_split_is_repeatable_and_seed_dependent():
-    """The same seed gives the same split twice; another seed gives a different one; the default seed is 42."""
-    rows = unique_rows(100)
-    first = [r["id"] for r in split(rows, seed=42)["test"]]
-    second = [r["id"] for r in split(rows, seed=42)["test"]]
-    default = [r["id"] for r in split(rows)["test"]]
-    other = [r["id"] for r in split(rows, seed=43)["test"]]
-    assert first == second, "the same seed must give the same test set every time"
-    assert first == default, "the default seed must be 42"
-    assert first != other, "a different seed should give a different test set"
-
-
-def test_tiny_dataset_has_empty_test_and_val():
-    """Nine rows give no test and no val rows, because 9 // 10 is 0."""
-    parts = split(unique_rows(9))
-    sizes = (len(parts["test"]), len(parts["val"]), len(parts["train"]))
-    assert sizes == (0, 0, 9), f"expected (0, 0, 9), got {sizes!r}"
-
-
-def test_clean_split_has_no_leakage():
-    """check_no_leakage returns None for a split of unique tickets."""
-    parts = split(unique_rows(120))
-    got = leakage_message(parts)
-    assert got is None, f"unique tickets cannot leak, but ValueError said {got!r}"
-
-
-def test_leakage_names_the_count_and_the_pair():
-    """A ticket in both train and test raises ValueError naming how many and which two lists."""
-    parts = {
-        "train": [ex(1, "Refund me please."), ex(2, "My app crashes."), ex(3, "Cancel my plan.")],
-        "val": [ex(4, "How do I export?")],
-        "test": [ex(5, "refund  ME please."), ex(6, "MY APP CRASHES."), ex(7, "my app crashes.")],
-    }
-    got = leakage_message(parts)
-    want = "leakage: 2 tickets are in both train and test"
-    assert got == want, f"expected ValueError({want!r}), got {got!r}"
-
-
-def test_skipping_dedupe_is_caught():
-    """Splitting 400 rows that hold only 40 different tickets leaks, and the check reports train and val first."""
-    rows = [ex(i, f"Ticket about problem {i % 40}.") for i in range(400)]
-    got = leakage_message(split(rows))
-    assert got is not None, "with repeats left in, copies land in several lists; expected a ValueError"
-    assert got.startswith("leakage: ") and got.endswith(" tickets are in both train and val"), (
-        f"train/val is checked first, so it should be the pair reported; got {got!r}"
-    )
-    clean = leakage_message(split(dedupe(rows)))
-    assert clean is None, f"after dedupe the same data must pass, but got {clean!r}"
-
-
-def test_to_chat_is_three_messages_with_compact_json():
-    """to_chat gives id plus system, user and assistant messages; the label is compact JSON in FIELDS order."""
-    example = {
-        "id": "h0007",
-        "ticket": "Charged ₹999 twice for PayLeaf!",
-        "label": {"summary": "Charged ₹999 twice.", "product": "PayLeaf", "priority": "high", "intent": "billing"},
-    }
-    got = to_chat(example)
-    assert list(got) == ["id", "messages"], f"expected the keys ['id', 'messages'], got {list(got)!r}"
-    assert got["id"] == "h0007"
-    roles = [m["role"] for m in got["messages"]]
-    assert roles == ["system", "user", "assistant"], f"expected roles system, user, assistant; got {roles!r}"
-    assert got["messages"][0]["content"] == SYSTEM_PROMPT, "the system message must be SYSTEM_PROMPT, unchanged"
-    assert got["messages"][1]["content"] == "Charged ₹999 twice for PayLeaf!", "the user message is the raw ticket"
-    want = '{"intent":"billing","priority":"high","product":"PayLeaf","summary":"Charged ₹999 twice."}'
-    content = got["messages"][2]["content"]
-    assert content == want, f"expected the assistant content {want!r}, got {content!r}"
-    null_product = to_chat(ex(1))["messages"][2]["content"]
-    assert json.loads(null_product)["product"] is None and '"product":null' in null_product, (
-        f"a missing product is written as null, got {null_product!r}"
-    )
+def test_split_rows_keeps_every_row_and_whole_sessions():
+    """split_rows loses no row, keeps row order, and never cuts a session in two."""
+    rows = rows_for(SESSIONS, per_session=4)
+    got = split_rows(rows, seed=42)
+    total = sum(len(part) for part in got.values())
+    assert total == len(rows), f"expected {len(rows)} rows in total, got {total}"
+    plan = split_sessions(SESSIONS, seed=42)
+    for name in ("train", "val", "test"):
+        want = [row for row in rows if row["session"] in plan[name]]
+        assert got[name] == want, f"{name}: expected the rows of sessions {plan[name]} in their original order"

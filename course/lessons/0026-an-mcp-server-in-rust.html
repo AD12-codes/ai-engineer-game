@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 26 · An MCP server in Rust</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 26 · Week 7, day 42 · about 45 minutes</div>
+  <h1>An MCP server in Rust</h1>
+  <p class="lede">Your tool registry lives inside one Python program. The Model Context Protocol puts the same idea on a wire, so a tool written once works in any client. Today you write the smallest server and talk to it by hand.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Nod agent (Python)</span><i>→</i>
+  <span>MCP client</span><i>→</i>
+  <span>stdin / stdout</span><i>→</i>
+  <span class="now">docs-mcp (Rust): hello</span><i>→</i>
+  <span>ragdocs /search</span>
+</div>
+
+<p>Week 7 builds the Rust half of project 2: a server at <code>nod/rust/docs-mcp/</code> that offers your P1 search as a tool to anything that speaks MCP, including Claude Desktop and your own agent. Today it only says hello, because the protocol is the new thing and you should see it bare.</p>
+
+<p><strong>Your win today:</strong> a Rust binary that answers three JSON lines you typed yourself: <code>initialize</code>, <code>tools/list</code> and <code>tools/call</code>.</p>
+
+<h2>1. MCP is your registry, spoken as JSON-RPC</h2>
+
+<p>An MCP server offers tools (and resources and prompts, which you do not need yet). A client inside an application discovers them and calls them on the model's behalf. The messages are JSON-RPC 2.0: a request has a <code>method</code>, <code>params</code> and an <code>id</code>; the response carries the same <code>id</code> and either a <code>result</code> or an <code>error</code> (<a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP specification: tools</a>). You have already built each piece once:</p>
+
+<table>
+<tr><th>Lesson 24, in Python</th><th>MCP, on the wire</th></tr>
+<tr><td><code>registry.specs()</code></td><td><code>tools/list</code> → name, description, <code>inputSchema</code></td></tr>
+<tr><td><code>registry.call(name, args)</code></td><td><code>tools/call</code> with <code>name</code> and <code>arguments</code></td></tr>
+<tr><td><code>(text, ok)</code></td><td><code>content: [{type: "text", text}]</code> and <code>isError</code></td></tr>
+</table>
+
+<h2>2. The stdio transport has one strict rule</h2>
+
+<p>With the stdio transport the client starts your server as a child process and writes one JSON message per line to its standard input; the server replies on standard output. Before any tool call there is a handshake: the client sends <code>initialize</code>, the server answers with its capabilities, and the client sends a <code>notifications/initialized</code> message that gets no reply (<a href="https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle">lifecycle</a>).</p>
+
+<p>The rule, in the specification's words: "The server <strong>MUST NOT</strong> write anything to its <code>stdout</code> that is not a valid MCP message" (<a href="https://modelcontextprotocol.io/specification/2025-06-18/basic/transports">transports</a>). So no <code>println!</code> for debugging, ever. Logs go to standard error with <code>eprintln!</code>.</p>
+
+<h2>3. A trait with defaults, filled in by macros</h2>
+
+<p>The official Rust SDK is the <code>rmcp</code> crate. A server is any type that implements its <code>ServerHandler</code> trait. You met traits in <a href="0006-test-it-and-make-it-generic.html">lesson 6</a> as a list of methods a type must provide. This trait has dozens of methods, and every one has a default body, so an empty <code>impl</code> block is already a valid server that offers nothing (<a href="https://doc.rust-lang.org/book/ch10-02-traits.html">Book 10.2, default implementations</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>abstract class ServerHandler {
+  // defaults you may override
+  listTools(): Tool[] { return []; }
+  callTool(name: string, args: unknown) {
+    throw new Error("tool not found");
+  }
+}
+class DocsServer extends ServerHandler {}</code></pre>
+</div>
+<div><span class="cap">Rust</span>
+<pre><code>// rmcp defines the trait with defaults.
+// You opt in with an impl block:
+impl ServerHandler for DocsServer {}
+
+// #[tool_handler] writes list_tools and
+// call_tool into that block for you.</code></pre>
+</div>
+</div>
+
+<p>The lines starting with <code>#[...]</code> above a function or block are attribute macros: code that runs at compile time, receives your code and emits more code. They look like TypeScript decorators but do their work before the program exists. Three matter today: <code>#[tool]</code> marks a method as a tool, <code>#[tool_router]</code> collects the marked methods of one <code>impl</code> block, and <code>#[tool_handler]</code> connects that collection to <code>ServerHandler</code>.</p>
+
+<p>The arguments are a struct that derives two traits: <code>Deserialize</code> to parse the incoming JSON and <code>JsonSchema</code> to produce the <code>inputSchema</code>. One definition, two uses, the same bargain as zod and pydantic.</p>
+
+<h2>Build it</h2>
+
+<p>Versions used: cargo 1.97.0, <code>rmcp</code> 3.12.0, tokio 1.54.1, serde 1.0.229, anyhow 1.0.105. The <code>rmcp</code> API has changed between major versions. If <code>cargo add</code> gives you something newer than 3.x, read that version's README under <code>~/.cargo/registry/src/</code> before trusting this page; that is how this lesson was checked. On 2026-12-18 I built this page's code again with cargo 1.100.1, once with rmcp 3.12.0 and once with 3.16.0, which is what <code>cargo add</code> gave that day. Both gave the replies below; only the version number in the first reply differs.</p>
+
+<ol class="steps">
+
+<li>
+<p>Inside <code>nod/</code>, create the crate and add the dependencies.</p>
+<pre><code>mkdir rust &amp;&amp; cd rust
+cargo new docs-mcp &amp;&amp; cd docs-mcp
+cargo add rmcp --features server,transport-io
+cargo add tokio --features macros,rt-multi-thread,io-std
+cargo add serde --features derive
+cargo add anyhow</code></pre>
+</li>
+
+<li>
+<p>Replace <code>src/main.rs</code>.</p>
+<pre><code>use rmcp::{
+    ServerHandler, ServiceExt,
+    handler::server::wrapper::Parameters,
+    schemars, tool, tool_handler, tool_router,
+    transport::stdio,
+};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct HelloArgs {
+    /// Who to greet.
+    name: String,
+}
+
+#[derive(Clone)]
+struct DocsServer;
+
+#[tool_router]
+impl DocsServer {
+    #[tool(description = "Say hello to someone by name")]
+    async fn hello(&amp;self, Parameters(HelloArgs { name }): Parameters&lt;HelloArgs&gt;) -&gt; String {
+        format!("Hello, {name}!")
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for DocsServer {}
+
+#[tokio::main]
+async fn main() -&gt; anyhow::Result&lt;()&gt; {
+    eprintln!("docs-mcp: waiting for a client on stdin");
+    let service = DocsServer.serve(stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}</code></pre>
+<p>Four things to read slowly:</p>
+<ul>
+<li><code>struct DocsServer;</code> is a struct with no fields. It exists so there is a type to hang the tools on. Tomorrow it gets fields.</li>
+<li><code>Parameters(HelloArgs { name }): Parameters&lt;HelloArgs&gt;</code> is a pattern in the parameter position. It unwraps the wrapper and the struct in one go, like <code>({ name }: HelloArgs)</code> in TypeScript.</li>
+<li>The <code>///</code> doc comment on <code>name</code> becomes the field's <code>description</code> in the schema. The model reads it.</li>
+<li><code>serve(stdio()).await?</code> performs the handshake; <code>waiting().await?</code> runs until the client closes stdin. <code>anyhow::Result</code> lets <code>?</code> pass any error type up to <code>main</code>, which is fine at the top of a program (<a href="0004-load-json-or-fail-well.html">lesson 4</a> has <code>?</code>).</li>
+</ul>
+</li>
+
+<li>
+<p>Build, then create <code>hello.jsonl</code> next to <code>Cargo.toml</code> with exactly these four lines.</p>
+<pre><code>{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"by-hand","version":"0.0.1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"hello","arguments":{"name":"Anshul"}}}</code></pre>
+<pre><code>cargo build
+(cat hello.jsonl; sleep 1) | ./target/debug/docs-mcp</code></pre>
+<span class="cap">Expected (real run; the first line is stderr)</span>
+<pre class="out"><code>docs-mcp: waiting for a client on stdin
+{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"rmcp","version":"3.12.0"}}}
+{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"hello","description":"Say hello to someone by name","inputSchema":{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"name":{"description":"Who to greet.","type":"string"}},"required":["name"],"type":"object"}}]}}
+{"jsonrpc":"2.0","id":3,"result":{"content":[{"type":"text","text":"Hello, Anshul!"}],"isError":false}}</code></pre>
+<p>The <code>sleep 1</code> keeps stdin open long enough for the replies; when it closes, the server exits. In one of my runs the reply to id 3 arrived before the reply to id 2. Requests are handled concurrently, so a client must match replies by <code>id</code>, never by order. The server calls itself "rmcp" because you have not named it yet; that is tomorrow.</p>
+</li>
+
+<li>
+<p>Add a second tool yourself. Name: <code>shout</code>. Arguments: a struct <code>ShoutArgs</code> with one field <code>text: String</code>, documented with a <code>///</code> comment. It returns the text in capital letters (<code>to_uppercase()</code>). Then call it by hand with a new JSON line.</p>
+<details><summary>Compare with my version</summary>
+<pre><code>#[derive(Debug, Deserialize, schemars::JsonSchema)]
+struct ShoutArgs {
+    /// The text to shout.
+    text: String,
+}
+
+// inside the #[tool_router] impl block:
+    #[tool(description = "Return the text in capital letters")]
+    async fn shout(&amp;self, Parameters(ShoutArgs { text }): Parameters&lt;ShoutArgs&gt;) -&gt; String {
+        text.to_uppercase()
+    }</code></pre>
+<p>Sending <code>{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"shout","arguments":{"text":"it works"}}}</code> after the two handshake lines gave me:</p>
+<pre class="out"><code>{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"IT WORKS"}],"isError":false}}</code></pre>
+</details>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Send two bad calls after the handshake lines: one to <code>hello</code> with empty arguments, one to a tool that does not exist.</p>
+
+<pre><code>{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"hello","arguments":{}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"goodbye","arguments":{}}}</code></pre>
+
+<p><strong>Before you run it:</strong> each reply is either a JSON-RPC <code>error</code> or a normal <code>result</code> with <code>isError: true</code>. Which is which?</p>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="out"><code>{"jsonrpc":"2.0","id":5,"error":{"code":-32602,"message":"tool not found"}}
+{"jsonrpc":"2.0","id":4,"result":{"content":[{"type":"text","text":"failed to deserialize parameters: missing field `name`"}],"isError":true}}</code></pre>
+<p>An unknown tool is a protocol error: the client asked for something that is not there. Bad arguments come back, in rmcp 3.12, as a tool result with <code>isError: true</code>, which a client passes to the model so it can correct the call. That is your <code>(text, False)</code> from lesson 24. The message is serde's, generated from your struct.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Where may an MCP stdio server write a debug line?</p>
+    <button>To standard output, prefixed with <code>#</code></button>
+    <button>To standard output, as plain text</button>
+    <button>To standard error, as plain text</button>
+    <button>To standard input, as a comment</button>
+    <p class="explain">Standard output carries protocol messages only. Anything else there corrupts the stream; use <code>eprintln!</code>.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why does <code>impl ServerHandler for DocsServer {}</code> compile with an empty body?</p>
+    <button>Every trait method has a default</button>
+    <button>The compiler skips empty impl blocks</button>
+    <button>The struct has no fields declared</button>
+    <button>Tokio provides all the missing methods</button>
+    <p class="explain">A trait can supply default method bodies. You implement only what you want to change; <code>#[tool_handler]</code> adds the tool methods.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>What produces the <code>inputSchema</code> that <code>tools/list</code> returns for <code>hello</code>?</p>
+    <button>A JSON file beside <code>Cargo.toml</code></button>
+    <button>The <code>JsonSchema</code> derive on <code>HelloArgs</code></button>
+    <button>The client, from tool names</button>
+    <button>The <code>Debug</code> derive on <code>HelloArgs</code></button>
+    <p class="explain">The derive generates the schema from the struct's fields and doc comments at compile time.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>From lesson 19: what does <code>#[tokio::main]</code> give an <code>async fn main</code>?</p>
+    <button>A thread for every function call</button>
+    <button>A garbage collector for unused futures</button>
+    <button>A faster allocator for heap strings</button>
+    <button>A runtime that drives its futures</button>
+    <p class="explain">Retrieval from <a href="0019-async-rust-and-an-embed-service.html">lesson 19</a>: Rust futures do nothing until a runtime polls them. Node has its event loop built in; in Rust you bring tokio.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+<li>Read the MCP specification's architecture overview and the tools page end to end (about 40 minutes). Write five sentences in your notes: host, client, server, transport, and what a tool result may contain.</li>
+<li>Write a third tool without looking at this page, for example <code>word_count(text)</code>. Call it by hand, including once with a wrong argument type.</li>
+<li>Optional: the project publishes a browser-based MCP Inspector for poking at servers. I could not run it here, so follow its README rather than a command from me.</li>
+<li>Add <code>rust/docs-mcp/target/</code> to <code>.gitignore</code>, commit <code>Cargo.lock</code> (it is a binary, so the lock file belongs in git), and push.</li>
+<li><strong>Done when:</strong> you can type the four handshake-and-call lines from memory, and explain why reply order is not guaranteed.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The <a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">tools page of the MCP specification</a> is short and is the primary source for everything you typed today. For the crate, read <a href="https://docs.rs/rmcp/latest/rmcp/">rmcp on docs.rs</a>. The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the JSON lines, and <a href="../reference/rust-for-ts-developers.html">Rust for TypeScript developers</a> covers traits.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a macro error makes no sense (they often point at the attribute, not at your mistake), paste it in the chat. When you finish, tell me which of the two bad calls you predicted wrongly, if any. Next is <a href="0027-search-docs-over-mcp.html">lesson 27: search docs over MCP</a>, where the server gets real tools and real errors.</p>
+  <p><button class="mark-done" data-lesson="0026">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

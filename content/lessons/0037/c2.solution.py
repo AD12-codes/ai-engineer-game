@@ -1,34 +1,44 @@
-"""Lesson 37, challenge 2: read an OpenAI-style stream back into text."""
-import json
-
-PREFIX = "data: "
+"""Lesson 37, challenge 2: latest wins. A one-slot mailbox, and what a slow model answers."""
 
 
-def read_stream(body: str) -> dict:
-    """Parse the whole body of a streamed chat completion.
+class Mailbox:
+    """Holds at most one item: the newest."""
 
-    Returns {"text": str, "pieces": int, "finish_reason": str | None, "done": bool}.
-    Raises RuntimeError with the server's message if an event carries an error.
-    """
-    text = ""
-    pieces = 0
-    finish_reason = None
-    done = False
-    for event in body.split("\n\n"):
-        if not event.startswith(PREFIX):
-            continue  # an empty part, or a comment such as ": keep-alive"
-        payload = event[len(PREFIX):]
-        if payload == "[DONE]":
-            done = True
-            break
-        chunk = json.loads(payload)
-        if "error" in chunk:
-            raise RuntimeError(chunk["error"]["message"])
-        choice = chunk["choices"][0]
-        content = choice["delta"].get("content")
-        if content:
-            text += content
-            pieces += 1
-        if choice.get("finish_reason") is not None:
-            finish_reason = choice["finish_reason"]
-    return {"text": text, "pieces": pieces, "finish_reason": finish_reason, "done": done}
+    def __init__(self) -> None:
+        self.dropped = 0
+        self._item = None
+        self._full = False
+
+    def put(self, item) -> None:
+        """Store item. An item that was still waiting is overwritten and counted as dropped."""
+        if self._full:
+            self.dropped += 1
+        self._item = item
+        self._full = True
+
+    def take(self):
+        """Return the waiting item and empty the mailbox, or None if it is empty."""
+        item = self._item
+        self._item = None
+        self._full = False
+        return item
+
+
+def serve(arrivals: list[tuple[int, int]], service_ms: int) -> tuple[list[tuple[int, int]], int]:
+    """arrivals: (arrived_ms, seq) in time order. Returns ([(seq, finished_ms), ...], dropped)."""
+    box = Mailbox()
+    answers = []
+    free_at = 0  # when the worker finishes what it is doing
+    i = 0
+    while i < len(arrivals):
+        arrived, seq = arrivals[i]
+        i += 1
+        box.put(seq)
+        start = max(free_at, arrived)  # idle: start now. Busy: start when free.
+        # Everything that arrived by then has overwritten the slot.
+        while i < len(arrivals) and arrivals[i][0] <= start:
+            box.put(arrivals[i][1])
+            i += 1
+        free_at = start + service_ms
+        answers.append((box.take(), free_at))
+    return answers, box.dropped

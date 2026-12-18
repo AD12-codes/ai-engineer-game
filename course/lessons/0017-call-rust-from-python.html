@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 17 · Call Rust from Python</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+<header class="lesson-head">
+  <div class="kicker">Lesson 17 · Week 4, day 21 · about 35 minutes</div>
+  <h1>Call Rust from Python</h1>
+  <p class="lede">This week parts of ragdocs move to Rust. Before anything can move, Python has to be able to <code>import</code> a function you wrote in Rust. Today you build that bridge with a function small enough to see through.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Ingest</span><i>→</i>
+  <span class="now">Chunk (Python calls Rust)</span><i>→</i>
+  <span>Embed</span><i>→</i>
+  <span>Qdrant</span><i>→</i>
+  <span>Search</span><i>→</i>
+  <span>Ask</span>
+</div>
+
+<p>ragdocs works end to end in Python and you have eval numbers for it. Week 4 puts Rust in two places: the chunker becomes a Rust library that Python imports (today and <a href="0018-port-the-chunker-to-rust.html">lesson 18</a>), and embedding and reranking become a Rust HTTP service (lessons 19 and 20). The first is the same trick as a native Node addon such as <code>sharp</code> or <code>bcrypt</code>: compiled code behind a normal import.</p>
+
+<p><strong>Your win today:</strong> <code>import ragdocs_chunker</code> works inside the ragdocs project, and <code>char_count("₹500 at the café")</code> returns 16, counted by Rust.</p>
+
+<h2>1. A Python module that is a compiled library</h2>
+
+<p>When Python runs <code>import ragdocs_chunker</code> it can load a shared library (a <code>.so</code> file on macOS and Linux) instead of a <code>.py</code> file. Two tools make that library for you. <a href="https://pyo3.rs/">PyO3</a> is a Rust crate whose attributes generate the glue between Python objects and Rust values. <a href="https://www.maturin.rs/">maturin</a> is the build tool that compiles the crate and packages it so <code>uv</code> can install it like any other dependency.</p>
+
+<div class="pair">
+<div><span class="cap">What Python sees</span>
+<pre><code>import ragdocs_chunker
+
+ragdocs_chunker.char_count("café")
+# 4</code></pre></div>
+<div><span class="cap">What you write in Rust</span>
+<pre><code>#[pyfunction]
+fn char_count(text: &amp;str) -> usize {
+    text.chars().count()
+}</code></pre></div>
+</div>
+
+<p>PyO3 converts arguments and return values by type. The ones you need this week
+(<a href="https://pyo3.rs/main/conversions/tables">PyO3 guide: conversion table</a>):</p>
+
+<table>
+<tr><th>Python</th><th>Rust parameter or return type</th></tr>
+<tr><td><code>str</code></td><td><code>&amp;str</code> (borrowed, for arguments) or <code>String</code> (owned)</td></tr>
+<tr><td><code>int</code></td><td><code>usize</code>, <code>i64</code>, <code>u32</code> … checked for range on the way in</td></tr>
+<tr><td><code>list[str]</code></td><td><code>Vec&lt;String&gt;</code></td></tr>
+<tr><td><code>None</code> as a return</td><td><code>()</code></td></tr>
+</table>
+
+<h2>2. Errors cross the bridge as exceptions</h2>
+
+<p>Python has exceptions; Rust has <code>Result</code> (<a href="0004-load-json-or-fail-well.html">lesson 4</a>). PyO3 joins them: a function that returns <code>PyResult&lt;T&gt;</code>, which is <code>Result&lt;T, PyErr&gt;</code>, raises the exception inside the <code>Err</code> when Python calls it
+(<a href="https://pyo3.rs/main/function/error-handling">PyO3 guide: error handling</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>function half(n: number): number {
+  if (n % 2 !== 0) {
+    throw new RangeError("odd");
+  }
+  return n / 2;
+}</code></pre></div>
+<div><span class="cap">Rust, callable from Python</span>
+<pre><code>#[pyfunction]
+fn half(n: i64) -> PyResult&lt;i64&gt; {
+    if n % 2 != 0 {
+        return Err(PyValueError::new_err("odd"));
+    }
+    Ok(n / 2)
+}</code></pre></div>
+</div>
+
+<p>One difference from TypeScript matters here. TS types are erased before the code runs, so a string passed where a number was declared gets through. PyO3 checks every argument at the boundary, at run time, before your function body starts. You will test that below.</p>
+
+<h2>3. Where the build happens</h2>
+
+<p>The Rust crate lives inside the ragdocs repo at <code>rust/chunker/</code> and carries its own <code>pyproject.toml</code> that names maturin as its build backend. When you <code>uv add</code> that folder, uv makes it a workspace member, calls maturin, which calls <code>cargo build --release</code>, and installs the result into <code>.venv</code>.</p>
+
+<p>One trap, which I hit while preparing this lesson: by default uv rebuilds a local package when its <code>pyproject.toml</code> changes, not when a <code>.rs</code> file changes. I edited the Rust, ran <code>uv run</code>, and got the old answer. The fix is a <code>cache-keys</code> setting that lists the Rust sources
+(<a href="https://docs.astral.sh/uv/concepts/cache/#dynamic-metadata">uv docs: dynamic metadata</a>). You add it in step 5.</p>
+
+<h2>Build it</h2>
+
+<p>Versions I ran this with, on a cloud Linux machine: Rust 1.97, uv 0.11, maturin 1.16.0, pyo3 0.29.3, Python 3.13. Work in <code>ai-engineer/ragdocs/</code>.</p>
+
+<ol class="steps">
+
+<li>
+<p>Install maturin as a command-line tool, then let it scaffold the crate. The crate name uses an underscore because it is also the Python module name.</p>
+<pre><code>uv tool install maturin
+mkdir -p rust &amp;&amp; cd rust
+maturin new --bindings pyo3 --name ragdocs_chunker chunker
+rm -rf chunker/.github
+cd ..</code></pre>
+<p>maturin also writes a GitHub Actions workflow for publishing wheels. You are not publishing this crate, so the last line removes it.</p>
+</li>
+
+<li>
+<p>Read the three files it made before changing any. In <code>rust/chunker/Cargo.toml</code>, <code>crate-type = ["cdylib"]</code> asks for a C-style dynamic library, the kind Python can load. In <code>rust/chunker/pyproject.toml</code>, <code>build-backend = "maturin"</code> tells uv who builds it. <code>src/lib.rs</code> holds a sample function inside a module marked <code>#[pymodule]</code>.</p>
+</li>
+
+<li>
+<p>Replace <code>rust/chunker/src/lib.rs</code> with two functions of your own. A doc comment (<code>///</code>) becomes the Python docstring.</p>
+<pre><code>use pyo3::prelude::*;
+
+/// A Python module implemented in Rust.
+#[pymodule]
+mod ragdocs_chunker {
+    use pyo3::prelude::*;
+
+    /// Number of characters, the same number Python's len() gives.
+    #[pyfunction]
+    fn char_count(text: &amp;str) -&gt; usize {
+        text.chars().count()
+    }
+
+    /// Number of UTF-8 bytes. Rust's own .len() counts these.
+    #[pyfunction]
+    fn byte_count(text: &amp;str) -&gt; usize {
+        text.len()
+    }
+}</code></pre>
+<p>The inner <code>use pyo3::prelude::*;</code> is needed because a <code>mod</code> block is its own scope, as you saw with modules in <a href="0006-test-it-and-make-it-generic.html">lesson 6</a>.</p>
+</li>
+
+<li>
+<p>Install the crate into the ragdocs environment and call it. The first build compiles PyO3 and takes a little while.</p>
+<pre><code>uv add ./rust/chunker
+uv run python -c "
+import ragdocs_chunker as rc
+text = '₹500 at the café'
+print(len(text), rc.char_count(text), rc.byte_count(text))
+print(rc.char_count.__doc__)"</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>16 16 19
+Number of characters, the same number Python's len() gives.</code></pre>
+<p>Sixteen characters, nineteen bytes: <code>₹</code> takes three bytes in UTF-8 and <code>é</code> takes two. That gap is the whole subject of the next lesson. Look at the end of <code>pyproject.toml</code>: uv added a <code>[tool.uv.workspace]</code> section with <code>rust/chunker</code> as a member.</p>
+</li>
+
+<li>
+<p>Make uv rebuild when Rust changes. Add this to the end of <code>rust/chunker/pyproject.toml</code>:</p>
+<pre><code>[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "src/**/*.rs" }]</code></pre>
+<p>Check it: change the doc comment on <code>char_count</code>, run the <code>uv run python -c ...</code> command again, and the new docstring should print after a line that says uv built <code>ragdocs-chunker</code>. From now on <code>uv run</code> is all you need after a Rust edit. Add <code>target/</code> to <code>.gitignore</code>.</p>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Add a third function inside the module. The next lesson needs it.</p>
+<pre><code>#[pyfunction]
+fn check_sizes(max_chars: usize, overlap: usize) -> PyResult&lt;()&gt;</code></pre>
+<ul>
+  <li>If <code>overlap</code> is greater than or equal to <code>max_chars</code>, raise Python's <code>ValueError</code> with the message <code>overlap must be smaller than max_chars</code>.</li>
+  <li>Otherwise return nothing. <code>Ok(())</code> is how Rust says "worked, no value".</li>
+  <li>You need <code>use pyo3::exceptions::PyValueError;</code> inside the module.</li>
+</ul>
+<details><summary>Compare with my version</summary>
+<pre><code>    /// Raise ValueError unless overlap is smaller than max_chars.
+    #[pyfunction]
+    fn check_sizes(max_chars: usize, overlap: usize) -&gt; PyResult&lt;()&gt; {
+        if overlap &gt;= max_chars {
+            return Err(PyValueError::new_err("overlap must be smaller than max_chars"));
+        }</code></pre>
+</details>
+<pre><code>uv run python -c "
+import ragdocs_chunker as rc
+print(rc.check_sizes(2000, 200))
+rc.check_sizes(100, 100)"</code></pre>
+<span class="cap">Expected (the last line of the traceback)</span>
+<pre class="out"><code>None
+ValueError: overlap must be smaller than max_chars</code></pre>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Your Rust signatures say <code>text: &amp;str</code> and <code>max_chars: usize</code>. Python does not care about your signatures. <strong>Before you run these,</strong> write down what each call does: returns something, raises (which exception?), or crashes the interpreter.</p>
+
+<pre><code>rc.char_count(42)
+rc.check_sizes(-1, 5)</code></pre>
+
+<details>
+<summary>Run each one and compare</summary>
+<pre class="err"><code>TypeError: 'int' object is not an instance of 'str'
+while processing 'text'</code></pre>
+<pre class="err"><code>OverflowError: can't convert negative int to unsigned
+while processing 'max_chars'</code></pre>
+<p>Neither call reached your code. PyO3 tried to convert the argument to the Rust type, failed, and raised an ordinary Python exception that names the parameter. Nothing crashed. A <code>usize</code> cannot be negative, so the type did a validation you would otherwise write by hand. This is the opposite of TypeScript, where the declared types are gone by the time the code runs.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>What does maturin do in this setup?</p>
+    <button>Translates Python source into Rust</button>
+    <button>Compiles and packages the crate</button>
+    <button>Runs Rust code without compiling</button>
+    <button>Replaces uv as package manager</button>
+    <p class="explain">PyO3 generates the glue code; maturin runs cargo and wraps the compiled library as an installable Python package. uv still manages the environment.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>A <code>#[pyfunction]</code> returns <code>Err(PyValueError::new_err("bad"))</code>. What does the Python caller get?</p>
+    <button>A tuple holding an error</button>
+    <button>The value <code>None</code>, returned silently</button>
+    <button>A crashed interpreter, no traceback</button>
+    <button>A raised <code>ValueError</code> saying bad</button>
+    <p class="explain"><code>PyResult&lt;T&gt;</code> is <code>Result&lt;T, PyErr&gt;</code>. PyO3 turns the <code>Err</code> into a raised exception of that type.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>You edit <code>src/lib.rs</code>, run <code>uv run python ...</code> and see the old behaviour. What is missing?</p>
+    <button>A <code>cache-keys</code> entry listing sources</button>
+    <button>A second <code>#[pymodule]</code> attribute above</button>
+    <button>A newer Python interpreter version</button>
+    <button>A <code>cargo clean</code> before importing</button>
+    <p class="explain">By default uv watches the package's <code>pyproject.toml</code>, not its Rust files. <code>cache-keys</code> tells it which files should trigger a rebuild.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 4: inside a function that returns <code>Result</code>, what does <code>?</code> after a call do when that call returned <code>Err</code>?</p>
+    <button>Panics and prints the error</button>
+    <button>Replaces it with a default</button>
+    <button>Returns that error to caller</button>
+    <button>Retries the call once more</button>
+    <p class="explain">Retrieval from <a href="0004-load-json-or-fail-well.html">lesson 4</a>: <code>?</code> unwraps an <code>Ok</code> and returns early with the <code>Err</code>. It works the same inside a <code>#[pyfunction]</code> that returns <code>PyResult</code>, and you will lean on it in lesson 20.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Commit what you have: the <code>rust/chunker</code> folder, the changed root <code>pyproject.toml</code> and <code>uv.lock</code>. Check <code>git status</code> shows no <code>target/</code> files.</li>
+  <li>Run <code>uv run pytest -q</code>. Your existing Python tests must still pass; adding a workspace member should not have changed anything else.</li>
+  <li>Read the PyO3 guide chapter on <a href="https://pyo3.rs/main/function/signature">function signatures</a> up to default arguments. You need <code>#[pyo3(signature = (...))]</code> in the next lesson to give <code>max_chars</code> and <code>overlap</code> their defaults.</li>
+  <li>Then go straight on to <a href="0018-port-the-chunker-to-rust.html">lesson 18</a> and do its first three build steps today: the Rust port of <code>split_recursive</code> and <code>chunk_text</code>. Parity tests and the benchmark are tomorrow.</li>
+  <li><strong>Done when:</strong> the import works from a fresh terminal, a Rust edit shows up after a plain <code>uv run</code>, and the port of the chunker compiles.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source is the <a href="https://pyo3.rs/">PyO3 user guide</a>: read "Getting started" and "Python functions". For the build side, the maturin guide's page on <a href="https://www.maturin.rs/local_development.html">local development</a>.</p>
+
+<p>Keep <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> and <a href="../reference/rust-for-ts-developers.html">Rust for TypeScript developers</a> open while you code.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the build fails, the import is not found, or a conversion error makes no sense, paste the output in the chat. Next is <a href="0018-port-the-chunker-to-rust.html">lesson 18: port the chunker to Rust</a>, where characters and bytes stop being the same thing.</p>
+  <p><button class="mark-done" data-lesson="0017">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

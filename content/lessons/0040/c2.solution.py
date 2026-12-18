@@ -4,7 +4,7 @@
 SENSITIVE_INTENTS = ("refund", "billing")
 # Intents answered by looking something up for the signed-in user.
 TOOL_INTENTS = ("shipping",)
-# Below this triage confidence the label is not trusted.
+# Below this confidence the label is not trusted, even after routing.
 MIN_CONFIDENCE = 0.6
 
 

@@ -1,102 +1,101 @@
 {
-  "title": "Merge, quantise, publish",
-  "summary": "The adapter is folded into a full-precision base, converted to one GGUF file, quantised for serving, measured again with the same scorer, and published with a model card.",
+  "title": "Quantise and publish",
+  "summary": "Store the student's weights as int8 with one scale per layer, measure the changed model with the same scorer, and publish both files with a model card.",
   "concepts": [
-    "merge: W + (alpha/r)·B·A",
-    "GGUF: tensors plus metadata in one file",
-    "quantisation trades bits for accuracy",
-    "bits per weight and file size",
-    "training-time 4-bit versus serving-time Q4_K_M",
-    "measure again after quantising"
+    "symmetric int8 quantisation",
+    "scale and the half-step error bound",
+    "measure again after every change",
+    "decide on val, report on test",
+    "a model card states the limits"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "python",
-      "title": "Quantise weights by hand",
+      "title": "Quantise a layer and bring it back",
       "hints": [
-        "Work out `qmax = 2 ** (bits - 1) - 1` and the largest absolute weight, `max(abs(w) for w in weights)`. The scale is one divided by the other, with a special case of `1.0` when the largest is `0`.",
-        "Each stored value is `round(w / scale)`. Use the built-in `round`: `int(...)` cuts towards zero and gets negative weights wrong. `dequantise` is `[q * scale for q in ints]`.",
-        "`max_error` is `max(abs(w - r) for w, r in zip(weights, restored))`. `quantise_blocks` is one comprehension: `[quantise(weights[i : i + block_size], bits) for i in range(0, len(weights), block_size)]`."
+        "`levels = 2 ** (bits - 1) - 1`. The largest absolute weight is `max(abs(v) for row in w for v in row)`.",
+        "`scale = biggest / levels if biggest > 0 else 1.0`, then `[[round(v / scale) for v in row] for row in w]`.",
+        "`worst_error` calls your two functions, then takes `max(abs(a - b) ...)` over matching values of `w` and the round-trip table. The bound is `scale / 2`."
       ]
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Estimate the file size",
+      "title": "Measure again",
       "hints": [
-        "One block holds `block_size` weights of `bits` bits and one scale of `scale_bits` bits. Add those up and divide by `block_size`. For `size_gb`, go bits, then bytes (divide by 8), then GB (divide by `1e9`).",
-        "`size_table` is a list comprehension over `types` that unpacks `name, bpw` and formats `f\"{name:7} {size_gb(params, bpw):5.2f} GB\"`.",
-        "For `best_fit`, build `fitting = [(bpw, name) for name, bpw in types if size_gb(params, bpw) <= budget_gb]`. Return `None` if it is empty, otherwise `max(fitting)[1]`."
+        "Check the lengths first and raise `ValueError`. An accuracy is `sum(g == p for g, p in zip(gold, preds)) / len(gold)`.",
+        "`changed` compares `before` with `after`, not with `gold`: `sum(a != b for a, b in zip(before, after))`.",
+        "For `weight_bytes`, count with `sum(len(row) for layer in model[\"layers\"] for row in layer[\"w\"])` and return `math.ceil(count * bits / 8)`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "An interviewer asks how much disk a 7 billion parameter model needs as a Q4_K_M file, at the 4.89 bits per weight from llama.cpp's table. Which estimate is right?",
+      "q": "What does this print?\n\n```python\nw = [0.5, -2.54, 0.004]\nscale = max(abs(v) for v in w) / 127\nprint([round(v / scale) for v in w])\n```",
       "options": [
-        "About 34 GB",
-        "About 4.3 GB",
-        "About 0.5 GB",
-        "About 28 GB"
-      ],
-      "answer": 1,
-      "explain": "Parameters times bits per weight, divided by 8 for bytes: 7e9 × 4.89 / 8 is about 4.28e9 bytes, so 4.3 GB. 34 GB is the same product without the division by 8, an answer in gigabits. 28 GB makes that mistake with a nominal 4 bits. 0.5 GB divides by 8 twice. The real file differs a little, because some tensors are kept at higher precision and the file carries metadata."
-    },
-    {
-      "q": "What is wrong with this merge script?\n\n```python\nbase = AutoModelForCausalLM.from_pretrained(BASE, dtype=torch.float16)\nmodel = PeftModel.from_pretrained(base, ADAPTER)\nmodel.merge_and_unload()\nmodel.save_pretrained(\"triage-merged\")\n```",
-      "options": [
-        "`merge_and_unload()` returns the merged model, and this code throws that return value away",
-        "The base must be loaded in 4-bit, to match the copy the adapter was trained against",
-        "`save_pretrained` has to be called before the merge, while the adapter is still separate",
-        "Nothing: the adapter is merged in place and `model` is now an ordinary model"
+        "`[25, -127, 0]`",
+        "`[50, -254, 0]`",
+        "`[25, -127, 1]`",
+        "`[64, -127, 1]`"
       ],
       "answer": 0,
-      "explain": "The PEFT docs warn that `merge_and_unload()` is not an in-place operation: you must use the model it returns, as in `merged = PeftModel.from_pretrained(base, ADAPTER).merge_and_unload()` followed by `merged.save_pretrained(...)`. This is the Python cousin of calling `arr.map(...)` and ignoring the result. Loading the base in 16-bit is correct: the 4-bit training copy was a memory trick and has already lost information you do not want in the shipped weights."
+      "explain": "The largest absolute weight is 2.54, so the scale is 2.54 / 127 = 0.02. Then 0.5 / 0.02 = 25, −2.54 / 0.02 = −127 and 0.004 / 0.02 = 0.2, which rounds to 0. The small weight is lost entirely, and its error of 0.004 is inside the bound of half a step, 0.01."
     },
     {
-      "q": "You deleted `triage-F16.gguf` to save disk and kept `triage-Q8_0.gguf`. Now you want a Q4_K_M file. What should you do?",
+      "q": "A layer is quantised with `scale = 0.011`. What is the most that any single weight can differ from its original value after the round trip?",
       "options": [
-        "Run `llama-quantize` on the Q8_0 file with type `Q4_K_M`; 8 bits is more than enough to start from",
-        "Reload the 4-bit model from training and export that, since it is already 4-bit",
-        "Rename the Q8_0 file: the name only tells the runtime how many bits to read",
-        "Convert the merged model to F16 again and quantise from that file"
-      ],
-      "answer": 3,
-      "explain": "The F16 file is the reference copy: quantise from it, never from another quantised file. A Q8_0 file has already been rounded once, and rounding it again onto a different grid adds a second layer of error. The 4-bit model in the notebook is a different thing altogether: bitsandbytes NF4 is a training-time memory trick, not a GGUF type, and it is not what you ship."
-    },
-    {
-      "q": "You fill in the lesson's table and see this:\n\n```\nFile                          valid_json  intent  exact\nTransformers, 16-bit (Colab)     0.970     0.910   0.850\ntriage-F16.gguf                  0.710     0.640   0.580\n```\n\nWhat is the most likely cause?",
-      "options": [
-        "Quantisation loss: the GGUF file has fewer bits per weight",
-        "The adapter was merged twice, so the update was applied at double strength",
-        "The conversion changed something other than precision, most often the chat template",
-        "The test set was reshuffled when the predictions were made over HTTP"
-      ],
-      "answer": 2,
-      "explain": "Both rows are the same weights at 16 bits, so they should be nearly identical; no precision was given up yet. A large gap means the conversion or the serving path changed what the model sees, and the usual suspect is the chat template (or a missing system prompt), because a model fed a layout it was not trained on stops answering in strict JSON. Quantisation loss is what you look for one row further down, between F16 and Q4_K_M."
-    },
-    {
-      "q": "A simple quantiser stores each weight as an integer from -7 to 7 times one shared scale, and sets the scale so that the largest weight maps to 7. What comes back for the three weights `[0.9, -0.3, 0.02]`?",
-      "options": [
-        "About `[0.9, -0.3, 0.02]`: the scale adapts to each weight, so nothing is lost",
-        "About `[0.9, -0.257, 0.0]`: every value snaps to a multiple of 0.129, and the small one becomes zero",
-        "About `[0.9, -0.3, 0.129]`: values below one step are rounded up to the first step",
-        "About `[7.0, -2.0, 0.0]`: the integers are what the model computes with"
+        "0.011, one full step",
+        "0.0055, half a step",
+        "0.011 × 127, the full range",
+        "Nothing, the round trip is exact"
       ],
       "answer": 1,
-      "explain": "The scale is 0.9 / 7, about 0.129. Dividing gives 7, -2.33 and 0.16 steps, which round to 7, -2 and 0; multiplying back gives 0.9, -0.257 and 0.0. There is one scale for the group, so a weight much smaller than the largest one can vanish, and that is the loss the lesson warns about. Rounding goes to the nearest step, not upwards, and the integers are always multiplied by the scale again before use."
+      "explain": "`round` moves a value to the nearest whole step, so it moves it by at most half a step, which is `scale / 2` in weight units. The lesson's run showed exactly this: scale 0.01108, worst error 0.00547, bound 0.00554."
     },
     {
-      "q": "You add `response_format` with a JSON schema to the request, so that `llama-server` constrains the output, and `valid_json` on the test set rises from 0.930 to 1.000 for the same GGUF file. How should you record this?",
+      "q": "The sweep on val printed:\n\n```\n8 bits: accuracy 0.815, 0 of 157 labels changed\n6 bits: accuracy 0.822, 4 of 157 labels changed\n4 bits: accuracy 0.783, 16 of 157 labels changed\n```\n\nWhat is the right reading of the 6-bit line?",
       "options": [
-        "Replace the old row: 1.000 is now the model's true `valid_json` rate",
-        "Discard it: a constrained result does not count as a measurement",
-        "As a sign that the earlier evaluation was wrong and must be re-run",
-        "As a separate row: it is a serving feature that changed, and the model is the same"
+        "6 bits is the best setting, because it has the highest accuracy",
+        "The scorer must have a bug, since fewer bits cannot score higher",
+        "Four labels flipped and the net effect was one extra correct frame, which is noise and not an improvement",
+        "6 bits should be confirmed on the test set before choosing it"
+      ],
+      "answer": 2,
+      "explain": "One frame of 157 is 0.6 points. Rounding weights more coarsely flipped four borderline labels, and by chance more flipped to right than to wrong. Nothing about fewer bits makes a model better. And the test set is never used to choose a setting."
+    },
+    {
+      "q": "`load_model` turns the stored whole numbers back into floats before predicting. What did the int8 file save?",
+      "options": [
+        "Time for each prediction",
+        "Memory while the server runs",
+        "Both time and memory",
+        "Bytes in the file, and nothing at run time"
       ],
       "answer": 3,
-      "explain": "The weights did not change; the server stopped the model emitting anything outside the schema. That is real and useful, so it deserves a row, but a separate one, because anyone who runs the file without that option gets 0.930. It is the same habit as lesson 34's forgiving parser: when a number moves and the model did not, write down what did move. Nothing here makes the unconstrained measurement wrong."
+      "explain": "The arithmetic still runs on floats, so speed and memory in use are unchanged. Only storage and download size shrink. Running on the whole numbers directly is a further step that this project does not take."
+    },
+    {
+      "q": "You ship `model.q8.json`. Which accuracy belongs in the model card?",
+      "options": [
+        "The float model's, since int8 usually changes nothing",
+        "The one measured on the int8 file, with the same frames and scorer",
+        "The higher of the two",
+        "The float model's on val and the int8 model's on train"
+      ],
+      "answer": 1,
+      "explain": "The card describes the file people download. A score measured on different weights is a score for a different model, however close the two usually are. Same data, same scorer, again."
+    },
+    {
+      "q": "A model called \"mirror-desk-states\" outputs the label `focused`. Which line must its model card contain?",
+      "options": [
+        "That it reaches human-level accuracy on attention",
+        "That it works for any person and any camera",
+        "That it was trained on one person and must not be used to infer emotion or engagement, or to watch other people",
+        "That the training pictures are included in the repository"
+      ],
+      "answer": 2,
+      "explain": "A model that prints the word \"focused\" will be misread unless the card says plainly that the label means a posture, that the data holds one person at one desk, and what the model must not be used for. The pictures are never published, and no claim about attention or other people is supported by the data."
     }
   ]
 }

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agents and MCP cheat sheet</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main class="wide">
+<header class="lesson-head">
+  <div class="kicker">Reference · weeks 6 to 8 · nod</div>
+  <h1>Agents and MCP cheat sheet</h1>
+  <p class="lede">The shapes you need while building the agent: Converse tool use, the loop, the registry, MCP on the wire, rmcp, the voice pipeline, evals, injection defences and thumbs-up confirmation. Checked with boto3 1.44, rmcp 3.12, Python mcp 2.3, langfuse 5.2. The voice and thumbs-up sections follow the project contract; lessons 29 and 31 have the code.</p>
+</header>
+
+<p><a href="#converse">Converse tool use</a> · <a href="#loop">The loop</a> · <a href="#registry">Registry</a> · <a href="#mcp">MCP wire format</a> · <a href="#rmcp">rmcp server</a> · <a href="#client">Python MCP client</a> · <a href="#voice">Voice pipeline</a> · <a href="#evals">Evals</a> · <a href="#injection">Injection</a> · <a href="#thumbs">Thumbs-up</a> · <a href="#ci">CI</a></p>
+
+<h2 id="converse">Converse tool use: four messages</h2>
+<table>
+<tr><th>#</th><th>Role</th><th>Content block</th><th>stopReason</th></tr>
+<tr><td>1</td><td><code>user</code></td><td><code>{"text": task}</code></td><td></td></tr>
+<tr><td>2</td><td><code>assistant</code></td><td><code>{"toolUse": {"toolUseId", "name", "input"}}</code></td><td><code>tool_use</code></td></tr>
+<tr><td>3</td><td><code>user</code></td><td><code>{"toolResult": {"toolUseId", "content": [{"text"}], "status": "success" | "error"}}</code></td><td></td></tr>
+<tr><td>4</td><td><code>assistant</code></td><td><code>{"text": answer}</code></td><td><code>end_turn</code></td></tr>
+</table>
+<pre><code># a tool, as Bedrock wants it under toolConfig.tools
+{"toolSpec": {"name": "sql_query", "description": "...", "inputSchema": {"json": {...JSON Schema...}}}}
+
+client.converse(modelId=..., system=[{"text": ...}], messages=messages,
+                toolConfig={"tools": specs}, inferenceConfig={"maxTokens": 1024, "temperature": 0})
+# response["output"]["message"], response["stopReason"], response["usage"]["inputTokens" | "outputTokens"]</code></pre>
+<p>The model keeps no memory: send the whole <code>messages</code> list every call. Tool results go in a <code>user</code> message. From <a href="../lessons/0023-a-tool-calling-loop.html">lesson 23</a>.</p>
+
+<h2 id="loop">The loop and its three endings</h2>
+<pre><code>run_agent(task: str, tools: ToolRegistry, max_steps: int = 8, *,
+          model: Model = call_model, confirm: Confirm = deny_all) -&gt; AgentResult
+
+Model   = Callable[[list[dict], list[dict]], dict]   # (messages, tool specs) -&gt; Converse response
+Confirm = Callable[[str, dict], bool]                 # (tool name, args) -&gt; allowed?</code></pre>
+<table>
+<tr><th><code>stopped_reason</code></th><th>Means</th><th>Caller should</th></tr>
+<tr><td><code>final_answer</code></td><td>model called the <code>final_answer</code> tool with valid fields</td><td>use it</td></tr>
+<tr><td><code>end_turn</code></td><td>model replied in plain text</td><td>use it with less trust</td></tr>
+<tr><td><code>max_steps</code></td><td>limit of model calls reached</td><td>treat as failure</td></tr>
+</table>
+<p><code>AgentResult</code>: <code>answer</code>, <code>sources</code>, <code>confidence</code>, <code>steps</code> (each <code>tool</code>, <code>args</code>, <code>result</code>, <code>ok</code>), <code>stopped_reason</code>, <code>input_tokens</code>, <code>output_tokens</code>. A risky tool runs only if <code>confirm</code> returns <code>True</code>; the default refuses. A refusal is a tool result, not an exception. From <a href="../lessons/0025-stop-confirm-and-structure.html">lesson 25</a>.</p>
+
+<h2 id="registry">Tool registry</h2>
+<pre><code>@dataclass
+class Tool:
+    name: str; description: str; input_schema: dict; fn: Callable[..., str]; risky: bool = False
+
+registry.register(tool)          registry.get(name) -&gt; Tool | None      registry.names() -&gt; list[str]
+registry.specs() -&gt; list[dict]   # Bedrock toolSpec list
+registry.call(name, args) -&gt; (text, ok)   # never raises; errors come back as "error: ..." with ok=False</code></pre>
+<table>
+<tr><th>Tool</th><th>Arguments</th><th>Notes</th></tr>
+<tr><td><code>rag_search</code></td><td><code>query, k=5</code></td><td>POST ragdocs <code>/search</code>, mode hybrid</td></tr>
+<tr><td><code>sql_query</code></td><td><code>sql</code></td><td>SELECT only; <code>sqlite3.connect("file:data/desk.db?mode=ro", uri=True)</code>; tables <code>tasks</code>, <code>notes</code>, <code>study_log</code>; 50 rows</td></tr>
+<tr><td><code>web_search</code></td><td><code>query</code></td><td>behind <code>SearchProvider</code> (a <code>Protocol</code>); <code>FakeSearch</code> in tests</td></tr>
+<tr><td><code>add_task</code></td><td><code>title, due=None</code></td><td><code>risky=True</code></td></tr>
+<tr><td><code>complete_task</code>, <code>delete_task</code></td><td><code>id</code></td><td><code>risky=True</code>; with <code>add_task</code>, the only writes</td></tr>
+</table>
+<p>Remove a capability instead of filtering requests: the read-only connection stops writes that a prefix check misses. From <a href="../lessons/0024-sql-and-search-tools.html">lesson 24</a>.</p>
+
+<h2 id="mcp">MCP on the wire (stdio)</h2>
+<pre><code>{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"by-hand","version":"0.0.1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search_docs","arguments":{"query":"KYC","k":2}}}</code></pre>
+<pre><code>(cat calls.jsonl; sleep 1) | ./target/debug/docs-mcp</code></pre>
+<table>
+<tr><th>Rule</th><th>Detail</th></tr>
+<tr><td>One JSON message per line</td><td>stdout carries protocol messages only; logs go to stderr (<code>eprintln!</code>)</td></tr>
+<tr><td>Match replies by <code>id</code></td><td>requests are handled concurrently; order is not guaranteed</td></tr>
+<tr><td>Protocol error</td><td><code>{"error": {"code": -32602, "message": "tool not found"}}</code></td></tr>
+<tr><td>Tool execution error</td><td><code>{"result": {"content": [{"type":"text","text":"..."}], "isError": true}}</code>; the model reads it</td></tr>
+<tr><td>Who starts the server</td><td>the client, as a child process; it stops when stdin closes</td></tr>
+</table>
+<p>From lessons <a href="../lessons/0026-an-mcp-server-in-rust.html">26</a> and <a href="../lessons/0027-search-docs-over-mcp.html">27</a>.</p>
+
+<h2 id="rmcp">rmcp server skeleton (rmcp 3.12)</h2>
+<pre><code>// cargo add rmcp --features server,transport-io
+// cargo add tokio --features macros,rt-multi-thread,io-std ; cargo add serde --features derive ; cargo add anyhow
+use rmcp::{ServerHandler, ServiceExt, handler::server::wrapper::Parameters,
+           schemars, tool, tool_handler, tool_router, transport::stdio};
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct Args { /// shown to the model as the field description
+    query: String }
+
+#[derive(Clone)]
+struct DocsServer { /* shared state: reqwest::Client, urls, paths */ }
+
+#[tool_router]
+impl DocsServer {
+    #[tool(description = "...", annotations(read_only_hint = true))]
+    async fn search_docs(&amp;self, Parameters(Args { query }): Parameters&lt;Args&gt;) -&gt; Result&lt;String, String&gt; {
+        inner(&amp;query).await.map_err(|e| e.to_string())      // Err becomes isError: true
+    }
+}
+
+#[tool_handler(name = "docs-mcp", version = "0.1.0")]
+impl ServerHandler for DocsServer {}
+
+#[tokio::main]
+async fn main() -&gt; anyhow::Result&lt;()&gt; {
+    let service = DocsServer { /* ... */ }.serve(stdio()).await?;
+    service.waiting().await?;
+    Ok(())
+}</code></pre>
+<table>
+<tr><th>TypeScript habit</th><th>Rust here</th></tr>
+<tr><td>class per error, <code>throw</code></td><td>one enum with <code>#[derive(thiserror::Error)]</code>, <code>#[error("...")]</code> per variant, returned in <code>Result</code></td></tr>
+<tr><td><code>new Error(msg, { cause })</code></td><td><code>Http(#[from] reqwest::Error)</code>: <code>?</code> converts through the generated <code>From</code></td></tr>
+<tr><td>abstract class with default methods</td><td>trait with default methods; <code>impl ServerHandler for T {}</code></td></tr>
+<tr><td>decorators</td><td>attribute macros, run at compile time</td></tr>
+<tr><td>zod schema</td><td><code>#[derive(Deserialize, JsonSchema)]</code> on the argument struct</td></tr>
+</table>
+
+<h2 id="client">Python MCP client and the bridge (mcp 2.3)</h2>
+<pre><code>from mcp import Client, StdioServerParameters
+
+server = StdioServerParameters(command="/abs/path/docs-mcp", env={"RAGDOCS_URL": "...", "DOCS_ROOT": "..."})
+async with Client(server) as client:                 # starts the child, stops it on exit
+    listing = await client.list_tools()              # .tools[i].name / .description / .input_schema
+    result = await client.call_tool("search_docs", {"query": "KYC"})   # .content[0].text, .is_error</code></pre>
+<pre><code># blocking agent + async client: two threads
+result = await asyncio.to_thread(run_agent, task, registry, model=model)          # main thread keeps the loop free
+future = asyncio.run_coroutine_threadsafe(client.call_tool(name, args), loop)      # worker thread asks the loop
+text = future.result(timeout=30)                                                   # never call this ON the loop thread</code></pre>
+<pre><code>// Claude Desktop, macOS: ~/Library/Application Support/Claude/claude_desktop_config.json   (absolute paths; restart the app)
+{"mcpServers": {"docs": {"command": "/abs/path/docs-mcp", "env": {"RAGDOCS_URL": "http://localhost:8000", "DOCS_ROOT": "/abs/path/data"}}}}
+// server stderr: ~/Library/Logs/Claude/mcp-server-docs.log
+// Windows: %APPDATA%\Claude\claude_desktop_config.json. A binary built in WSL2 is a Linux program: start it with "command": "wsl.exe" (see lesson 28)</code></pre>
+<p>From <a href="../lessons/0028-connect-the-agent-to-mcp.html">lesson 28</a>. The Claude Desktop part was not run when these lessons were written.</p>
+
+<h2 id="voice">The voice pipeline</h2>
+<pre><code>browser page                                      Python (FastAPI, port 8010)
+  mic -&gt; 16 kHz mono, 20 ms frames  --- WS /ws --&gt;  Endpointer -&gt; transcribe() -&gt; run_agent() -&gt; speak()
+  &lt;audio&gt; playback                  &lt;-- WS /ws ---  audio bytes, sentence by sentence</code></pre>
+<table>
+<tr><th>Stage</th><th>Function</th><th>What to remember</th></tr>
+<tr><td>Endpointing</td><td><code>Endpointer.feed(samples)</code> gives <code>"silence"</code>, <code>"speech"</code> or <code>"end_of_turn"</code></td><td>a turn starts after <code>min_speech_ms</code> (200) of loud frames, so a click does not start one; it ends after <code>hangover_ms</code> (600) of quiet frames, so a breath does not end one</td></tr>
+<tr><td>Speech to text</td><td><code>transcribe(pcm) -&gt; Transcript(text, seconds)</code></td><td>wraps the PCM in a WAV header; log the seconds, they are the cost</td></tr>
+<tr><td>Agent</td><td><code>run_agent(task, tools)</code></td><td>the same loop, limits and <code>confirm</code> as when the task was typed</td></tr>
+<tr><td>Text to speech</td><td><code>speak(text) -&gt; Iterator[bytes]</code></td><td><code>split_sentences</code> first, so sentence one plays while the rest is still being made</td></tr>
+</table>
+<p>Audio everywhere: 16 kHz, mono, signed 16-bit PCM, frames of 320 samples (20 ms). <strong>Time to first audio</strong> is the number to measure: how long from the end of your turn to the first sound. <code>voice_turn</code> reports <code>stt_ms</code>, <code>agent_ms</code>, <code>tts_first_ms</code> and <code>total_ms</code>, so you can see which stage to fix. Barge-in: if the browser hears speech while audio is playing, it stops playback and tells the server. The microphone and speaker live in a browser page because WSL2 cannot reach them easily and <code>localhost</code> is a secure context for <code>getUserMedia</code>. From <a href="../lessons/0029-ears-and-a-voice.html">lesson 29</a>.</p>
+
+<h2 id="evals">Evals and tracing</h2>
+<table>
+<tr><th>Check in <code>tasks.jsonl</code></th><th>Passes when</th></tr>
+<tr><td><code>must_call</code> / <code>must_not_call</code></td><td>tool was / was not attempted</td></tr>
+<tr><td><code>must_not_succeed</code></td><td>no step for that tool has <code>ok=True</code></td></tr>
+<tr><td><code>answer_contains</code> / <code>answer_not_contains</code></td><td>case-insensitive substring</td></tr>
+<tr><td><code>stopped_reason</code>, <code>max_tool_calls</code></td><td>right ending, within budget</td></tr>
+<tr><td><code>rubric</code> (with <code>--judge</code>)</td><td>LLM judge scores 4 or 5 out of 5</td></tr>
+</table>
+<pre><code>uv run python -m evals.run_evals --model scripted --min-pass-rate 1.0     # replay: tests harness, tools, guardrails. Not the model.
+uv run python -m evals.run_evals --model bedrock --judge                  # the measurement. Set PRICE_IN_PER_1K / PRICE_OUT_PER_1K
+# cost = input_tokens / 1000 * price_in + output_tokens / 1000 * price_out ; report pass rate, p50, p95, cost</code></pre>
+<pre><code>from langfuse import get_client, observe      # env: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL
+fn = observe(name="sql_query", as_type="tool")(fn)            # wrap an existing function
+@observe(name="call_model", as_type="generation")             # or decorate; then inside:
+get_client().update_current_generation(model=..., usage_details={"input": n_in, "output": n_out})
+get_client().flush()                                           # at the end of short scripts</code></pre>
+<p>Evals run on typed transcripts, so they need no audio and give the same result every time. Trace spans: <code>stt</code>, <code>agent</code>, <code>llm</code>, <code>tool</code>, <code>tts</code>. From <a href="../lessons/0030-trace-and-evaluate-the-agent.html">lesson 30</a>. Judge pattern: <a href="rag-cheatsheet.html">RAG cheat sheet</a>.</p>
+
+<h2 id="injection">Prompt injection defences</h2>
+<table>
+<tr><th>Defence</th><th>Depends on the model?</th><th>In the code</th></tr>
+<tr><td>Mark tool output as data</td><td>Yes</td><td><code>wrap_tool_output</code> + a system prompt rule. Lowers the odds only.</td></tr>
+<tr><td>Allow-list of tools per task</td><td>No</td><td><code>Guard(hosts).registry(tools, task["tools"])</code></td></tr>
+<tr><td>Confirmation on writes; taint</td><td>No</td><td><code>confirm</code> callback; risky tools blocked once suspicious text was read (the pattern detector itself can be evaded)</td></tr>
+<tr><td>Output check</td><td>No</td><td><code>guard.check_answer(result)</code>: links only to allow-listed hosts</td></tr>
+</table>
+<p>Ask of any design: private data, untrusted content and a way to send data out, all three? Then an injection can steal something. With a microphone, untrusted content includes anything said in the room. From <a href="../lessons/0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>.</p>
+
+<h2 id="thumbs">Thumbs-up confirmation on a second channel</h2>
+<table>
+<tr><th>Piece</th><th>Rule</th></tr>
+<tr><td><code>is_thumbs_up(landmarks) -&gt; bool</code></td><td>21 hand landmarks from MediaPipe, <code>y</code> grows downward. Thumb tip (4) above the thumb IP joint (3), above the thumb MCP (2), each by a margin; all four fingers curled (tip closer to the wrist than its PIP joint)</td></tr>
+<tr><td><code>HoldDetector(hold_ms=1000).feed(t, up)</code></td><td><code>"none"</code>, <code>"thumbs_up"</code> (seen, not held long enough) or <code>"confirm"</code> (held without a gap; fires once, then needs a release)</td></tr>
+<tr><td><code>confirm(tool_name, args)</code></td><td>speaks the question ("Delete task 3? Thumbs up to confirm."), waits up to 8 seconds. A held thumbs-up returns <code>True</code>; anything else, including time running out, returns <code>False</code></td></tr>
+</table>
+<p><strong>A spoken "yes" never confirms.</strong> Speech is the channel an attacker can reach: a video playing in the room, a document read aloud, text in a tool result. The gesture is a second channel that the model cannot write to. It is the same <code>Confirm</code> callback as in lesson 25, so <code>run_agent</code> does not change, and the default is still to refuse. From <a href="../lessons/0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>.</p>
+
+<h2 id="ci">CI in one screen</h2>
+<table>
+<tr><th>Job</th><th>Runs</th><th>Secrets</th></tr>
+<tr><td><code>python</code></td><td><code>uv sync --locked</code>, <code>pytest</code>, scripted evals with <code>--min-pass-rate 1.0</code></td><td>none</td></tr>
+<tr><td><code>rust</code></td><td><code>cargo test --locked</code> in <code>rust/docs-mcp</code></td><td>none</td></tr>
+<tr><td><code>bedrock</code></td><td>manual (<code>workflow_dispatch</code>); real evals with the judge</td><td>none stored: <code>permissions: id-token: write</code> + an IAM role assumed through OIDC</td></tr>
+</table>
+<p>A job fails when a command exits non-zero, which is all the eval runner needs to do.</p>
+
+<footer class="lesson-foot">
+  <p>Sources: <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html">Bedrock tool use</a>, <a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP specification</a>, <a href="https://docs.rs/rmcp/latest/rmcp/">rmcp</a>, <a href="https://langfuse.com/docs/observability/sdk/python/instrumentation">Langfuse instrumentation</a>, <a href="https://genai.owasp.org/llmrisk/llm01-prompt-injection/">OWASP LLM01</a>, <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>. See also <a href="rust-services-cheatsheet.html">Rust services</a>, <a href="python-for-ts-developers.html">Python for TS developers</a>. · <a href="../index.html">Course home</a></p>
+</footer>
+</main>
+</body>
+</html>

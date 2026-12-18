@@ -1,102 +1,101 @@
 {
-  "title": "Your first QLoRA run",
-  "summary": "What LoRA and QLoRA change inside a model (a small trained correction beside frozen weights, on a 4-bit base), and a first adapter trained on the ticket data and scored with the same evaluate command.",
+  "title": "Train the student",
+  "summary": "Train a logistic regression and a 16-unit MLP on the twelve features, export the weights to model.json, and compute the forward pass in plain Python that matches scikit-learn.",
   "concepts": [
-    "LoRA: W + (alpha/r)·B·A",
-    "rank and trainable parameter count",
-    "the alpha / r scale",
-    "QLoRA: a frozen 4-bit base",
-    "chat template and assistant-only loss",
-    "one change per run"
+    "what one layer computes",
+    "relu and softmax",
+    "standardising with train statistics only",
+    "one change per run and seed noise",
+    "exporting weights and checking parity"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "python",
-      "title": "Do LoRA's arithmetic by hand",
+      "title": "The forward pass by hand",
       "hints": [
-        "`lora_params` is one line: `A` has `r * d_in` numbers and `B` has `d_out * r`. In `trainable_fraction`, compute two sums over `shapes` (adapter weights, full weights) and divide once at the end.",
-        "`delta` is `matmul(B, A)` with every entry multiplied by `alpha / len(A)`. `len(A)` is the number of rows of `A`, which is the rank. `merge` then adds `W` and that matrix entry by entry with a nested comprehension and `zip`.",
-        "`forward`: `base = matvec(W, x)`, `low = matvec(B, matvec(A, x))`, then `return [b + scale * l for b, l in zip(base, low)]` with `scale = alpha / len(A)`."
+        "`dense` is one dot product per row: `sum(wi * xi for wi, xi in zip(row, x))`, plus that row's bias. Loop over `zip(w, b)` to get each row with its bias.",
+        "In `softmax`, compute `top = max(z)` first and use `math.exp(v - top)`. Then divide each of those by their sum.",
+        "`predict` keeps one list `x`: standardise into it, then for each layer set `z = dense(layer[\"w\"], layer[\"b\"], x)` and `x = relu(z)` or `softmax(z)`. Finish with `best = x.index(max(x))`."
       ]
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Render the chat template and mask the loss",
+      "title": "Standardise with train statistics only",
       "hints": [
-        "`render` is a loop that appends `f\"{IM_START}{m['role']}\\n{m['content']}{IM_END}\\n\"` for each message, then appends `f\"{IM_START}assistant\\n\"` when `add_generation_prompt` is true.",
-        "`prompt_for_predict` is `render` on a slice: the first two messages, with `add_generation_prompt=True`.",
-        "Build the mask in the same loop shape as `render`: for each message add `[False] * len(header)`, then `[m[\"role\"] == \"assistant\"] * len(m[\"content\"] + IM_END)`, then one `False` for the newline."
+        "`for column in zip(*rows):` gives you one column at a time. Its mean is `sum(column) / len(rows)`.",
+        "The standard deviation is `math.sqrt(sum((v - m) ** 2 for v in column) / n)`. Append `s if s > 0 else 1.0`.",
+        "`prepare` calls `train_stats(train)` once and passes the same `mean` and `std` to `standardise` for both `train` and `val`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "One MLP matrix in a model has shape 4096 × 1024. How many trainable weights does a rank-8 LoRA adapter add for it?",
+      "q": "What does this print?\n\n```python\ndef dense(w, b, x):\n    return [sum(wi * xi for wi, xi in zip(row, x)) + bj for row, bj in zip(w, b)]\n\nprint(dense([[1.0, 2.0], [0.5, -1.0]], [0.0, 0.1], [2.0, 1.0]))\n```",
       "options": [
-        "32,768, which is 8 × 4096",
-        "4,194,304, the same as the full matrix",
-        "40,960, which is 8 × (4096 + 1024)",
-        "65,536, which is 8 × 8 × 1024"
-      ],
-      "answer": 2,
-      "explain": "The adapter is two matrices: `B` is 4096 × 8 and `A` is 8 × 1024, so 32,768 + 8,192 = 40,960. Counting only `B` gives 32,768 and forgets `A`. The full matrix (4,194,304 weights) is what LoRA avoids training: it stays frozen. The count is linear in the rank, never `r` squared."
-    },
-    {
-      "q": "You wrap a base model with a fresh LoRA adapter and, before a single training step, compare its output with the same base model without the adapter. What do you expect, and why?",
-      "options": [
-        "Identical output: `B` starts at zero, so the update `B·A` is zero",
-        "Slightly different output: `A` and `B` both start as small random numbers",
-        "Garbage output: the adapter replaces the target matrices until it has been trained",
-        "Identical output: adapters are only switched on after the first epoch"
+        "`[4.0, 0.1]`",
+        "`[2.5, 0.1]`",
+        "`[4.0, 0.0]`",
+        "`[3.0, 1.1]`"
       ],
       "answer": 0,
-      "explain": "The layer computes `W·x + (alpha / r)·B·A·x`. With `B` all zeros the second term vanishes whatever `A` holds, so step 0 is exactly the base model and training moves away from it gradually. The adapter sits *beside* `W`; it never replaces it. Nothing is switched on later: the adapter is active from the first step, and the zero is what makes that harmless."
+      "explain": "Each output is one row of weights times the inputs, plus that row's bias. Row 0: 1.0 × 2.0 + 2.0 × 1.0 + 0.0 = 4.0. Row 1: 0.5 × 2.0 − 1.0 × 1.0 + 0.1 = 0.1. `[2.5, 0.1]` comes from reading the weights down a column instead of along a row."
     },
     {
-      "q": "Run 1 used `LoraConfig(r=16, lora_alpha=32, ...)`. For run 2 you change only the rank:\n\n```python\nlora = LoraConfig(r=64, lora_alpha=32, ...)\n```\n\nBesides making the adapter four times larger, what else changed?",
+      "q": "The `mean` and `std` stored in `model.json` are computed from which rows?",
       "options": [
-        "Nothing else: `lora_alpha` is unchanged, so the update is scaled as before",
-        "The scale on the update fell from 2 to 0.5, so this run changed two things at once",
-        "The base model's weights are now also trained, because rank 64 exceeds the usual range",
-        "The scale on the update rose from 2 to 8, because alpha is multiplied by the rank"
+        "Train, val and test together, for the most stable estimate",
+        "Each incoming frame, at prediction time",
+        "The training rows only",
+        "The val rows, because the model is chosen on val"
       ],
-      "answer": 1,
-      "explain": "The update is multiplied by `alpha / r`: 32 / 16 = 2 in run 1 and 32 / 64 = 0.5 in run 2. So the run changed the adapter's capacity **and** how strongly its output is scaled, which breaks the lesson's rule of one change per run: you could not say which of the two caused a difference. The base stays frozen at any rank."
+      "answer": 2,
+      "explain": "They are learnt from data just as the weights are, so they come from train only and are then frozen. Including val or test leaks those rows into training. A single live frame has no statistics of its own, which is why the numbers must travel inside the model file."
     },
     {
-      "q": "A friend skips `messages[:2]` and writes the prediction loop like this:\n\n```python\ninputs = tokenizer.apply_chat_template(messages, add_generation_prompt=True,\n                                       return_tensors=\"pt\", return_dict=True).to(model.device)\nout = model.generate(**inputs, max_new_tokens=200, do_sample=False)\n```\n\nEach row's `messages` has a system, a user and an assistant message. What is wrong with the scores this produces?",
+      "q": "Three runs with the same settings and different seeds, then three with one setting changed:\n\n```\nalpha=0.0001  val accuracy  0.707  0.758  0.822\nalpha=1.0     val accuracy  0.815  0.847  0.796\n```\n\nWhich reading is honest?",
       "options": [
-        "Nothing: `add_generation_prompt=True` removes the last assistant message automatically",
-        "They are too low, because `do_sample=False` stops the model from using the extra context",
-        "They vary from run to run, because three messages switch on sampling",
-        "They are worthless: the gold answer is in the prompt, so the model is shown what it is being tested on"
+        "alpha=1.0 with seed 1 is the model to ship, since 0.847 is the best score",
+        "The two settings cannot be compared without the test set",
+        "alpha=0.0001 is better, because it reached 0.822 with the default",
+        "alpha=1.0 looks better on average, but the ranges overlap, so it is evidence and not proof"
       ],
       "answer": 3,
-      "explain": "The third message of a dataset row is the label. Rendering all three puts the answer in front of the model and then opens another assistant turn, so whatever comes out says nothing about triage skill. `add_generation_prompt` only *appends* the opening of a new turn; it removes nothing. `do_sample=False` is greedy decoding, which makes the output repeatable and has nothing to do with how many messages there are."
+      "explain": "Identical settings spread over 11 points here, so one run tells you little. The means are 0.762 and 0.819 and the worst run at alpha=1.0 beats the middle run at the default: reasonable grounds to choose it. Picking the single best seed is choosing by luck, and the test set must never be used to choose anything."
     },
     {
-      "q": "With `per_device_train_batch_size=16` the free GPU runs out of memory. Which change keeps the training behaving like batch 16 while fitting in memory?",
+      "q": "A logistic regression scores 0.90 on its training sessions and 0.58 on the val session, below a three-line hand-written rule at 0.69. Its largest weight says a small `face_size` means `away`. What happened?",
       "options": [
-        "`per_device_train_batch_size=8` with `gradient_accumulation_steps=2`",
-        "`per_device_train_batch_size=8` with `num_train_epochs=6`",
-        "`per_device_train_batch_size=16` with `learning_rate=1e-4`",
-        "`per_device_train_batch_size=16` with `logging_steps=20`"
+        "The model is too small to fit the training data",
+        "It learnt a shortcut that holds inside the training sessions and fails on a day with a different seat position",
+        "The val labels must be wrong, because train accuracy is high",
+        "Standardising removed the information in `face_size`"
       ],
-      "answer": 0,
-      "explain": "Gradient accumulation adds up the gradients of several small batches before each weight update. Batch 8 with accumulation 2 updates on 16 examples at a time while only 8 are in memory at once, which is the setting the lesson uses. More epochs change how long you train, not the size of an update. The learning rate and the logging interval do not change how many examples the GPU holds."
+      "answer": 1,
+      "explain": "A high train score with a low val score is overfitting. Inside one session a turned head does make the eye line shorter, so `face_size` separates `away` from `focused`. On the val day the chair was further back, every face was smaller, and the shortcut called everything `away`. You could only see this because val is a different session."
     },
     {
-      "q": "What does QLoRA cost you, compared with training the same LoRA adapter on a 16-bit base that fits in memory?",
+      "q": "scikit-learn trained on string labels reports this:\n\n```\n>>> clf.classes_\narray(['absent', 'away', 'down', 'focused', 'slouch'])\n```\n\n`LABELS` is `[\"focused\", \"away\", \"down\", \"slouch\", \"absent\"]`. Why does the lesson train on `LABELS.index(label)` instead of the strings?",
       "options": [
-        "The adapters are stored in 4 bits, so they hold less than ordinary float adapters",
-        "The model you ship must stay in the 4-bit training format",
-        "Steps are slower, and the adapter is trained against a slightly noisy copy of the base",
-        "Nothing: 4-bit storage is lossless, which is why the base can stay frozen"
+        "Numbers train faster than strings",
+        "scikit-learn cannot train on string labels",
+        "So the rows of the last layer are in `LABELS` order, the order every reader of `model.json` assumes",
+        "So that `absent` gets the highest number and wins ties"
       ],
       "answer": 2,
-      "explain": "QLoRA stores the frozen base in 4 bits and converts weights to 16-bit floats for each multiplication, which takes time, and a 4-bit copy is not exactly the original. In exchange the base needs roughly a quarter of the memory. The adapters are ordinary floats the whole time. The 4-bit training format is not what you ship: in lesson 35 you merge into a fresh 16-bit base and quantise for serving separately."
+      "explain": "scikit-learn sorts its classes, and the output layer's rows follow that order. With strings the order is alphabetical, so row 0 would be `absent` while every reader of the file treats row 0 as `focused`: wrong answers with no error. Training on positions in `LABELS` makes the two orders the same."
+    },
+    {
+      "q": "Why can a single layer followed by softmax not learn that `away` means a large `yaw` in either direction?",
+      "options": [
+        "Softmax cannot output a probability above 0.5",
+        "One weight on `yaw` can only raise the score as yaw grows or as it shrinks, not both",
+        "Yaw is standardised, so its sign is lost",
+        "A single layer can only separate two classes"
+      ],
+      "answer": 1,
+      "explain": "With one layer, the score for `away` is a weight times yaw plus other terms, so it moves one way as yaw moves. A hidden layer with relu can build one unit that fires for a left turn and one for a right turn, and the next layer adds them. That is the reason for the 16 hidden units."
     }
   ]
 }

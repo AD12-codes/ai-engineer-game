@@ -1,82 +1,96 @@
-from challenge import (api_cost_per_1000, break_even_tickets_per_hour, route_triage,
-                       self_hosted_cost_per_1000)
+from challenge import Prediction, call_cost, compare, route
 
-TRIAGE = {"intent": "refund", "priority": "high", "product": None, "summary": "Wants a refund."}
+# id, hand label, student label, student confidence, teacher label
+SAMPLE = [
+    ("f01", "focused", "focused", 0.97, "focused"),
+    ("f02", "focused", "focused", 0.95, "focused"),
+    ("f03", "slouch", "slouch", 0.81, "focused"),
+    ("f04", "away", "away", 0.92, "away"),
+    ("f05", "absent", "absent", 0.99, "absent"),
+    ("f06", "down", "down", 0.88, "down"),
+    ("f07", "down", "focused", 0.74, "down"),
+    ("f08", "away", "away", 0.55, "away"),
+    ("f09", "slouch", "focused", 0.48, "slouch"),
+    ("f10", "down", "away", 0.41, "down"),
+]
 
 
-def backend(result):
-    """A fake backend that always returns `result` and counts its calls."""
-    def call(text):
-        call.texts.append(text)
-        return dict(result)
-    call.texts = []
-    return call
+def rows(input_tokens=1500, output_tokens=40):
+    return [{"hand": hand, "student": Prediction(label, confidence), "teacher": teacher,
+             "input_tokens": input_tokens, "output_tokens": output_tokens}
+            for _, hand, label, confidence, teacher in SAMPLE]
 
 
 def close(a, b):
-    return abs(a - b) < 1e-9
+    return abs(a - b) < 1e-6
 
 
-def test_small_model_answers_when_it_can():
-    """When tinyserve returns a triage, that is the answer, marked backend 'tinyserve', and the large model is never called."""
-    small, large = backend(TRIAGE | {"model": "tinyserve-triage"}), backend(TRIAGE | {"model": "large"})
-    got = route_triage("Refund me.", small, large)
-    assert got == TRIAGE | {"model": "tinyserve-triage", "backend": "tinyserve"}, f"got {got!r}"
-    assert large.texts == [], f"the large model costs money; it must not be called when the small one succeeded (called {len(large.texts)} times)"
+def test_a_sure_student_keeps_the_frame():
+    """Confidence 0.93 against the default threshold of 0.6: the student labels the frame."""
+    got = route(Prediction("focused", 0.93))
+    assert got == "student", f"expected 'student', got {got!r}"
 
 
-def test_falls_back_when_the_server_is_down():
-    """When tinyserve returns an error, the large model answers and the reason for the fallback is recorded."""
-    small = backend({"error": "tinyserve unavailable: ConnectError"})
-    large = backend(TRIAGE | {"model": "large"})
-    got = route_triage("Refund me.", small, large)
-    want = TRIAGE | {"model": "large", "backend": "large", "fallback_reason": "tinyserve unavailable: ConnectError"}
-    assert got == want, f"expected {want!r}, got {got!r}"
+def test_an_unsure_student_asks_the_teacher():
+    """Confidence 0.41 is below 0.6: the frame goes to the teacher."""
+    got = route(Prediction("slouch", 0.41))
+    assert got == "teacher", f"expected 'teacher', got {got!r}"
 
 
-def test_falls_back_on_an_invalid_reply_with_the_same_text():
-    """An invalid triage from tinyserve also falls back, and the large model gets the ticket unchanged."""
-    small = backend({"error": "tinyserve returned an invalid triage", "raw": "Sure!"})
-    large = backend(TRIAGE)
-    ticket = "hi, billed twice for PayLeaf.  pls fix"
-    got = route_triage(ticket, small, large)
-    assert got.get("backend") == "large", f"expected the large backend, got {got!r}"
-    assert got.get("fallback_reason") == "tinyserve returned an invalid triage", f"got {got!r}"
-    assert "raw" not in got and "error" not in got, f"the small model's error fields must not leak into a good answer, got {got!r}"
-    assert small.texts == [ticket] and large.texts == [ticket], f"both backends should see the ticket unchanged, got {small.texts!r} and {large.texts!r}"
+def test_exactly_the_threshold_is_sure_enough():
+    """A confidence equal to the threshold stays with the student, and a custom threshold is used."""
+    got = route(Prediction("away", 0.6))
+    assert got == "student", f"confidence 0.6 at threshold 0.6 should be 'student', got {got!r}"
+    got = route(Prediction("away", 0.7), threshold=0.8)
+    assert got == "teacher", f"confidence 0.7 at threshold 0.8 should be 'teacher', got {got!r}"
 
 
-def test_both_failing_is_one_honest_error():
-    """When both backends return errors, the result is a single error naming what was tried."""
-    got = route_triage("x", backend({"error": "tinyserve unavailable: ConnectError"}), backend({"error": "throttled"}))
-    assert got == {"error": "triage unavailable", "tried": ["tinyserve", "large"]}, f"got {got!r}"
+def test_one_call_is_priced_per_million_tokens():
+    """1,500 input tokens at $1 per million and 40 output tokens at $5 per million cost $0.0017."""
+    got = call_cost(1500, 40, 1.0, 5.0)
+    assert close(got, 0.0017), f"expected 0.0017 dollars, got {got!r} (did you divide by a million?)"
 
 
-def test_api_cost_per_1000():
-    """Pay-per-token: tokens times price per million, for 1,000 tickets."""
-    got = api_cost_per_1000(150, 40, 1.0, 5.0)
-    assert close(got, 0.35), f"150 in at $1/M plus 40 out at $5/M is $0.00035 a ticket, $0.35 per 1,000; got {got}"
-    got = api_cost_per_1000(2000, 100, 1.0, 5.0)
-    assert close(got, 2.5), f"lesson 22's check, $0.0025 a call, is $2.50 per 1,000; got {got}"
+def test_teacher_only_calls_for_every_frame():
+    """Teacher only: 9 of 10 agree with the hand labels, 7,200 calls an hour, $12.24."""
+    got = compare(rows(), 1.0, 5.0)["teacher"]
+    assert close(got["agreement"], 0.9), f"teacher agreement should be 0.9, got {got['agreement']!r}"
+    assert close(got["teacher_calls"], 7200), f"expected 7,200 calls an hour, got {got['teacher_calls']!r}"
+    assert close(got["cost"], 12.24), f"7,200 calls at $0.0017 is $12.24, got {got['cost']!r}"
 
 
-def test_self_hosted_cost_per_1000():
-    """Self-hosted: the hourly price spread over the tickets a busy machine handles in an hour."""
-    got = self_hosted_cost_per_1000(0.36, 2.0)
-    assert close(got, 0.2), f"2 s a ticket is 1,800 an hour; $0.36 / 1,800 x 1,000 = $0.20; got {got}"
-    got = self_hosted_cost_per_1000(0.2, 1.5)
-    assert close(got, 0.2 / 2400 * 1000), f"expected about 0.0833, got {got}"
+def test_student_only_costs_no_tokens():
+    """Student only: 7 of 10 agree, no teacher calls, no API cost."""
+    got = compare(rows(), 1.0, 5.0)["student"]
+    assert close(got["agreement"], 0.7), f"student agreement should be 0.7, got {got['agreement']!r}"
+    assert close(got["teacher_calls"], 0), f"expected 0 calls, got {got['teacher_calls']!r}"
+    assert close(got["cost"], 0), f"expected a cost of 0, got {got['cost']!r}"
 
 
-def test_break_even_volume():
-    """Break-even is the hourly volume at which the machine's price equals the API bill for those tickets."""
-    got = break_even_tickets_per_hour(0.35, 0.2, 1.5)
-    assert got is not None and abs(got - 571.4285714285714) < 1e-6, f"$0.20 an hour / $0.00035 a ticket is about 571.4 tickets an hour, got {got}"
-    got = break_even_tickets_per_hour(2.5, 0.36, 2.0)
-    assert got is not None and abs(got - 144.0) < 1e-6, f"expected 144 tickets an hour, got {got}"
+def test_routed_pays_only_for_unsure_frames():
+    """Routed at 0.6: three of ten frames go to the teacher, so 2,160 calls and $3.672 an hour, agreement 0.9."""
+    got = compare(rows(), 1.0, 5.0)["routed"]
+    assert close(got["teacher_calls"], 2160), f"3 of 10 frames routed is 2,160 calls an hour, got {got['teacher_calls']!r}"
+    assert close(got["cost"], 3.672), f"2,160 calls at $0.0017 is $3.672, got {got['cost']!r}"
+    assert close(got["agreement"], 0.9), (
+        f"routed agreement should be 0.9 (f07 is sure and wrong, so it is never sent), got {got['agreement']!r}")
 
 
-def test_break_even_can_be_out_of_reach():
-    """If the machine cannot process enough tickets in an hour to reach break-even, the answer is None."""
-    got = break_even_tickets_per_hour(0.35, 0.2, 9.0)
-    assert got is None, f"at 9 s a ticket the machine handles 400 an hour but needs about 571 to pay for itself; expected None, got {got}"
+def test_a_higher_threshold_buys_agreement():
+    """Routed at 0.8 also sends f07 to the teacher: agreement 1.0, 2,880 calls, $4.896."""
+    got = compare(rows(), 1.0, 5.0, threshold=0.8)["routed"]
+    assert close(got["agreement"], 1.0), f"expected agreement 1.0 at threshold 0.8, got {got['agreement']!r}"
+    assert close(got["teacher_calls"], 2880), f"expected 2,880 calls, got {got['teacher_calls']!r}"
+    assert close(got["cost"], 4.896), f"expected $4.896, got {got['cost']!r}"
+
+
+def test_cost_uses_each_rows_own_tokens():
+    """Rows differ in size: the routed cost adds up the tokens of the rows that were actually sent."""
+    data = rows()
+    for i, row in enumerate(data):
+        row["input_tokens"] = 1000 if i < 7 else 2000   # the three unsure rows are the big ones
+        row["output_tokens"] = 0
+    got = compare(data, 1.0, 5.0, frames_per_hour=10)
+    assert close(got["routed"]["cost"], 0.006), f"three calls of 2,000 tokens at $1 per million is $0.006, got {got['routed']['cost']!r}"
+    assert close(got["teacher"]["cost"], 0.013), f"7 x 1,000 + 3 x 2,000 tokens is $0.013, got {got['teacher']['cost']!r}"
+    assert close(got["routed"]["teacher_calls"], 3), f"with frames_per_hour=10 there are 3 calls, got {got['routed']['teacher_calls']!r}"

@@ -1,23 +1,22 @@
-def quantise(weights: list[float], bits: int) -> tuple[list[int], float]:
-    """Store floats as integers in -qmax..qmax plus one scale. qmax = 2 ** (bits - 1) - 1."""
-    qmax = 2 ** (bits - 1) - 1
-    largest = max(abs(w) for w in weights)
-    scale = largest / qmax if largest > 0 else 1.0
-    return [round(w / scale) for w in weights], scale
+"""Store a layer's weights as small whole numbers plus one scale."""
 
 
-def dequantise(ints: list[int], scale: float) -> list[float]:
-    """Turn the stored integers back into floats."""
-    return [q * scale for q in ints]
+def quantise_layer(w: list[list[float]], bits: int = 8) -> tuple[list[list[int]], float]:
+    """Symmetric: zero stays zero, the largest weight becomes +levels or -levels."""
+    levels = 2 ** (bits - 1) - 1  # 127 for int8
+    biggest = max(abs(v) for row in w for v in row)
+    scale = biggest / levels if biggest > 0 else 1.0
+    return [[round(v / scale) for v in row] for row in w], scale
 
 
-def max_error(weights: list[float], bits: int) -> float:
-    """The largest absolute difference between a weight and its quantised-then-dequantised value."""
-    ints, scale = quantise(weights, bits)
-    restored = dequantise(ints, scale)
-    return max(abs(w - r) for w, r in zip(weights, restored))
+def dequantise_layer(w_q: list[list[int]], scale: float) -> list[list[float]]:
+    """Each stored whole number times the scale."""
+    return [[q * scale for q in row] for row in w_q]
 
 
-def quantise_blocks(weights: list[float], bits: int, block_size: int) -> list[tuple[list[int], float]]:
-    """Quantise consecutive blocks separately, so each block gets its own scale."""
-    return [quantise(weights[i : i + block_size], bits) for i in range(0, len(weights), block_size)]
+def worst_error(w: list[list[float]], bits: int = 8) -> tuple[float, float]:
+    """(largest round-trip error, the bound scale / 2)."""
+    w_q, scale = quantise_layer(w, bits)
+    back = dequantise_layer(w_q, scale)
+    worst = max(abs(a - b) for row_a, row_b in zip(w, back) for a, b in zip(row_a, row_b))
+    return worst, scale / 2

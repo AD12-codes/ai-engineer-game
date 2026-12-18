@@ -1,0 +1,286 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 7 · A skeleton with FastAPI and Qdrant</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 7 · Week 2, day 7 · about 40 minutes</div>
+  <h1>A skeleton with FastAPI and Qdrant</h1>
+  <p class="lede">Project one starts today: <code>ragdocs</code>, a service that answers questions from a document collection and shows where each answer came from. First the frame: an API that answers, a vector database that runs, and a corpus worth asking about.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Client</span><i>→</i>
+  <span class="now">FastAPI app</span><i>→</i>
+  <span>Retrieve</span><i>→</i>
+  <span>Qdrant</span><i>→</i>
+  <span>Bedrock</span>
+</div>
+
+<p>In week 1 you searched 100 sentences from a Rust CLI. <code>ragdocs</code> does the same idea at real size: hundreds of documents, a database for the vectors, a language model that writes the answer. Every later lesson adds one box behind the API you create today, and in week 4 Rust takes over the slow boxes.</p>
+
+<p><strong>Your win today:</strong> <code>curl localhost:8000/health</code> prints <code>{"status":"ok"}</code>, a test proves it, Qdrant is running in Docker, and you have chosen your corpus.</p>
+
+<h2>1. Pick a corpus you can be questioned on</h2>
+
+<p>The corpus decides how convincing the project looks in an interview. Choose one that is public, has at least 200 documents, mixes PDF and HTML, and has questions with checkable answers. The default in these lessons is Reserve Bank of India circulars and master directions: dated, numbered, full of limits and deadlines. Tax circulars, court judgments, or the documentation of a large open source project work as well. The code stays the same whatever you pick.</p>
+
+<p>Downloads go in <code>data/raw/</code>, with one line per file in <code>data/raw/manifest.jsonl</code>. The manifest is where the citation URL comes from later, so write it at download time:</p>
+
+<pre><code>{"file": "kyc-2016.pdf", "title": "Master Direction - Know Your Customer", "source": "https://...", "date": "2016-02-25"}</code></pre>
+
+<h2>2. FastAPI is Express with the types switched on</h2>
+
+<p>A route in FastAPI is a function with a decorator on top. A decorator (<code>@something</code>) wraps the function below it; here it registers the function as the handler for a path. Whatever the function returns is sent as JSON.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (Express)</span>
+<pre><code>const app = express();
+
+app.get("/health", (req, res) =&gt; {
+  res.json({ status: "ok" });
+});</code></pre></div>
+<div><span class="cap">Python (FastAPI)</span>
+<pre><code>app = FastAPI()
+
+@app.get("/health")
+def health() -&gt; dict[str, str]:
+    return {"status": "ok"}</code></pre></div>
+</div>
+
+<p>The larger difference shows up when a route takes a body. In Express, <code>req.body</code> is <code>any</code> until you validate it yourself. In FastAPI you declare the body's type as a parameter, and the framework reads the JSON, validates it, and answers with an error that names the bad field if it does not fit (<a href="https://fastapi.tiangolo.com/tutorial/body/">FastAPI: Request Body</a>). It also serves interactive API docs at <code>/docs</code>, generated from the same types.</p>
+
+<h2>3. pydantic is zod, but the class is the schema</h2>
+
+<p>TypeScript types are erased at run time, which is why you add zod at the edges. Python type hints, which you have used since lesson 2, are also ignored at run time. pydantic is the library that reads them and enforces them: you write one class, and it is both the static type and the run-time validator.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript (zod)</span>
+<pre><code>const Document = z.object({
+  doc_id: z.string(),
+  date: z.string().nullable().default(null),
+});
+type Document = z.infer&lt;typeof Document&gt;;
+
+Document.parse(data);</code></pre></div>
+<div><span class="cap">Python (pydantic)</span>
+<pre><code>class Document(BaseModel):
+    doc_id: str
+    date: str | None = None
+
+
+
+Document.model_validate(data)</code></pre></div>
+</div>
+
+<p><code>str | None</code> is Python's union type, the same as <code>string | null</code>. A field with <code>= None</code> after it is optional; one without a default is required. The pydantic docs put the contract in one line: "Pydantic guarantees the types and constraints of the output, not the input data" (<a href="https://pydantic.dev/docs/validation/latest/concepts/models/">pydantic: Models</a>). So once you hold a <code>Document</code>, every field has the type it claims.</p>
+
+<h2>Build it</h2>
+
+<p>Work inside <code>ai-engineer/</code>. Type the code. Versions I ran this with: Python 3.13, uv 0.11, fastapi 0.165, pydantic 2.14, qdrant-client 1.20, pytest 9.2.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create the project and its dependencies. <code>uv add</code> is <code>npm install</code>; <code>--dev</code> is <code>--save-dev</code>.</p>
+<pre><code>uv init ragdocs --python 3.13
+cd ragdocs
+rm main.py
+uv add "fastapi[standard]" qdrant-client
+uv add --dev pytest
+mkdir -p ragdocs tests data/raw data/clean
+touch ragdocs/__init__.py tests/__init__.py</code></pre>
+<p>The inner <code>ragdocs/</code> folder is the package: the code you import. An empty <code>__init__.py</code> marks a folder as importable, a little like an <code>index.ts</code> with nothing in it.</p>
+</li>
+
+<li>
+<p>Create <code>ragdocs/models.py</code> with the first model. This is the cleaned form of one source document.</p>
+<pre><code>class Document(BaseModel):
+    doc_id: str
+    title: str
+    source: str
+    date: str | None = None
+    text: str</code></pre>
+<p>Add <code>from pydantic import BaseModel</code> at the top. Now write the second model yourself, in the same file:</p>
+<ul>
+  <li><code>Chunk</code> is one searchable piece of a document.</li>
+  <li>Fields, all required strings: <code>chunk_id</code>, <code>doc_id</code>, <code>title</code>, <code>source</code>, <code>text</code>.</li>
+  <li>A chunk id will look like <code>kyc-2016#3</code>: the document id, a hash sign, the chunk number.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>class Chunk(BaseModel):
+    chunk_id: str  # f"{doc_id}#{n}"
+    doc_id: str
+    title: str
+    source: str
+    text: str</code></pre>
+<p>A chunk repeats the title and source of its document on purpose. Search returns chunks, and a citation needs both without a second lookup.</p>
+</details>
+</li>
+
+<li>
+<p>Create <code>ragdocs/api.py</code>.</p>
+<pre><code>from fastapi import FastAPI
+
+app = FastAPI(title="ragdocs")
+
+
+@app.get("/health")
+def health() -&gt; dict[str, str]:
+    return {"status": "ok"}</code></pre>
+<p>Start it. <code>uvicorn</code> is the server process that runs the app; <code>ragdocs.api:app</code> means "the variable <code>app</code> in the module <code>ragdocs/api.py</code>".</p>
+<pre><code>uv run uvicorn ragdocs.api:app --reload --port 8000</code></pre>
+<p>In a second terminal:</p>
+<pre><code>curl localhost:8000/health</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>{"status":"ok"}</code></pre>
+<p>Open <code>http://localhost:8000/docs</code> in a browser and run the same request from the generated page.</p>
+</li>
+
+<li>
+<p>Test it without a running server. Add this to the end of <code>pyproject.toml</code> so tests can import the package from the project folder:</p>
+<pre><code>[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]</code></pre>
+<p>Then create <code>tests/test_api.py</code>:</p>
+<pre><code>from fastapi.testclient import TestClient
+
+from ragdocs.api import app
+
+client = TestClient(app)
+
+
+def test_health():
+    response = client.get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok"}</code></pre>
+<p>pytest is Jest with less ceremony: any function named <code>test_*</code> in a file named <code>test_*.py</code> is a test, and a plain <code>assert</code> replaces <code>expect(...).toBe(...)</code>. <code>TestClient</code> plays the part of supertest: it calls the app in-process (<a href="https://fastapi.tiangolo.com/tutorial/testing/">FastAPI: Testing</a>).</p>
+<pre><code>uv run pytest -q</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>1 passed in 0.17s</code></pre>
+</li>
+
+<li>
+<p>Run Qdrant. Create <code>docker-compose.yml</code>:</p>
+<pre><code>services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+
+volumes:
+  qdrant_data:</code></pre>
+<pre><code>docker compose up -d
+curl localhost:6333/collections</code></pre>
+<p>I could not run Docker on the machine these lessons were written on, so there is no pasted output here. You should get a small JSON object whose result holds an empty list of collections, and a web dashboard at <code>http://localhost:6333/dashboard</code>. The named volume keeps your vectors when the container restarts. Once it works, replace <code>latest</code> with the exact version tag you pulled, so a later pull cannot change the database under you.</p>
+</li>
+
+<li>
+<p>Create <code>.env.example</code> (committed) and copy it to <code>.env</code> (never committed). Fill <code>.env</code> with the region and the working model id you wrote into <code>toolbox.md</code> in <a href="0001-set-up-the-toolbox.html">lesson 1</a>.</p>
+<pre><code>AWS_REGION=us-east-1
+BEDROCK_MODEL_ID=
+QDRANT_URL=http://localhost:6333
+ASK_MODE=vector</code></pre>
+<p>Add these lines to <code>.gitignore</code>: <code>.env</code>, <code>data/raw/</code>, <code>data/clean/</code>, <code>logs/</code>.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>pydantic will turn the string <code>"5"</code> into the number 5 for an <code>int</code> field. So what does it do with a number where a string is declared? <strong>Before you run this,</strong> decide: does <code>doc.doc_id</code> become <code>"2016"</code>, stay <code>2016</code>, or does the line fail?</p>
+
+<pre><code>uv run python -c '
+from ragdocs.models import Document
+doc = Document(doc_id=2016, title="KYC Direction", source="https://example.com/kyc", text="...")
+print(doc)'</code></pre>
+
+<details>
+<summary>Then run it and compare</summary>
+<pre class="err"><code>pydantic_core._pydantic_core.ValidationError: 1 validation error for Document
+doc_id
+  Input should be a valid string [type=string_type, input_value=2016, input_type=int]</code></pre>
+<p>It fails. pydantic converts only where nothing is lost and the intent is clear, and a number arriving as an id is more likely a bug than a string in disguise. The full rules are in the <a href="https://pydantic.dev/docs/validation/latest/concepts/conversion_table/">conversion table</a>. Inside a FastAPI route the same error becomes an HTTP 422 response with this message in the body, which is what <code>zod.parse</code> plus your own error handler would give you in Express.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<p>Close the editor and answer from memory.</p>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>A FastAPI route declares its body as a pydantic model. A client posts JSON with a field of the wrong type. What happens?</p>
+    <button>Handler runs with raw JSON</button>
+    <button>Client gets a 422 response</button>
+    <button>Server crashes with a traceback</button>
+    <button>Field is silently set None</button>
+    <p class="explain">FastAPI validates the body against the model before your function runs, and replies with 422 and the name of the bad field.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>In a pydantic model, what does <code>date: str | None = None</code> declare?</p>
+    <button>A required string field</button>
+    <button>A required nullable field</button>
+    <button>An optional number field</button>
+    <button>An optional nullable string</button>
+    <p class="explain">The union allows a string or <code>None</code>; the default makes the field optional. Without <code>= None</code> it would be required even though it may be null.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>What does <code>ragdocs.api:app</code> tell uvicorn?</p>
+    <button>Module path, then variable name</button>
+    <button>Package name, then port number</button>
+    <button>Folder path, then route prefix</button>
+    <button>Host name, then app title</button>
+    <p class="explain">Left of the colon is the importable module <code>ragdocs/api.py</code>; right of it is the variable that holds the FastAPI instance.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 2: how many numbers are in one vector from <code>BAAI/bge-small-en-v1.5</code>?</p>
+    <button>128</button>
+    <button>256</button>
+    <button>384</button>
+    <button>768</button>
+    <p class="explain">384. This comes back from <a href="0002-embed-a-hundred-sentences.html">lesson 2</a> because the Qdrant collection you create in lesson 10 must be declared with exactly that size.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Decide the corpus and write two sentences in <code>README.md</code> on why you chose it and who would ask questions of it.</li>
+  <li>Write <code>scripts/download.py</code> that fetches at least 200 documents into <code>data/raw/</code> and appends one manifest line per file. Use <code>httpx</code> (already installed with FastAPI), wait a second between requests, and skip files you already have so the script can be re-run.</li>
+  <li>Check the mix: <code>ls data/raw | sed 's/.*\.//' | sort | uniq -c</code> should show both <code>pdf</code> and <code>html</code>.</li>
+  <li>Commit the skeleton and push it to GitHub (<code>uv init</code> already created the repository). Raw data stays out of git.</li>
+  <li><strong>Done when:</strong> the health test passes, Qdrant answers on port 6333, and <code>wc -l data/raw/manifest.jsonl</code> prints 200 or more.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is the FastAPI tutorial, from <a href="https://fastapi.tiangolo.com/tutorial/first-steps/">First Steps</a> to <a href="https://fastapi.tiangolo.com/tutorial/body/">Request Body</a>. Read those two pages and skip the rest for now.</p>
+
+<p>Keep the <a href="../reference/rag-cheatsheet.html">RAG cheat sheet</a> open from today; it holds every contract in this project. For syntax, use <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If a line here is unclear, an error makes no sense, or you want to know why Python does it this way, ask in the chat. When you finish, tell me which corpus you picked and how many files you have. Next is <a href="0008-ingest-pdf-and-html.html">lesson 8: turn the raw PDF and HTML files into clean documents</a>.</p>
+  <p><button class="mark-done" data-lesson="0007">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

@@ -1,102 +1,113 @@
 {
-  "title": "Route the agent to your model",
-  "summary": "Give opsagent a triage_ticket tool backed by your fine-tuned model in tinyserve, make every failure a value the agent can read, and compare the small and large backends on quality, latency and cost.",
+  "title": "Nod looks before it listens",
+  "summary": "Mirror's small model becomes a gate in front of Nod's microphone and a router in front of the large model, and a table compares one hour of teacher-only, student-only and routed labelling.",
   "concepts": [
-    "a small model as a tool",
-    "errors as values",
-    "validating model output",
-    "a contract across repos",
-    "fallback and routing",
-    "cost per 1,000 tickets"
+    "a small model as a gate",
+    "state machine driven by timestamps",
+    "errors as values across two repos",
+    "failing closed, with a fallback",
+    "routing by confidence",
+    "the cost table"
   ],
   "challenges": [
     {
       "id": "c1",
       "kind": "python",
-      "title": "Write the triage_ticket tool",
+      "title": "Open when you look, close when you leave",
       "hints": [
-        "`validate_triage`: `data = json.loads(raw.strip())` already raises a `ValueError` for prose. Then one `if ...: raise ValueError(...)` per rule. Check `isinstance(data, dict)` first, and compare `set(data)` with the set of the four key names to catch missing and extra keys together.",
-        "`triage_ticket` has two `try` blocks. The first wraps the `post(...)` call and the line `raw = body[\"choices\"][0][\"message\"][\"content\"]`, and ends in `except (HTTPError, KeyError, IndexError) as exc:` returning `{\"error\": f\"tinyserve unavailable: {type(exc).__name__}\"}`.",
-        "The second `try` is `triage = validate_triage(raw)` with `except ValueError:` returning `{\"error\": \"tinyserve returned an invalid triage\", \"raw\": raw[:200]}`. On success: `usage = body.get(\"usage\", {})` and `return triage | {\"model\": TINYSERVE_MODEL, \"input_tokens\": usage.get(\"prompt_tokens\", 0), \"output_tokens\": usage.get(\"completion_tokens\", 0)}`."
-      ]
+        "At any moment only one flip is possible: a closed gate can open, an open gate can close. So one extra attribute is enough: the time at which the current run of readings that **disagree** with the gate began, or `None` when there is no such run.",
+        "Work out `focused = state == \"focused\"`. If `focused == self.is_open` the reading agrees with the gate: set your timestamp to `None`. Otherwise, if the timestamp is `None`, set it to `t`; then compare `(t - self.since) * 1000` with `close_after_ms` when open, or `open_after_ms` when closed.",
+        "When the limit is reached: `self.is_open = not self.is_open` and `self.since = None`, so the next run starts from zero. The last line is `return \"open\" if self.is_open else \"closed\"`."
+      ],
+      "lab": {
+        "instrument": "face",
+        "entry": "lab_step",
+        "title": "Open the gate with your own head",
+        "intro": "Your gate now runs on your camera. A simple rule on three face landmarks says whether your head points at the camera, and your AttentionGate decides whether Nod's microphone would be open.",
+        "steps": [
+          { "prompt": "Look straight at the camera and keep your head still.", "seconds": 5, "rule": { "within": "open", "seconds": 3 } },
+          { "prompt": "Keep looking at the camera. Once, glance to one side for about a second, then look back.", "seconds": 6, "rule": { "mostly": "open", "min": 0.7 } },
+          { "prompt": "Turn your head well to one side, as if reading the wall, and stay there until the step ends.", "seconds": 8, "rule": { "eventually": "closed" } }
+        ]
+      }
     },
     {
       "id": "c2",
       "kind": "python",
-      "title": "Fall back, then count the cost",
+      "title": "Route by confidence and cost the hour",
       "hints": [
-        "A backend failed if its result has an `\"error\"` key: `if \"error\" not in first:`. Add keys without changing the original with `first | {\"backend\": \"tinyserve\"}`. Only call `large(text)` after that check has failed.",
-        "The cost of one ticket on the API is `(input_tokens * input_price + output_tokens * output_price) / 1_000_000`; multiply by 1000. A busy machine handles `3600 / seconds_per_ticket` tickets an hour, so its cost per 1,000 is `machine_price_per_hour / tickets_per_hour * 1000`.",
-        "Break-even: `needed = machine_price_per_hour / (api_per_1000 / 1000)` and `capacity = 3600 / seconds_per_ticket`. Return `needed if needed <= capacity else None`."
+        "`route` is one comparison: `\"student\" if prediction.confidence >= threshold else \"teacher\"`. `call_cost` is `(input_tokens * input_price + output_tokens * output_price) / 1_000_000`.",
+        "The three ways differ only in who labels each row. Write one helper that takes a function `who_labels(row)` and loops over the rows: when it says `\"student\"`, compare `row[\"student\"].label` with `row[\"hand\"]`; otherwise compare `row[\"teacher\"]`, count one call and add that row's `call_cost`.",
+        "Scale at the end: `per_frame = frames_per_hour / len(rows)`, then return `{\"agreement\": agree / len(rows), \"teacher_calls\": calls * per_frame, \"cost\": dollars * per_frame}`. Call the helper with `lambda row: \"teacher\"`, `lambda row: \"student\"` and `lambda row: route(row[\"student\"], threshold)`."
       ]
     }
   ],
   "exam": [
     {
-      "q": "A colleague writes the tool like this. The server is running and healthy, yet every call returns `{\"error\": \"unavailable\"}`. What is the most likely cause, given this code?\n\n```python\ntry:\n    response = client.post(\"/v1/chat/completions\", json=body)\n    response.raise_for_status()\n    raw = respnse.json()[\"choices\"][0][\"message\"][\"content\"]\nexcept:\n    return {\"error\": \"unavailable\"}\n```",
+      "q": "The gate opens after 500 ms of `focused` and closes after 2,000 ms of anything else.\n\n```python\ngate = AttentionGate()\nfor t, state in [(0.0, \"focused\"), (0.3, \"focused\"), (0.4, \"away\"),\n                 (0.6, \"focused\"), (1.0, \"focused\"), (1.2, \"focused\")]:\n    print(t, gate.feed(t, state))\n```\n\nAt which reading does it first print `open`?",
       "options": [
-        "`raise_for_status()` raises on every response, including a 200",
-        "`client.post` cannot send a `json=` body without an explicit content type",
-        "A `try` block may not contain more than one statement that can fail",
-        "The bare `except:` swallows the `NameError` from the typo `respnse`, so a bug looks like an outage"
+        "At 0.6, because more than 500 ms have passed since the first focused reading at 0.0",
+        "At 1.0, because by then four of the five readings so far were focused",
+        "At 1.2, because the unbroken run began at 0.6 and reaches 500 ms only then",
+        "Never, because an away reading in the first second keeps this gate closed"
       ],
-      "answer": 3,
-      "explain": "A bare `except:` catches everything, including the `NameError` raised by the misspelt name, and reports it as a server problem. Listing the expected types, `except (httpx.HTTPError, KeyError, IndexError, ValueError)`, lets a real bug surface the first time the code runs. `raise_for_status()` only raises for 4xx and 5xx responses, `json=` sets the content type itself, and a `try` block can hold any number of statements."
+      "answer": 2,
+      "explain": "The `away` at 0.4 agrees with a closed gate, so it cancels the pending run. A new run starts at the next focused reading, 0.6. At 1.0 it is 400 ms old, at 1.2 it is 600 ms old, so the gate opens there. Measuring from 0.0 ignores the break, and counting how many readings were focused is the frame-counting habit the lesson warns against: the gate measures unbroken time."
     },
     {
-      "q": "The agent's step log shows the tool failing on this line:\n\n```python\nbody = response.json()\nintent = body[\"choices\"][0][\"message\"][\"content\"][\"intent\"]\n```\n\n```\nTypeError: string indices must be integers, not 'str'\n```\n\nThe server's response is a normal chat completion. What is wrong?",
+      "q": "The gate opens after 500 ms and closes after 2,000 ms. Why are the two delays so different?",
       "options": [
-        "`content` is a string holding JSON; parse and validate it before reading `intent`",
-        "`choices` is a dict keyed by strings, so `[0]` is the wrong kind of index for it",
-        "`response.json()` returns a string, so `body` must be passed to `json.loads` first",
-        "The model returned `null` for `intent`, and in Python `None` cannot be indexed"
+        "The two mistakes cost different amounts: closing early cuts a sentence off, opening late loses half a second",
+        "Mirror needs 2,000 ms to fill its window of 15 frames, so a shorter closing delay could not be measured",
+        "Closing is slower because the browser needs about two seconds to release the microphone stream",
+        "There is no reason: both numbers are defaults picked so that the tests use round figures"
       ],
       "answer": 0,
-      "explain": "`response.json()` parses the HTTP body once, but the model's reply inside it is still text: `content` is a `str` that happens to hold `{\"intent\": ...}`. Indexing a string with `\"intent\"` gives exactly this `TypeError`. The tool must run `Triage.model_validate_json(raw)` (or `json.loads` plus checks) on it. In a chat completion `choices` is a list, and `response.json()` already returns a dict. A `null` intent would fail validation; it would not produce this error."
+      "explain": "A delay is chosen by asking what the wrong decision costs. If the gate closes on a glance at your notes, Nod loses the end of your sentence, so closing waits two seconds. If it opens a little late, you lose half a second once and learn to look first. Mirror's smoothing window is a separate mechanism inside Mirror, and nothing in the browser sets these numbers."
     },
     {
-      "q": "tinyserve replies to one ticket with prose instead of JSON. A teammate proposes wrapping the call in a loop that retries up to three times. The request uses `temperature: 0`. What is the best response?",
+      "q": "The comparison script prints this for a sample of hand-labelled frames:\n\n```\n                 agreement  teacher calls/h     $/h\nteacher only           90%            7,200   12.24\nstudent only           70%                0    0.00\nrouted at 0.6          90%            2,160    3.67\nrouted at 0.8         100%            2,880    4.90\n```\n\nA colleague says: \"A routed frame is labelled by the teacher, so routing always gives exactly the teacher's quality.\" What is the right correction?",
       "options": [
-        "Good idea: small models are random, so one of three attempts will usually be valid",
-        "Good idea, but raise `max_tokens` on each retry so the JSON has room to finish",
-        "It will not help: at temperature 0 the same input gives the same output again",
-        "It will not help: the Rust server caches replies, so a retry never reaches the model"
-      ],
-      "answer": 2,
-      "explain": "With temperature 0 generation is deterministic for the same prompt, so three retries cost three times the latency and return the same prose. The tool returns `{\"error\": \"tinyserve returned an invalid triage\", \"raw\": ...}` and the agent can fall back or tell the user. A retry is reasonable for a different failure, a server that is briefly unreachable. Nothing in tinyserve caches replies, and a prose reply is not a length problem."
-    },
-    {
-      "q": "A machine costs $0.36 an hour and your model takes 2 seconds per ticket, so at full load it costs $0.20 per 1,000 tickets. In practice only 180 tickets arrive each hour. What does self-hosting really cost per 1,000 tickets at that volume?",
-      "options": [
-        "$0.02, because the machine is only one tenth busy",
-        "$2.00, because the same hourly price is spread over one tenth of the tickets",
-        "$0.20, because cost per ticket depends only on seconds per ticket",
-        "$0.36, because the hourly price is the price per 1,000 tickets"
-      ],
-      "answer": 1,
-      "explain": "You pay for the machine by the hour whether it works or idles: $0.36 ÷ 180 tickets × 1,000 = $2.00. The $0.20 figure assumes 1,800 tickets an hour (3,600 ÷ 2). This is why a self-hosted small model is cheaper per ticket only when volume keeps the machine busy, and why a cost comparison has to state the volume it assumes. A pay-per-token model has no such effect: its price per ticket is the same at any volume."
-    },
-    {
-      "q": "Someone tidies up `SYSTEM_PROMPT` in the opsagent repo: same meaning, shorter wording. tinyserve's copy is unchanged. Nothing crashes. What should you expect, and what would have caught it?",
-      "options": [
-        "No change; the Rust server swaps any system prompt for the trained one",
-        "A 400 from tinyserve, which compares the prompt with the model card's",
-        "Faster replies, since a shorter prompt means fewer output tokens; a load test",
-        "More invalid or wrong triages; a test that pins the copy to tinyserve's text"
+        "They are right, and the 100% row shows a bug: routed agreement cannot differ from the teacher's",
+        "They are right about quality; the table only shows that a higher threshold wastes money",
+        "They are wrong: routed rows are cheaper only because the script leaves out the student's tokens",
+        "They are wrong: only unsure frames reach the teacher, so routed agreement is its own measurement"
       ],
       "answer": 3,
-      "explain": "Fine-tuning tied the model's behaviour to one exact system prompt. A paraphrase moves it back towards base-model behaviour, which shows up as a lower valid-JSON rate and worse intent accuracy, not as an error. The server passes on whatever messages it is given and checks nothing. Because the two repos cannot import from each other, the contract is copied, and a test that fails when the copies differ is what makes copying acceptable. A shorter prompt reduces input tokens, not output tokens."
+      "explain": "Routing sends a frame to the teacher only when the student's confidence is below the threshold. A frame the student is sure about keeps the student's label, right or wrong. So routed agreement can be lower than the teacher's (sure and wrong frames slip through) or higher (the student is right where the teacher is not, as in the 0.8 row). You measure it; you do not assume it. The student uses no tokens at all, so nothing is left out of the cost."
     },
     {
-      "q": "Your fine-tuned model scores well on triage. Why does the lesson make it a **tool** the agent's large model can call, and not the agent's own model?",
+      "q": "Mirror's server crashes while Nod is running. Which behaviour does the lesson choose, and why?",
       "options": [
-        "A fine-tuned model cannot be served over an OpenAI-compatible API",
-        "Bedrock refuses to run an agent loop unless a Bedrock model controls it",
-        "It is good at one narrow task and poor at the rest, including planning",
-        "Tools run on the GPU while the agent loop runs on the CPU, so this is faster"
+        "The gate keeps its last state, because the last reading is the best estimate there is",
+        "Unknown counts as not looking, so the gate closes after its delay, and hold-to-talk still works",
+        "The gate opens and stays open, because an assistant that cannot hear is the worse failure",
+        "Nod stops with an error, because running without the attention check would be unsafe"
+      ],
+      "answer": 1,
+      "explain": "A silent or broken Mirror is fed to the gate as `None`, which is \"anything else\", so the gate closes like it does when you look away. A microphone that opens by itself because a safety part crashed is the worse failure, so the gate fails closed. Nod must not stop either: the dependency being down is a value Nod reads, the hold-to-talk button bypasses the gate, and Nod says once that it cannot see you. Keeping the last state would leave the microphone open for ever."
+    },
+    {
+      "q": "```python\ndef classify(prediction, jpeg, teacher, threshold=0.6):\n    if route(prediction, threshold) == \"student\":\n        return {\"label\": prediction.label, \"source\": \"student\"}\n    try:\n        return {\"label\": teacher(jpeg), \"source\": \"teacher\"}\n    except Exception as exc:\n        return {\"label\": prediction.label, \"source\": \"student\",\n                \"error\": f\"teacher unavailable: {type(exc).__name__}\"}\n```\n\nThe student says `slouch` with confidence 0.4, and the teacher call raises `TimeoutError`. What does the caller get?",
+      "options": [
+        "A dict with label `slouch`, source `student` and the error `teacher unavailable: TimeoutError`",
+        "A `TimeoutError` raised out of `classify`, which the caller has to catch itself",
+        "A dict with label `None`, source `teacher` and the error `teacher unavailable: TimeoutError`",
+        "A dict with label `slouch` and source `student`, with no sign that anything failed"
+      ],
+      "answer": 0,
+      "explain": "0.4 is below the threshold, so the teacher is asked. Its exception is caught and turned into a value: the student's label is kept, because a slightly worse label is better than none, and the `error` key records what happened so a log or a trace can show it. Nothing is raised, which is the point of errors as values: the caller's loop keeps running. Dropping the `error` key would hide the outage, and in a TypeScript `catch` you would return the same kind of object."
+    },
+    {
+      "q": "From lesson 37. The gate reads the `stable` field of Mirror's reply `{\"seq\", \"label\", \"confidence\", \"stable\"}`, not `label`. Why?",
+      "options": [
+        "`label` is sent only on every fifteenth frame, so most replies would give the gate nothing",
+        "`stable` is the teacher's answer, which is more accurate than the student's `label`",
+        "`stable` is a majority over recent frames, so one misread frame does not restart the gate's count",
+        "`label` is a class number and `stable` is a string, and the gate compares strings"
       ],
       "answer": 2,
-      "explain": "A 1.5B model trained to emit one JSON shape cannot plan steps, choose tools or talk to the user. So the large model keeps orchestration and hands the one narrow, high-volume job to the specialist through a single HTTP call, the simplest way to combine them. Your Rust server does serve it over an OpenAI-shaped API; that is what the tool calls. The loop is your own code and is not tied to who hosts the model."
+      "explain": "`label` is the student's answer for one frame and it flickers. `stable` is the majority label over the last 15 frames and changes only when a new label holds the majority. The gate needs 500 ms of unbroken `focused` to open, so a single frame misread as `down` would cancel the run every time. Both fields are strings, both come from the student, and both are in every reply."
     }
   ]
 }

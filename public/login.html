@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Sign in · AI Engineer: the game</title>
+<link rel="icon" href="/art/favicon.svg">
+<link rel="stylesheet" href="/theme.css">
+<link rel="stylesheet" href="/app.css">
+<style>
+  .signin { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
+  .signin .panel { width: min(400px, 100%); text-align: center; margin: 0; }
+  .signin img { width: 120px; height: auto; }
+  .signin h1 { font-family: var(--font-heading); font-size: 28px; margin: 8px 0 4px; }
+  .signin label { display: block; text-align: left; font-weight: 700; font-size: 14px; margin: 18px 0 6px; }
+  .signin input { width: 100%; box-sizing: border-box; padding: 11px 12px; border-radius: 9px; border: 2px solid var(--input); background: var(--background); color: var(--foreground); font: inherit; }
+  .signin input:focus-visible { outline: 3px solid var(--ring); outline-offset: 1px; }
+  .signin .btn { width: 100%; margin-top: 16px; padding: 11px 14px; font-size: 15px; cursor: pointer; }
+  .signin .note { color: var(--destructive); font-weight: 700; margin: 14px 0 0; }
+</style>
+</head>
+<body>
+<main class="signin">
+  <form class="panel" method="post" action="/login">
+    <img src="/art/twelve-working.svg" alt="">
+    <h1>AI Engineer</h1>
+    <p class="muted">The 90-day game. Sign in to carry on.</p>
+    __NOTE__
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
+    <button class="btn primary" type="submit">Sign in</button>
+  </form>
+</main>
+</body>
+</html>

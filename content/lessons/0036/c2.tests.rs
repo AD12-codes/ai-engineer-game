@@ -2,104 +2,84 @@
 mod tests {
     use super::*;
 
-    fn close(got: f32, want: f32) -> bool {
-        (got - want).abs() < 1e-4
+    /// Twelve features with the two the fake reads: yaw (index 0) and face_seen (index 11).
+    fn frame(yaw: f32, face_seen: f32) -> Vec<f32> {
+        vec![yaw, 0.4, 0.0, 0.1, 0.1, 0.02, 0.15, 0.0, 0.85, 0.85, 0.3, face_seen]
     }
 
-    fn all_close(got: &[f32], want: &[f32]) -> bool {
-        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| close(*g, *w))
-    }
-
-    /// softmax(&[1, 2, 3], 1.0) is about [0.0900, 0.2447, 0.6652].
+    /// A face looking straight ahead is "focused" with confidence 0.9.
     #[test]
-    fn softmax_known_values() {
-        let got = softmax(&[1.0, 2.0, 3.0], 1.0);
-        assert!(all_close(&got, &[0.09003, 0.24473, 0.66524]), "expected about [0.0900, 0.2447, 0.6652], got {got:?}");
+    fn fake_says_focused_for_a_straight_face() {
+        let p = FakeClassifier.predict(&frame(0.02, 1.0));
+        assert_eq!(p.label, "focused", "yaw 0.02 with a face should be focused");
+        assert!((p.confidence - 0.9).abs() < 1e-6, "confidence was {}, expected 0.9", p.confidence);
     }
 
-    /// The probabilities add up to 1 and equal scores get equal shares.
+    /// A head turned either way (yaw beyond 0.25 in size) is "away".
     #[test]
-    fn softmax_sums_to_one() {
-        let got = softmax(&[0.3, -1.2, 4.0, 2.2, 0.0], 0.7);
-        let sum: f32 = got.iter().sum();
-        assert!(close(sum, 1.0), "probabilities must add up to 1, they add up to {sum}");
-        let even = softmax(&[2.0, 2.0, 2.0, 2.0], 1.0);
-        assert!(all_close(&even, &[0.25, 0.25, 0.25, 0.25]), "four equal scores should each get 0.25, got {even:?}");
+    fn fake_says_away_for_a_turned_head_either_side() {
+        assert_eq!(FakeClassifier.predict(&frame(0.4, 1.0)).label, "away", "yaw 0.4");
+        assert_eq!(FakeClassifier.predict(&frame(-0.4, 1.0)).label, "away", "yaw -0.4: use the absolute value");
+        assert_eq!(FakeClassifier.predict(&frame(0.25, 1.0)).label, "focused", "exactly 0.25 is not beyond 0.25");
     }
 
-    /// Temperature divides the logits: [1, 2, 3] at 0.5 is the same as [2, 4, 6] at 1.0.
+    /// No face means "absent", whatever the other numbers say: that rule comes first.
     #[test]
-    fn softmax_temperature_divides_the_logits() {
-        let sharp = softmax(&[1.0, 2.0, 3.0], 0.5);
-        assert!(all_close(&sharp, &[0.01588, 0.11731, 0.86681]), "expected about [0.0159, 0.1173, 0.8668], got {sharp:?}");
-        let same = softmax(&[2.0, 4.0, 6.0], 1.0);
-        assert!(all_close(&sharp, &same), "dividing by 0.5 doubles every logit: {sharp:?} should equal {same:?}");
+    fn fake_checks_face_seen_first() {
+        assert_eq!(FakeClassifier.predict(&frame(0.0, 0.0)).label, "absent");
+        assert_eq!(FakeClassifier.predict(&frame(0.9, 0.0)).label, "absent", "a big yaw with no face is still absent");
     }
 
-    /// A low temperature sharpens the distribution and a high one flattens it.
+    /// probs has five values in LABELS order: 0.9 for the chosen label, 0.025 for the others.
     #[test]
-    fn softmax_temperature_sharpens_or_flattens() {
-        let cold = softmax(&[2.0, 1.0, 0.0], 0.1);
-        assert!(cold[0] > 0.999, "at temperature 0.1 the top token should take almost everything, got {cold:?}");
-        let hot = softmax(&[2.0, 1.0, 0.0], 100.0);
-        assert!(all_close(&hot, &[0.33668, 0.33333, 0.32998]), "at temperature 100 the three should be nearly equal, got {hot:?}");
+    fn fake_probs_follow_the_label_order() {
+        let p = FakeClassifier.predict(&frame(0.4, 1.0));
+        let want = [0.025, 0.9, 0.025, 0.025, 0.025];
+        assert_eq!(p.probs.len(), 5, "probs needs one value per label, got {:?}", p.probs);
+        assert!(p.probs.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6), "probs for \"away\" were {:?}, expected {want:?}", p.probs);
     }
 
-    /// Large logits do not overflow: [1000, 1001, 1002] gives the same answer as [1, 2, 3].
+    /// Stuck ignores the frame: always its label, confidence 1.0 and one-hot probs.
     #[test]
-    fn softmax_survives_large_logits() {
-        let got = softmax(&[1000.0, 1001.0, 1002.0], 1.0);
-        assert!(
-            got.iter().all(|p| p.is_finite()),
-            "got {got:?}: exp(1000) overflows f32, so subtract the largest logit before calling exp"
-        );
-        assert!(all_close(&got, &[0.09003, 0.24473, 0.66524]), "expected about [0.0900, 0.2447, 0.6652], got {got:?}");
-    }
-
-    /// sample walks the running total: with [0.1, 0.2, 0.7], u = 0.05 is 0, 0.25 is 1, 0.31 and 0.99 are 2.
-    #[test]
-    fn sample_uses_the_running_total() {
-        let probs = [0.1, 0.2, 0.7];
-        assert_eq!(sample(&probs, 0.05), 0, "u = 0.05 falls in the first 10% of the line");
-        assert_eq!(sample(&probs, 0.25), 1, "u = 0.25 falls between 0.1 and 0.3, which belongs to index 1");
-        assert_eq!(sample(&probs, 0.31), 2, "u = 0.31 is past 0.3, so index 2");
-        assert_eq!(sample(&probs, 0.99), 2, "u = 0.99 is in the last 70% of the line");
-    }
-
-    /// A token with probability 0 is never chosen, and a total that falls short of u gives the last index.
-    #[test]
-    fn sample_edge_cases() {
-        assert_eq!(sample(&[0.0, 1.0], 0.0), 1, "index 0 has probability 0; a running total of 0 is not greater than u = 0");
-        assert_eq!(sample(&[0.5, 0.0, 0.5], 0.5), 2, "the running total passes 0.5 only at index 2");
-        assert_eq!(sample(&[0.3, 0.3, 0.3], 0.95), 2, "these add up to 0.9, below u; fall back to the last index");
-    }
-
-    /// At temperature 0 pick is greedy and ignores the random number.
-    #[test]
-    fn pick_is_greedy_at_zero() {
-        let logits = [1.0, 2.0, 3.0];
-        for u in [0.0, 0.01, 0.5, 0.999] {
-            let got = pick(&logits, 0.0, u);
-            assert_eq!(got, 2, "temperature 0 must always give the top token (2), but u = {u} gave {got}");
+    fn stuck_always_gives_its_label() {
+        let s = Stuck { label: "slouch".to_string() };
+        for f in [frame(0.0, 1.0), frame(0.9, 1.0), frame(0.0, 0.0)] {
+            let p = s.predict(&f);
+            assert_eq!(p.label, "slouch");
+            assert_eq!(p.probs, vec![0.0, 0.0, 0.0, 1.0, 0.0], "\"slouch\" is index 3 of LABELS");
+            assert!((p.confidence - 1.0).abs() < 1e-6, "confidence was {}", p.confidence);
         }
-        assert_eq!(pick(&logits, -1.0, 0.01), 2, "a negative temperature is treated like 0: greedy");
     }
 
-    /// Above temperature 0 the random number decides, so an unlikely token can be chosen.
+    /// choose hides the type: both boxes are used the same way and behave differently.
     #[test]
-    fn pick_samples_above_zero() {
-        let logits = [1.0, 2.0, 3.0];
-        assert_eq!(pick(&logits, 1.0, 0.01), 0, "probabilities are about [0.09, 0.24, 0.67]; u = 0.01 lands on index 0");
-        assert_eq!(pick(&logits, 1.0, 0.2), 1, "u = 0.2 lands between 0.09 and 0.33, on index 1");
-        assert_eq!(pick(&logits, 1.0, 0.9), 2, "u = 0.9 lands on index 2");
+    fn choose_returns_either_type_behind_one_box() {
+        let turned = frame(0.4, 1.0);
+        let rule: Box<dyn Classifier> = choose(None);
+        let stuck: Box<dyn Classifier> = choose(Some("down"));
+        assert_eq!(rule.predict(&turned).label, "away", "choose(None) should be the rule-based fake");
+        assert_eq!(stuck.predict(&turned).label, "down", "choose(Some(\"down\")) should be stuck on down");
     }
 
-    /// The same random number picks different tokens at different temperatures.
+    /// agreement is the share of frames with the same label; no frames gives 0.0.
     #[test]
-    fn pick_depends_on_temperature() {
-        let logits = [2.0, 1.0, 0.0];
-        assert_eq!(pick(&logits, 0.1, 0.5), 0, "at temperature 0.1 index 0 owns nearly the whole line, so u = 0.5 picks it");
-        assert_eq!(pick(&logits, 100.0, 0.5), 1, "at temperature 100 each token owns about a third, so u = 0.5 picks index 1");
-        assert_eq!(pick(&logits, 100.0, 0.9), 2, "at temperature 100, u = 0.9 is in the last third");
+    fn agreement_counts_matching_labels() {
+        let frames = vec![frame(0.0, 1.0), frame(0.4, 1.0), frame(0.0, 0.0)];
+        let fake = FakeClassifier;
+        let stuck = Stuck { label: "focused".to_string() };
+        let got = agreement(&fake, &stuck, &frames);
+        assert!((got - 1.0 / 3.0).abs() < 1e-6, "they agree on 1 frame of 3, got {got}");
+        let itself = agreement(&fake, &fake, &frames);
+        assert!((itself - 1.0).abs() < 1e-6, "a classifier agrees with itself on every frame, got {itself}");
+        let none = agreement(&fake, &stuck, &[]);
+        assert!(none == 0.0, "no frames must give 0.0, got {none} (NaN means you divided by zero)");
+    }
+
+    /// A boxed classifier can be handed to another thread, because the trait says Send + Sync.
+    #[test]
+    fn a_boxed_classifier_crosses_threads() {
+        let boxed = choose(None);
+        let label = std::thread::spawn(move || boxed.predict(&frame(0.0, 0.0)).label).join().unwrap();
+        assert_eq!(label, "absent");
     }
 }

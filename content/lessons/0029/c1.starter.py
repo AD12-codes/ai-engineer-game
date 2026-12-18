@@ -1,41 +1,40 @@
-"""Lesson 29, challenge 1: a tiny state-graph runner, the core of what LangGraph does.
+"""Lesson 29, challenge 1: decide where a spoken turn starts and ends, from loudness alone.
 
-Write apply_patch and StateGraph.invoke. The add_* methods are given.
+Replace each NotImplementedError with your code. Keep the names and signatures.
 """
-from collections.abc import Callable
-
-START = "__start__"
-END = "__end__"
+import math
 
 
-class GraphRecursionError(RecursionError):
-    """The graph ran recursion_limit nodes without reaching END."""
+def rms(samples: list[int]) -> float:
+    """Root mean square: the loudness of one frame. 0.0 for an empty frame."""
+    raise NotImplementedError("square each sample, take the mean, take the square root")
 
 
-def apply_patch(state: dict, patch: dict, reducers: dict[str, Callable]) -> dict:
-    """Merge a node's patch into the state and return a new dict.
+class Endpointer:
+    def __init__(self, threshold: float = 500.0, min_speech_ms: int = 200,
+                 hangover_ms: int = 600, frame_ms: int = 20):
+        self.threshold = threshold
+        self.start_frames = min_speech_ms // frame_ms  # loud frames in a row that start a turn
+        self.end_frames = hangover_ms // frame_ms      # quiet frames in a row that end one
+        self.in_turn = False
+        self.loud = 0   # loud frames in a row, counted while outside a turn
+        self.quiet = 0  # quiet frames in a row, counted while inside a turn
 
-    A key with a reducer becomes reducers[key](old, new). Any other key is replaced.
-    """
-    raise NotImplementedError("copy the state, then merge each key of the patch")
+    def feed(self, samples: list[int]) -> str:
+        """Take one frame. Return "silence", "speech" or "end_of_turn"."""
+        raise NotImplementedError("two states: outside a turn count loud frames, inside count quiet ones")
 
 
-class StateGraph:
-    def __init__(self, reducers: dict[str, Callable] | None = None) -> None:
-        self.reducers = reducers or {}
-        self.nodes: dict[str, Callable[[dict], dict]] = {}
-        self.edges: dict[str, str] = {}                      # fixed edge: node -> next node
-        self.routers: dict[str, Callable[[dict], str]] = {}  # conditional edge: node -> function(state) -> next node
+# ---- for the live lab: already written, do not change -----------------------
+_endpointer = Endpointer()
 
-    def add_node(self, name: str, fn: Callable[[dict], dict]) -> None:
-        self.nodes[name] = fn
 
-    def add_edge(self, source: str, target: str) -> None:
-        self.edges[source] = target
+def lab_reset() -> None:
+    """Called at the start of every lab step: begin with a fresh endpointer."""
+    global _endpointer
+    _endpointer = Endpointer()
 
-    def add_conditional_edges(self, source: str, router: Callable[[dict], str]) -> None:
-        self.routers[source] = router
 
-    def invoke(self, state: dict, recursion_limit: int = 25) -> dict:
-        """Run from START until END and return the final state."""
-        raise NotImplementedError("loop: run the node, apply its patch, choose the next node")
+def lab_step(frame: dict) -> str:
+    """Called by the live lab for every 20 ms microphone frame."""
+    return _endpointer.feed(frame.get("samples", []))

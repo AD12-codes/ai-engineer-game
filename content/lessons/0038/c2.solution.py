@@ -1,42 +1,32 @@
-"""Lesson 38, challenge 2: predict a load test before you run it."""
+"""Lesson 38, challenge 2: make a load-test row, then read two of them."""
 
 
 def percentile(values: list[float], p: float) -> float:
-    """GIVEN. Nearest-rank percentile, as in lessons 22 and 38."""
+    """Nearest-rank percentile: the value at rank round(p / 100 * n), ranks from 1."""
     ordered = sorted(values)
     rank = max(1, round(p / 100 * len(ordered)))
     return ordered[rank - 1]
 
 
-def simulate(requests: int, concurrency: int, slots: int,
-             answer_s: float, first_token_s: float) -> list[tuple[float, float, float]]:
-    """One (seconds to first token, seconds in total, finished at) per request, in sending order."""
-    lanes = [0.0] * concurrency  # when each client lane can send its next request
-    free = [0.0] * slots         # when each server slot finishes its current generation
-    results = []
-    for _ in range(requests):
-        lane = lanes.index(min(lanes))
-        sent = lanes[lane]
-        slot = free.index(min(free))
-        started = max(sent, free[slot])  # wait in the queue if every slot is busy
-        finished = started + answer_s
-        lanes[lane] = finished
-        free[slot] = finished
-        results.append((started + first_token_s - sent, finished - sent, finished))
-    return results
-
-
-def summarise(results: list[tuple[float, float, float]], tokens_per_answer: int) -> dict:
-    """The numbers the load test prints."""
-    ttft = [r[0] for r in results]
-    total = [r[1] for r in results]
-    wall = max(r[2] for r in results)
+def summarise(sent_ms: list[float], replies: list[tuple[int, float]]) -> dict:
+    """sent, answered, dropped, drop_rate, p50_ms, p95_ms for one run."""
+    trips = [arrived - sent_ms[seq - 1] for seq, arrived in replies]
+    sent = len(sent_ms)
+    dropped = sent - len(replies)
     return {
-        "wall": wall,
-        "ttft_p50": percentile(ttft, 50),
-        "ttft_p95": percentile(ttft, 95),
-        "total_p50": percentile(total, 50),
-        "total_p95": percentile(total, 95),
-        "tokens_per_s": len(results) * tokens_per_answer / wall,
-        "requests_per_s": len(results) / wall,
+        "sent": sent,
+        "answered": len(replies),
+        "dropped": dropped,
+        "drop_rate": dropped / sent if sent else 0.0,
+        "p50_ms": percentile(trips, 50) if trips else 0.0,
+        "p95_ms": percentile(trips, 95) if trips else 0.0,
     }
+
+
+def diagnose(camera: dict, loaded: dict) -> str:
+    """'queueing', 'dropping' or 'healthy', from a camera-speed row and a loaded row."""
+    if loaded["p95_ms"] > 3 * camera["p95_ms"]:
+        return "queueing"  # answers are getting old
+    if loaded["drop_rate"] > 0.01:
+        return "dropping"  # frames are shed, answers stay fresh
+    return "healthy"

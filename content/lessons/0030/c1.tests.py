@@ -23,8 +23,8 @@ def test_start_opens_a_root_span():
     clock = FakeClock()
     clock.advance(5)
     tracer = Tracer(clock)
-    span = tracer.start("opsagent", as_type="agent")
-    want = {"id": 1, "parent": None, "name": "opsagent", "type": "agent",
+    span = tracer.start("agent", as_type="agent")
+    want = {"id": 1, "parent": None, "name": "agent", "type": "agent",
             "start": 5, "end": None, "duration": None, "usage": None, "error": None}
     assert span == want, f"expected {want!r}, got {span!r}"
     assert tracer.spans == [want], f"the span must be appended to tracer.spans, which is {tracer.spans!r}"
@@ -48,15 +48,15 @@ def test_end_records_duration_and_closes():
 def test_children_and_siblings():
     """A span started inside another is its child, and the next one after it ends is a sibling."""
     tracer = Tracer(FakeClock())
-    root = tracer.start("opsagent", "agent")
-    first = tracer.start("call_model", "generation")
+    root = tracer.start("agent", "agent")
+    first = tracer.start("llm", "generation")
     tracer.end(first)
     second = tracer.start("sql_query", "tool")
     inner = tracer.start("db", "span")
     tracer.end(inner)
     tracer.end(second)
     tracer.end(root)
-    want = [(1, None, "opsagent", "agent"), (2, 1, "call_model", "generation"), (3, 1, "sql_query", "tool"), (4, 3, "db", "span")]
+    want = [(1, None, "agent", "agent"), (2, 1, "llm", "generation"), (3, 1, "sql_query", "tool"), (4, 3, "db", "span")]
     assert shape(tracer) == want, f"expected (id, parent, name, type) {want!r}, got {shape(tracer)!r}"
 
 
@@ -104,7 +104,7 @@ def test_exception_closes_the_span_and_carries_on():
         raise boom
 
     try:
-        sql_query("DELETE FROM tickets")
+        sql_query("DELETE FROM tasks")
     except ValueError as exc:
         assert exc is boom, "re-raise the original exception, not a new one"
     else:
@@ -120,7 +120,7 @@ def test_an_agent_run_becomes_a_tree():
     clock = FakeClock()
     tracer = Tracer(clock)
 
-    @observe(tracer, "call_model", as_type="generation")
+    @observe(tracer, "llm", as_type="generation")
     def call_model(messages):
         clock.advance(300)
         tracer.update_current(usage={"input": 100, "output": 20})
@@ -131,18 +131,18 @@ def test_an_agent_run_becomes_a_tree():
         clock.advance(40)
         return "[[3]]"
 
-    @observe(tracer, "opsagent", as_type="agent")
+    @observe(tracer, "agent", as_type="agent")
     def run_agent(task):
         clock.advance(1)
         call_model([task])
-        sql_query("SELECT COUNT(*) FROM tickets")
+        sql_query("SELECT COUNT(*) FROM tasks")
         call_model([task, "result"])
-        return "3 tickets are open."
+        return "6 tasks are open."
 
     clock.advance(1000)
-    assert run_agent("How many tickets are open?") == "3 tickets are open."
-    want = [(1, None, "opsagent", "agent"), (2, 1, "call_model", "generation"),
-            (3, 1, "sql_query", "tool"), (4, 1, "call_model", "generation")]
+    assert run_agent("How many tasks are open?") == "6 tasks are open."
+    want = [(1, None, "agent", "agent"), (2, 1, "llm", "generation"),
+            (3, 1, "sql_query", "tool"), (4, 1, "llm", "generation")]
     assert shape(tracer) == want, f"expected the tree {want!r}, got {shape(tracer)!r}"
     durations = [s["duration"] for s in tracer.spans]
     assert durations == [641, 300, 40, 300], f"expected durations [641, 300, 40, 300] ms, got {durations!r}"
