@@ -1,0 +1,529 @@
+{
+ "slug": "aip-c01",
+ "code": "AIP-C01",
+ "name": "AWS Certified Generative AI Developer - Professional",
+ "intro": "For each task in the official exam guide: the Udemy sections to watch, and what to read where no lecture is titled for something the guide names. The mapping is made from the course's lecture titles, not from watching the videos, so a lecture may cover more than its title says.",
+ "exam": "65 scored questions plus 10 unscored. Pass mark 750 on a scale of 100 to 1,000. Aimed at people with a year of hands-on GenAI work.",
+ "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01.html",
+ "links": [
+  {
+   "title": "In-scope AWS services",
+   "url": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/aip-01-in-scope-services.html"
+  },
+  {
+   "title": "Technologies and concepts that might appear on the exam",
+   "url": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01-technologies-concepts.html"
+  }
+ ],
+ "course": {
+  "title": "Ultimate AWS Certified Generative AI Developer Professional",
+  "url": "https://www.udemy.com/course/ultimate-aws-certified-generative-ai-developer-professional/",
+  "by": "Frank Kane and Stephane Maarek",
+  "updated": "December 2026",
+  "sections": [
+   {
+    "n": 1,
+    "title": "Introduction",
+    "lectures": 5,
+    "length": "18 min",
+    "role": "Course introduction"
+   },
+   {
+    "n": 2,
+    "title": "Generative AI Fundamentals and Bedrock",
+    "lectures": 31,
+    "length": "2 h 40 min"
+   },
+   {
+    "n": 3,
+    "title": "Managing Data for Generative AI",
+    "lectures": 60,
+    "length": "5 h 12 min"
+   },
+   {
+    "n": 4,
+    "title": "Agentic AI",
+    "lectures": 29,
+    "length": "3 h 9 min"
+   },
+   {
+    "n": 5,
+    "title": "Operational Efficiency and Optimization",
+    "lectures": 11,
+    "length": "49 min"
+   },
+   {
+    "n": 6,
+    "title": "Managing Models with SageMaker AI",
+    "lectures": 15,
+    "length": "1 h 4 min"
+   },
+   {
+    "n": 7,
+    "title": "More Tools for Building AI Applications",
+    "lectures": 36,
+    "length": "2 h 54 min"
+   },
+   {
+    "n": 8,
+    "title": "Governance and QA",
+    "lectures": 20,
+    "length": "1 h 22 min"
+   },
+   {
+    "n": 9,
+    "title": "Security, Identity, and Compliance",
+    "lectures": 27,
+    "length": "1 h 48 min"
+   },
+   {
+    "n": 10,
+    "title": "Analytics Services You Should Know",
+    "lectures": 7,
+    "length": "48 min",
+    "role": "Refresher on in-scope services, which can appear in any domain"
+   },
+   {
+    "n": 11,
+    "title": "Compute, Container, and Customer Engagement Services You Should Know",
+    "lectures": 8,
+    "length": "52 min"
+   },
+   {
+    "n": 12,
+    "title": "Database Services You Should Know",
+    "lectures": 6,
+    "length": "16 min"
+   },
+   {
+    "n": 13,
+    "title": "Developer Tools Services You Should Know",
+    "lectures": 11,
+    "length": "53 min"
+   },
+   {
+    "n": 14,
+    "title": "Machine Learning Services You Should Know",
+    "lectures": 10,
+    "length": "25 min",
+    "role": "Refresher on in-scope services, which can appear in any domain"
+   },
+   {
+    "n": 15,
+    "title": "Management and Governance Services You Should Know",
+    "lectures": 8,
+    "length": "21 min",
+    "role": "Refresher on in-scope services, which can appear in any domain"
+   },
+   {
+    "n": 16,
+    "title": "Migration and Transfer Services You Should Know",
+    "lectures": 2,
+    "length": "7 min",
+    "role": "Refresher on in-scope services, which can appear in any domain"
+   },
+   {
+    "n": 17,
+    "title": "Networking and Content Delivery Services You Should Know",
+    "lectures": 7,
+    "length": "47 min",
+    "role": "Refresher on in-scope services, which can appear in any domain"
+   },
+   {
+    "n": 18,
+    "title": "Storage Services You Should Know",
+    "lectures": 5,
+    "length": "31 min",
+    "role": "Refresher on in-scope services, which can appear in any domain"
+   },
+   {
+    "n": 19,
+    "title": "Notes on GenAI Architectural Tradeoffs",
+    "lectures": 4,
+    "length": "19 min"
+   },
+   {
+    "n": 20,
+    "title": "Practice Exam",
+    "lectures": 1,
+    "length": "1 min",
+    "role": "Practice exam"
+   },
+   {
+    "n": 21,
+    "title": "Wrapping Up",
+    "lectures": 9,
+    "length": "30 min",
+    "role": "Wrap-up"
+   }
+  ]
+ },
+ "domains": [
+  {
+   "n": 1,
+   "name": "Foundation Model Integration, Data Management, and Compliance",
+   "weight": 31,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01-domain1.html",
+   "tasks": [
+    {
+     "id": "1.1",
+     "title": "Analyze requirements and design GenAI solutions",
+     "covers": "Architecture designs, proofs of concept, standard components; Bedrock, the Well-Architected Framework and its Generative AI Lens.",
+     "sections": [
+      2,
+      19
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Generative AI Lens - AWS Well-Architected Framework",
+       "url": "https://docs.aws.amazon.com/wellarchitected/latest/generative-ai-lens/generative-ai-lens.html",
+       "why": "The course has one lecture on the lens. The lens itself holds the best practices that design questions are written from."
+      }
+     ]
+    },
+    {
+     "id": "1.2",
+     "title": "Select and configure foundation models",
+     "covers": "Model selection by benchmark, switching providers without code changes, circuit breakers, cross-Region inference, graceful degradation, LoRA and adapters, versioning and rollback; Lambda, API Gateway, AppConfig, Step Functions, SageMaker Model Registry.",
+     "sections": [
+      2,
+      5,
+      6,
+      7
+     ],
+     "note": "Fine-tuning and LoRA are in section 2, cross-Region inference in section 5, Model Registry in section 6, AppConfig and the circuit breaker pattern in section 7.",
+     "extra": [
+      {
+       "title": "Bedrock: Set up a model invocation resource using inference profiles",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles.html",
+       "why": "Inference profiles are how cross-Region routing is set up and tracked. Read alongside the cross-Region inference lecture."
+      }
+     ]
+    },
+    {
+     "id": "1.3",
+     "title": "Implement data validation and processing pipelines for foundation model consumption",
+     "covers": "Data quality checks, processing text, image, audio and tabular data, formatting model inputs; Glue Data Quality, Data Wrangler, SageMaker Processing, Transcribe, Comprehend.",
+     "sections": [
+      3,
+      6
+     ],
+     "note": "",
+     "extra": []
+    },
+    {
+     "id": "1.4",
+     "title": "Design and implement vector store solutions",
+     "covers": "Vector database design, metadata, scaling and sharding, keeping stores current; Bedrock Knowledge Bases, OpenSearch Service, RDS, S3, DynamoDB.",
+     "sections": [
+      3,
+      2,
+      12,
+      19
+     ],
+     "note": "Section 19 has a lecture on choosing a vector store. Neptune vector search is in section 12.",
+     "extra": [
+      {
+       "title": "Choosing a vector database for your generative AI applications",
+       "url": "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/vector-database-guide.html",
+       "why": "Compares the AWS vector search options by management model, latency, scale and cost."
+      }
+     ]
+    },
+    {
+     "id": "1.5",
+     "title": "Design retrieval mechanisms for foundation model augmentation",
+     "covers": "Chunking, choosing and batching embeddings, vector and hybrid search, reranking, query expansion and decomposition, access by function calling or MCP.",
+     "sections": [
+      2,
+      3,
+      4
+     ],
+     "note": "Chunking and embeddings are in section 2, reranking and OpenSearch tuning in section 3, MCP in section 4.",
+     "extra": []
+    },
+    {
+     "id": "1.6",
+     "title": "Implement prompt engineering strategies and governance for foundation model interactions",
+     "covers": "Instruction frameworks, conversation context, prompt management and approval, regression testing of prompts, structured prompting, multi-step flows; Prompt Management, Prompt Flows, Guardrails.",
+     "sections": [
+      2,
+      7,
+      8
+     ],
+     "note": "The prompt chaining lab is in section 7. CloudTrail and CloudWatch Logs for the audit side are in section 8.",
+     "extra": []
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "name": "Implementation and Integration",
+   "weight": 26,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01-domain2.html",
+   "tasks": [
+    {
+     "id": "2.1",
+     "title": "Implement agentic AI solutions and tool integrations",
+     "covers": "Multi-agent systems with memory and state, ReAct, stopping conditions and timeouts, human review, tool integrations, MCP servers; Strands Agents, Agent Squad, Step Functions, Lambda, ECS.",
+     "sections": [
+      4,
+      7,
+      11
+     ],
+     "note": "ECS, where the guide puts MCP servers, is in section 11.",
+     "extra": []
+    },
+    {
+     "id": "2.2",
+     "title": "Implement model deployment strategies",
+     "covers": "On-demand and provisioned deployment, container-based LLM deployment, model loading, smaller models and cascading; Lambda, Bedrock provisioned throughput, SageMaker AI endpoints.",
+     "sections": [
+      5,
+      6,
+      7,
+      11
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Choosing an AWS container service",
+       "url": "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/choosing-aws-container-service.html",
+       "why": "Fargate, ECR and App Runner are in scope and have no lecture. This guide places them next to ECS and EKS. It notes App Runner is closed to new customers."
+      }
+     ]
+    },
+    {
+     "id": "2.3",
+     "title": "Design and implement enterprise integration architectures",
+     "covers": "Connecting legacy systems, event-driven design, identity federation and least privilege, edge and cross-jurisdiction deployment, CI/CD and gateway patterns; API Gateway, EventBridge, Outposts, Wavelength, CodePipeline, CodeBuild.",
+     "sections": [
+      7,
+      9,
+      2
+     ],
+     "note": "Section 2 has an Enterprise Integration lecture.",
+     "extra": []
+    },
+    {
+     "id": "2.4",
+     "title": "Implement foundation model API integrations",
+     "covers": "Synchronous and asynchronous requests, streaming responses, backoff, rate limits and fallbacks, model routing; Bedrock APIs, SDKs, SQS, API Gateway, X-Ray.",
+     "sections": [
+      2,
+      5,
+      7,
+      8
+     ],
+     "note": "The Converse API is in section 2, exponential backoff in section 5, SQS and API Gateway in section 7, X-Ray in section 8.",
+     "extra": [
+      {
+       "title": "Bedrock: Inference using Converse API",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html",
+       "why": "The request and response fields of Converse and ConverseStream. No lecture is titled for streaming."
+      },
+      {
+       "title": "Bedrock API: InvokeModelWithResponseStream",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModelWithResponseStream.html",
+       "why": "The streaming call and the errors it returns, including throttling."
+      },
+      {
+       "title": "Bedrock: Understanding intelligent prompt routing",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-routing.html",
+       "why": "Routing between models of one family by quality and cost, which the guide's model routing skill points at."
+      }
+     ]
+    },
+    {
+     "id": "2.5",
+     "title": "Implement application integration patterns and development tools",
+     "covers": "API interfaces for GenAI, UI and workflow tools, developer productivity, agent orchestration, troubleshooting; Amplify, Prompt Flows, Bedrock Data Automation, Amazon Q Developer, CloudWatch Logs Insights, X-Ray.",
+     "sections": [
+      7,
+      3,
+      4,
+      8,
+      13
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "What is Amazon Q Developer?",
+       "url": "https://docs.aws.amazon.com/amazonq/latest/qdeveloper-ug/what-is.html",
+       "why": "The guide names Q Developer and no lecture is titled for it. The page says its IDE plugins end support on April 30, 2027 and recommends Kiro."
+      },
+      {
+       "title": "Kiro: Specs",
+       "url": "https://kiro.dev/docs/specs/",
+       "why": "The exam guide names Kiro, and no lecture is titled for it. This page shows its spec workflow: requirements, design and tasks."
+      },
+      {
+       "title": "What is Amazon Q Business?",
+       "url": "https://docs.aws.amazon.com/amazonq/latest/qbusiness-ug/what-is.html",
+       "why": "Q Business is in scope; the course covers Q Apps and Amazon Quick. The page says Q Business is closed to new customers and points to Amazon Quick."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "name": "AI Safety, Security, and Governance",
+   "weight": 20,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01-domain3.html",
+   "tasks": [
+    {
+     "id": "3.1",
+     "title": "Implement input and output safety controls",
+     "covers": "Filtering inputs and outputs, reducing hallucinations, defense in depth, detecting prompt injection and jailbreaks; Guardrails, Comprehend, Knowledge Bases.",
+     "sections": [
+      2,
+      3,
+      7
+     ],
+     "note": "Guardrails and automated reasoning checks are in section 2, Comprehend in section 3.",
+     "extra": []
+    },
+    {
+     "id": "3.2",
+     "title": "Implement data security and privacy controls",
+     "covers": "Isolated networking, fine-grained data access, finding and masking personal data, retention; VPC endpoints, IAM, Lake Formation, Comprehend, Macie, S3 Lifecycle.",
+     "sections": [
+      9,
+      3,
+      8,
+      2
+     ],
+     "note": "S3 lifecycle and encryption are in section 3, Lake Formation in section 8, token-level redaction in section 2.",
+     "extra": []
+    },
+    {
+     "id": "3.3",
+     "title": "Implement AI governance and compliance mechanisms",
+     "covers": "Compliance frameworks, data lineage and source tracking, audit logging, monitoring for drift, misuse and bias; SageMaker model cards, Glue Data Catalog, CloudWatch Logs, CloudTrail.",
+     "sections": [
+      6,
+      3,
+      8
+     ],
+     "note": "",
+     "extra": []
+    },
+    {
+     "id": "3.4",
+     "title": "Implement responsible AI principles",
+     "covers": "Transparency and reasoning traces, fairness evaluation and A/B tests, policy checks; Prompt Management, Prompt Flows, LLM-as-a-judge, Guardrails, agent tracing.",
+     "sections": [
+      8,
+      2,
+      6
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Bedrock: Create a model evaluation job using custom metrics",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-evaluation-custom-metrics-create-job.html",
+       "why": "How a model-as-a-judge evaluation job is set up, which the guide lists next to ROUGE, BLEU and BERTScore."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "n": 4,
+   "name": "Operational Efficiency and Optimization for GenAI Applications",
+   "weight": 12,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01-domain4.html",
+   "tasks": [
+    {
+     "id": "4.1",
+     "title": "Implement cost optimization and resource efficiency strategies",
+     "covers": "Token efficiency, choosing models by cost and capability, batching and provisioned throughput, semantic, prompt and deterministic caching.",
+     "sections": [
+      5
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Bedrock: Prompt caching for faster model inference",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html",
+       "why": "The mechanics behind the caching lecture: cache checkpoints, time to live and the minimum tokens per model."
+      },
+      {
+       "title": "Bedrock: Process multiple prompts with batch inference",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/batch-inference.html",
+       "why": "How batch jobs read from and write to S3, and what they cannot do."
+      }
+     ]
+    },
+    {
+     "id": "4.2",
+     "title": "Optimize application performance",
+     "covers": "Latency against cost, tuning retrieval indexes and queries, throughput, temperature and top-k or top-p, capacity planning and auto scaling.",
+     "sections": [
+      5,
+      3,
+      15
+     ],
+     "note": "OpenSearch performance is in section 3, AWS Auto Scaling in section 15.",
+     "extra": []
+    },
+    {
+     "id": "4.3",
+     "title": "Implement monitoring systems for GenAI applications",
+     "covers": "Observability and tracing, token usage, hallucination rate, response quality and drift, vector store monitoring, golden datasets; CloudWatch, Bedrock model invocation logs.",
+     "sections": [
+      8,
+      3
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Bedrock: Monitor model invocation using CloudWatch Logs and Amazon S3",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html",
+       "why": "The guide names model invocation logs and no lecture is titled for them. How to turn logging on and what each entry holds."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "n": 5,
+   "name": "Testing, Validation, and Troubleshooting",
+   "weight": 11,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-professional-01/ai-professional-01-domain5.html",
+   "tasks": [
+    {
+     "id": "5.1",
+     "title": "Implement evaluation systems for GenAI",
+     "covers": "Relevance, factual accuracy, consistency and fluency metrics, A/B and canary tests, human feedback, regression tests and quality gates, RAG and agent evaluation, LLM-as-a-judge.",
+     "sections": [
+      8,
+      2,
+      4
+     ],
+     "note": "Evaluating RAG is in section 2. AgentCore Evaluators are in section 4.",
+     "extra": []
+    },
+    {
+     "id": "5.2",
+     "title": "Troubleshoot GenAI applications",
+     "covers": "Context window overflow, API integration errors, prompt and retrieval problems, prompt observability and schema validation; CloudWatch Logs, X-Ray.",
+     "sections": [
+      8,
+      5
+     ],
+     "note": "No section is aimed at troubleshooting. CloudWatch Logs and X-Ray in section 8 are the tools the guide names.",
+     "extra": [
+      {
+       "title": "Bedrock API: Common Error Types",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/APIReference/CommonErrors.html",
+       "why": "The course has no troubleshooting section. This lists the error types with their status codes, which is what error questions are built on."
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
