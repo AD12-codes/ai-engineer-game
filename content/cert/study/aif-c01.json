@@ -1,0 +1,393 @@
+{
+ "slug": "aif-c01",
+ "code": "AIF-C01",
+ "name": "AWS Certified AI Practitioner",
+ "intro": "For each task in the official exam guide: the Udemy sections to watch, and what to read where no lecture is titled for something the guide names. The mapping is made from the course's lecture titles, not from watching the videos, so a lecture may cover more than its title says.",
+ "exam": "50 scored questions plus 15 unscored. Pass mark 700 on a scale of 100 to 1,000. Exam guide version 1.2, dated October 29, 2026.",
+ "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01.html",
+ "links": [
+  {
+   "title": "In-scope AWS services",
+   "url": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/aif-01-in-scope-services.html"
+  },
+  {
+   "title": "Exam guide revisions",
+   "url": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/aif-01-revisions.html"
+  }
+ ],
+ "course": {
+  "title": "[NEW] Ultimate AWS Certified AI Practitioner AIF-C01 2027",
+  "url": "https://www.udemy.com/course/aws-ai-practitioner-certified/",
+  "by": "Stephane Maarek",
+  "updated": "December 2026",
+  "sections": [
+   {
+    "n": 1,
+    "title": "Artificial Intelligence & Course Introduction",
+    "lectures": 6,
+    "length": "18 min",
+    "role": "Course introduction"
+   },
+   {
+    "n": 2,
+    "title": "Code & Slides Download",
+    "lectures": 1,
+    "length": "1 min",
+    "role": "Slides and code"
+   },
+   {
+    "n": 3,
+    "title": "Introduction to AWS & Cloud Computing",
+    "lectures": 10,
+    "length": "39 min"
+   },
+   {
+    "n": 4,
+    "title": "Course Cost & AWS Budget Setup",
+    "lectures": 2,
+    "length": "6 min",
+    "role": "Account cost set-up"
+   },
+   {
+    "n": 5,
+    "title": "Amazon Bedrock and Generative AI (GenAI)",
+    "lectures": 21,
+    "length": "1 h 47 min"
+   },
+   {
+    "n": 6,
+    "title": "Prompt Engineering",
+    "lectures": 7,
+    "length": "24 min"
+   },
+   {
+    "n": 7,
+    "title": "Amazon Q - Deep Dive",
+    "lectures": 6,
+    "length": "25 min"
+   },
+   {
+    "n": 8,
+    "title": "Artificial Intelligence (AI) & Machine Learning (ML)",
+    "lectures": 15,
+    "length": "1 h 24 min"
+   },
+   {
+    "n": 9,
+    "title": "AWS Managed AI Services",
+    "lectures": 25,
+    "length": "1 h 6 min"
+   },
+   {
+    "n": 10,
+    "title": "Amazon SageMaker - Deep Dive",
+    "lectures": 9,
+    "length": "35 min"
+   },
+   {
+    "n": 11,
+    "title": "AI Challenges and Responsibilities",
+    "lectures": 9,
+    "length": "46 min"
+   },
+   {
+    "n": 12,
+    "title": "AWS Security Services & More",
+    "lectures": 28,
+    "length": "1 h 57 min"
+   },
+   {
+    "n": 13,
+    "title": "Preparing for the Exam + Practice Exam - AWS Certified AI Practitioner",
+    "lectures": 6,
+    "length": "32 min",
+    "role": "Exam preparation and a practice exam"
+   },
+   {
+    "n": 14,
+    "title": "Congratulations",
+    "lectures": 2,
+    "length": "3 min",
+    "role": "Wrap-up"
+   }
+  ]
+ },
+ "domains": [
+  {
+   "n": 1,
+   "name": "Fundamentals of AI and ML",
+   "weight": 20,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01-domain1.html",
+   "tasks": [
+    {
+     "id": "1.1",
+     "title": "Explain basic AI concepts and terminologies",
+     "covers": "AI, ML, deep learning, neural networks, NLP, LLMs, GenAI and agentic AI terms; inference types (batch, real-time, asynchronous, serverless); data types; learning types.",
+     "sections": [
+      8,
+      5
+     ],
+     "note": "Section 8 has the terms, the learning types and inferencing. The first lectures of section 5 add the GenAI terms.",
+     "extra": []
+    },
+    {
+     "id": "1.2",
+     "title": "Identify practical use cases for AI",
+     "covers": "Where AI adds value and where it does not; choosing regression, classification or clustering; SageMaker AI, Transcribe, Translate, Comprehend, Lex, Polly.",
+     "sections": [
+      8,
+      9
+     ],
+     "note": "Section 8 ends with when ML is not appropriate. Section 9 goes through the managed services one by one.",
+     "extra": []
+    },
+    {
+     "id": "1.3",
+     "title": "Describe the AI/ML development lifecycle",
+     "covers": "Pipeline components, sources of models, ways to use a model in production, MLOps, model and business metrics; Bedrock, Amazon Quick, Kiro, SageMaker AI.",
+     "sections": [
+      8,
+      10,
+      11,
+      7
+     ],
+     "note": "Phases of an ML project and metrics are in section 8, SageMaker in section 10, MLOps in section 11, Amazon Quick in section 7.",
+     "extra": [
+      {
+       "title": "Kiro: Specs",
+       "url": "https://kiro.dev/docs/specs/",
+       "why": "The exam guide names Kiro, and no lecture is titled for it. This page shows its spec workflow: requirements, design and tasks."
+      },
+      {
+       "title": "Amazon Bedrock or Amazon SageMaker AI?",
+       "url": "https://docs.aws.amazon.com/decision-guides/latest/bedrock-or-sagemaker/bedrock-or-sagemaker.html",
+       "why": "Puts the two services side by side on use case, customization and pricing, which is the choice lifecycle questions turn on."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "n": 2,
+   "name": "Fundamentals of GenAI",
+   "weight": 24,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01-domain2.html",
+   "tasks": [
+    {
+     "id": "2.1",
+     "title": "Explain the basic concepts of generative AI",
+     "covers": "Tokens, chunking, embeddings, prompt engineering, transformers, diffusion models, the foundation model lifecycle, token pricing, context engineering, agentic AI concepts including MCP.",
+     "sections": [
+      5,
+      6
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "What is the Model Context Protocol (MCP)?",
+       "url": "https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro",
+       "why": "The guide lists MCP under agentic AI concepts and no lecture is titled for it. A short introduction to the standard."
+      }
+     ]
+    },
+    {
+     "id": "2.2",
+     "title": "Understand the capabilities and limitations of GenAI for solving business problems",
+     "covers": "Advantages and disadvantages (hallucinations, nondeterminism), model selection factors, business value metrics.",
+     "sections": [
+      5,
+      11
+     ],
+     "note": "GenAI Challenges in section 11 covers the limitations.",
+     "extra": []
+    },
+    {
+     "id": "2.3",
+     "title": "Describe AWS infrastructure and technologies for building GenAI applications",
+     "covers": "Bedrock, SageMaker AI and JumpStart, Amazon Quick, Kiro, Strands Agents, Bedrock AgentCore; infrastructure benefits; cost tradeoffs (token pricing, provisioned throughput, custom models).",
+     "sections": [
+      5,
+      7,
+      10
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Amazon Bedrock AgentCore: Overview",
+       "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html",
+       "why": "The guide names AgentCore; the course has one lecture on Bedrock Agents only. This lists AgentCore's parts (Runtime, Memory, Gateway, Identity, Policy, Evaluations)."
+      },
+      {
+       "title": "Strands Agents: Get started",
+       "url": "https://strandsagents.com/docs/user-guide/sdk/quickstart/overview/",
+       "why": "Strands Agents is named in the guide and has no lecture. Read the introduction to know what the SDK is for."
+      },
+      {
+       "title": "Choosing a generative AI service",
+       "url": "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/genai-guide.html",
+       "why": "One page that places the assistants, Bedrock, AgentCore and SageMaker AI against each other. It also records that Bedrock Agents is now Bedrock Agents Classic and closed to new customers."
+      },
+      {
+       "title": "What is AWS Transform?",
+       "url": "https://docs.aws.amazon.com/transform/latest/userguide/what-is-service.html",
+       "why": "AWS Transform is on the in-scope list and has no lecture. One page on what it does."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "n": 3,
+   "name": "Applications of Foundation Models",
+   "weight": 28,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01-domain3.html",
+   "tasks": [
+    {
+     "id": "3.1",
+     "title": "Describe design considerations for applications that use foundation models",
+     "covers": "Model selection criteria, inference parameters such as temperature, RAG, Bedrock Knowledge Bases and their vector stores (OpenSearch Service, Aurora, Neptune, RDS for PostgreSQL), customization cost tradeoffs, agents.",
+     "sections": [
+      5
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Choosing a vector database for your generative AI applications",
+       "url": "https://docs.aws.amazon.com/decision-guides/latest/decision-guides/vector-database-guide.html",
+       "why": "Compares the AWS vector search options by management model, latency, scale and cost."
+      },
+      {
+       "title": "Bedrock: Prerequisites for using a vector store you created for a knowledge base",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base-setup.html",
+       "why": "Lists the stores a knowledge base can sit on. The guide names four of them and no lecture is titled for the databases."
+      }
+     ]
+    },
+    {
+     "id": "3.2",
+     "title": "Choose effective prompt engineering techniques",
+     "covers": "Prompt constructs, techniques (chain-of-thought, zero-, single- and few-shot), best practices, risks (poisoning, hijacking, jailbreaking), Bedrock Prompt Management and versioning.",
+     "sections": [
+      6
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Bedrock: Construct and store reusable prompts with Prompt management",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-management.html",
+       "why": "The guide names Prompt Management and no lecture is titled for it. Covers creating, versioning and testing stored prompts."
+      }
+     ]
+    },
+    {
+     "id": "3.3",
+     "title": "Describe the training and fine-tuning process for foundation models",
+     "covers": "Pre-training, fine-tuning, continuous pre-training, distillation, instruction tuning, data preparation including RLHF.",
+     "sections": [
+      5,
+      8
+     ],
+     "note": "Fine-tuning is in section 5. RLHF is in section 8.",
+     "extra": [
+      {
+       "title": "Bedrock: Customize your model to improve its performance for your use case",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/custom-models.html",
+       "why": "Sets fine-tuning, reinforcement fine-tuning and distillation side by side. Distillation has no lecture titled for it."
+      }
+     ]
+    },
+    {
+     "id": "3.4",
+     "title": "Describe methods to evaluate foundation model performance",
+     "covers": "Human and benchmark evaluation, ROUGE, BLEU, BERTScore, LLM-as-a-judge, business metrics, Bedrock Model Evaluation.",
+     "sections": [
+      5,
+      8
+     ],
+     "note": "",
+     "extra": [
+      {
+       "title": "Bedrock: Create a model evaluation job using custom metrics",
+       "url": "https://docs.aws.amazon.com/bedrock/latest/userguide/model-evaluation-custom-metrics-create-job.html",
+       "why": "How a model-as-a-judge evaluation job is set up, which the guide lists next to ROUGE, BLEU and BERTScore."
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "n": 4,
+   "name": "Guidelines for Responsible AI",
+   "weight": 14,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01-domain4.html",
+   "tasks": [
+    {
+     "id": "4.1",
+     "title": "Explain the development of AI systems that are responsible",
+     "covers": "Responsible AI features, legal risks of GenAI, dataset characteristics, bias and variance, monitoring tools, Bedrock Guardrails.",
+     "sections": [
+      11,
+      5,
+      8
+     ],
+     "note": "Guardrails is in section 5. Bias and variance is in section 8.",
+     "extra": []
+    },
+    {
+     "id": "4.2",
+     "title": "Recognize the importance of transparent and explainable models",
+     "covers": "Transparent and non-transparent models, tradeoffs between safety and transparency, human-centered design, SageMaker Model Cards.",
+     "sections": [
+      11,
+      10
+     ],
+     "note": "Model Cards sit in the SageMaker governance lecture.",
+     "extra": []
+    }
+   ]
+  },
+  {
+   "n": 5,
+   "name": "Security, Compliance, and Governance for AI Solutions",
+   "weight": 14,
+   "guideUrl": "https://docs.aws.amazon.com/aws-certification/latest/ai-practitioner-01/ai-practitioner-01-domain5.html",
+   "tasks": [
+    {
+     "id": "5.1",
+     "title": "Explain methods to secure AI systems",
+     "covers": "IAM, PrivateLink, Macie, the shared responsibility model, AgentCore Identity, Policy in AgentCore, source citation and data lineage, prompt injection, grounding against hallucinations.",
+     "sections": [
+      11,
+      12,
+      3,
+      5
+     ],
+     "note": "The shared responsibility model is in section 3.",
+     "extra": [
+      {
+       "title": "AgentCore Identity",
+       "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/identity.html",
+       "why": "Named in the guide, no lecture. How agents authenticate and hold credentials."
+      },
+      {
+       "title": "Policy in Amazon Bedrock AgentCore",
+       "url": "https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/policy.html",
+       "why": "Named in the guide, no lecture. How each tool call an agent makes is checked against a policy."
+      }
+     ]
+    },
+    {
+     "id": "5.2",
+     "title": "Recognize governance and compliance regulations for AI systems",
+     "covers": "Data governance, governance processes, the Generative AI Security Scoping Matrix; AWS Config, Inspector, Artifact, CloudTrail, Trusted Advisor.",
+     "sections": [
+      11,
+      12
+     ],
+     "note": "",
+     "extra": []
+    }
+   ]
+  }
+ ]
+}

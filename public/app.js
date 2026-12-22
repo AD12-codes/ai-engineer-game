@@ -536,6 +536,7 @@ function viewCert() {
     <div class="lscore"><div class="big">${c.xp} <span class="muted small">XP here</span></div><div class="small muted">${c.right} of ${c.total} questions mastered</div></div></div>
     ${c.total ? "" : '<div class="notice">The question bank is empty. Add content/cert/d1.json to d5.json and restart.</div>'}
     <div class="domcards">${cards}<div class="domcard"><div class="muted small">All domains</div><h3>Mixed practice</h3><p class="small muted" style="margin:0">Ten questions across every domain: unseen ones first, then the ones you last got wrong.</p><span style="flex:1"></span><button class="btn sm" data-practice="0">Practise 10 mixed</button></div></div>
+    ${(c.study || []).length ? `<h2 style="font-size:18px;margin:4px 0 0">Study guides</h2><div class="muted small">Which Udemy sections cover each exam topic, and what to read on top of them.</div><div class="domcards">${c.study.map((g) => `<a class="domcard study" href="#/cert/study/${g.slug}"><div class="muted small">${esc(g.code)}</div><h3>${esc(g.name)}</h3><div class="small muted">${esc(g.course)}</div><span style="flex:1"></span><span class="btn sm">Open the study guide</span></a>`).join("")}</div>` : ""}
     <div class="grid2"><div class="panel"><h2 style="font-size:18px;margin-bottom:8px">Full mock exam</h2><p>${S.rules.mockSize} questions in the exam's domain proportions, ${S.rules.mockMinutes} minutes, no feedback until you submit. Then every answer is explained.</p>
       <p class="muted small">The real exam is scored from 100 to 1000 and passes at 700. Your plan's rule is stricter and simpler: book the exam once you have scored ${S.rules.readyPct}% or more twice. So far: <b style="color:${c.goodMocks >= 2 ? "var(--ok)" : "var(--gold)"}">${c.goodMocks} of 2</b>.</p>
       <button class="btn primary" id="mock" ${c.canMock ? "" : "disabled"}>Start a mock exam</button><h3 style="margin:22px 0 8px;font-size:15px">Your mock exams</h3>${mocks}</div>
@@ -575,6 +576,29 @@ function viewCert() {
   $$("[data-practice]", view).forEach((b) => (b.onclick = () => practise(Number(b.dataset.practice))));
   $("#mock").onclick = mock;
   $("#real").onclick = async (e) => { await api("/cert/real", { passed: e.target.dataset.v === "1" }); route(); };
+}
+
+// ---------- certification study guide (course sections and extra reading per exam task)
+
+async function viewStudy(slug) {
+  const { guide: g } = await api(`/cert/study/${slug}`);
+  const secs = Object.fromEntries(g.course.sections.map((s) => [s.n, s]));
+  const link = (url, text) => `<a href="${esc(url)}" target="_blank" rel="noopener">${esc(text)}</a>`;
+  const sec = (n) => { const s = secs[n]; return s ? `<li><b>Section ${s.n}</b> ${esc(s.title)}${s.lectures ? ` <span class="muted small">· ${s.lectures} lectures${s.length ? `, ${esc(s.length)}` : ""}</span>` : ""}</li>` : ""; };
+  const task = (t) => `<div class="task"><div class="task-head"><span class="chip">Task ${esc(t.id)}</span><b>${esc(t.title)}</b></div>
+      <p class="small muted">${esc(t.covers)}</p>
+      <div class="cols"><div><h4>Watch on Udemy</h4>${t.sections.length ? `<ul>${t.sections.map(sec).join("")}</ul>` : '<p class="small muted">No section of the course is aimed at this task.</p>'}${t.note ? `<p class="small muted">${esc(t.note)}</p>` : ""}</div>
+      <div><h4>Read as well</h4>${t.extra.length ? `<ul>${t.extra.map((x) => `<li>${link(x.url, x.title)}<br><span class="small muted">${esc(x.why)}</span></li>`).join("")}</ul>` : '<p class="small muted">The lecture titles cover what the guide names here.</p>'}</div></div></div>`;
+  const doms = g.domains.map((d) => `<section class="panel study-dom"><div class="week-head"><span class="wn">Domain ${d.n}</span><h2>${esc(d.name)}</h2><span class="chip">${d.weight}% of the exam</span></div><div class="small muted">${link(d.guideUrl, "This domain in the official exam guide")}</div>${d.tasks.map(task).join("")}</section>`).join("");
+  const used = new Set(g.domains.flatMap((d) => d.tasks.flatMap((t) => t.sections)));
+  const all = g.course.sections.map((s) => `<tr><td>${s.n}</td><td>${esc(s.title)}</td><td class="muted small">${s.lectures || ""}</td><td class="muted small">${esc(s.length || "")}</td><td class="muted small">${used.has(s.n) ? "" : esc(s.role || "Not tied to an exam task")}</td></tr>`).join("");
+  view.innerHTML = `<div class="lhead"><div><div class="kick">${esc(g.name)} · ${esc(g.code)}</div><h1>Study guide</h1><div class="muted">${esc(g.intro)}</div></div>
+    <div class="lscore"><a class="btn sm" href="#/cert">Back to the arena</a></div></div>
+    <div class="grid2"><div>${doms}</div><aside class="side">
+      <div class="panel"><h3>The course</h3><p class="small">${link(g.course.url, g.course.title)}</p><p class="small muted">${esc(g.course.by)} · updated ${esc(g.course.updated)}</p></div>
+      <div class="panel"><h3>The exam</h3><p class="small muted">${esc(g.exam)}</p><p class="small">${link(g.guideUrl, "Official exam guide")}</p>${(g.links || []).map((x) => `<p class="small">${link(x.url, x.title)}</p>`).join("")}</div>
+      <div class="panel"><h3>Every section</h3><table class="t study-secs"><tr><th>#</th><th>Section</th><th></th><th></th><th></th></tr>${all}</table></div>
+    </aside></div>`;
 }
 
 // ---------- badges and help
@@ -638,6 +662,7 @@ async function route() {
     renderTop();
     if (page === "lesson" && a) await viewLesson(a, b);
     else if (page === "boss" && a) await viewBoss(a);
+    else if (page === "cert" && a === "study" && b) await viewStudy(b);
     else if (page === "cert") viewCert();
     else if (page === "badges") viewBadges();
     else if (page === "help") viewHelp();

@@ -104,6 +104,18 @@ function checkCert() {
     if (d.questions.length >= 8 && Math.max(...counts) > d.questions.length * 0.4) fail(`cert/d${d.domain}`, "right answers are bunched in one position");
   }
   if (content.cert.domains.length && weight !== 100) fail("cert", `domain weights add up to ${weight}, not 100`);
+  for (const g of content.cert.study) {
+    const where = `cert/study/${g.slug}`;
+    const have = new Set(g.course.sections.map((x) => x.n));
+    const tasks = g.domains.flatMap((d) => d.tasks);
+    console.log(`  study guide ${g.slug}: ${tasks.length} tasks, ${g.course.sections.length} course sections, ${tasks.reduce((n, t) => n + t.extra.length, 0)} extra readings`);
+    if (g.domains.reduce((n, d) => n + d.weight, 0) !== 100) fail(where, "domain weights do not add up to 100");
+    for (const t of tasks) {
+      if (!t.title || !t.covers) fail(`${where}/${t.id}`, "title or covers missing");
+      for (const n of t.sections) if (!have.has(n)) fail(`${where}/${t.id}`, `points at section ${n}, which the course does not have`);
+      for (const x of t.extra) if (!/^https:\/\//.test(x.url) || !x.title || !x.why) fail(`${where}/${t.id}`, "an extra reading needs a title, an https url and a reason");
+    }
+  }
 }
 
 const lessonArgs = args.filter((a) => /^\d{4}$/.test(a));

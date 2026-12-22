@@ -18,7 +18,7 @@ Then open http://localhost:4173. Nothing to install: it needs Node 20+, `python3
 
 From week 8 the projects are **Nod** (an agent you talk to, which waits for a thumbs-up before it changes anything) and **Mirror** (a small model that reads your posture from webcam landmarks). Some of their challenges carry a **live lab**: once the tests pass, the game runs the same file on frames from your own microphone or camera and judges a few short steps, such as "stay silent" or "hold a thumbs-up". A lab is a 40 XP bonus and never blocks a lesson. Sound and video stay on this computer; the landmark model is downloaded once from Google's servers.
 
-Clear a lesson (all challenges pass, 60% on the exam) to unlock the next. Each week ends with a boss that mixes that week's questions with earlier ones. The Certification tab has 130 practice questions for AWS AIF-C01 by exam domain, and a timed 65-question mock exam.
+Clear a lesson (all challenges pass, 60% on the exam) to unlock the next. Each week ends with a boss that mixes that week's questions with earlier ones. The Certification tab has 130 practice questions for AWS AIF-C01 by exam domain, and a timed 65-question mock exam. It also has a study guide for AIF-C01 and for AIP-C01 (Generative AI Developer - Professional): for each task in the official exam guide, the Udemy sections that cover it and what to read on top.
 
 Points, stars, ranks and badges are explained under "How it works" in the game.
 
@@ -30,6 +30,7 @@ Points, stars, ranks and badges are explained under "How it works" in the game.
 | `public/` | the page you play in; `lab.js` captures the camera and microphone |
 | `content/lessons/NNNN/` | each mission: brief, starter, tests, solution, explanation, exam |
 | `content/cert/` | the certification question bank |
+| `content/cert/study/` | one study guide per exam: exam-guide tasks mapped to Udemy sections and extra reading |
 | `content/AUTHORING.md` | how missions and live labs are written |
 | `workspace/` | your code, one folder per lesson |
 | `save/progress.json` | your progress |

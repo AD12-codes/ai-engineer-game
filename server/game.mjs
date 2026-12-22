@@ -346,7 +346,7 @@ export function view(state, content) {
     },
     ranks: RANKS.map(([min, name]) => ({ min, name })),
     weeks, nextLesson, badges, newBadges,
-    cert: { domains, right: certRight, total: Object.keys(cert.byId).length, xp: certXp, mocks: state.cert.mocks.slice(-8), goodMocks, passedReal: state.cert.passedReal, canMock: Object.keys(cert.byId).length >= 20 },
+    cert: { domains, right: certRight, total: Object.keys(cert.byId).length, xp: certXp, mocks: state.cert.mocks.slice(-8), goodMocks, passedReal: state.cert.passedReal, canMock: Object.keys(cert.byId).length >= 20, study: (cert.study || []).map((g) => ({ slug: g.slug, code: g.code, name: g.name, course: g.course.title })) },
     settings: state.settings, log: state.log.slice(0, 12), rules: RULES,
   };
 }
