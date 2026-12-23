@@ -298,10 +298,10 @@ docker push $REGISTRY/ragdocs-fastpath:v1</code></pre>
 
   <div class="q" data-answer="1">
     <p>From lesson 7: why does this compose file need no volume for your vectors?</p>
-    <button>Containers keep their files forever</button>
+    <button>Containers keep all their files forever</button>
     <button>The index lives in S3 Vectors</button>
     <button>The API rebuilds it each start</button>
-    <button>Compose adds one by default</button>
+    <button>Compose adds one volume by default</button>
     <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a>: the vectors are in a vector bucket in your AWS account, not on the machine that runs the code. A container's own filesystem is discarded with the container, which is harmless when the container stores nothing.</p>
   </div>
 

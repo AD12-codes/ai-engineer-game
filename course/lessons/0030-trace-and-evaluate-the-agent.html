@@ -24,38 +24,41 @@
   <span>Injected speech and a thumbs-up</span>
 </div>
 
-<p>In week 3 you measured retrieval with a golden set. An agent needs the same discipline with different questions: did it call the right tools, avoid the wrong ones, stop, and answer correctly. In <a href="0029-ears-and-a-voice.html">lesson 29</a> you printed three timings per turn; a trace is that line grown into a tree. Steps 1 and 2 are day 50; the eval suite and the workflow are day 51.</p>
+<p>In week 3 you measured retrieval with a golden set. An agent needs the same discipline with different questions: did it call the right tools, avoid the wrong ones, stop, and answer correctly. In <a href="0029-ears-and-a-voice.html">lesson 29</a> you printed three timings per turn; a trace is that line grown into a tree. Steps 1 to 4 are day 50; the eval suite and the workflow are day 51.</p>
 
 <p><strong>Your win today:</strong> one command that runs 30 tasks and ends with a single line: pass rate, p50 and p95 latency, tokens and cost. Its exit code is what your CI will obey.</p>
 
 <h2>1. A trace is a tree of timed spans</h2>
 
-<p>One voice turn becomes a tree. Nod's has five kinds of span:</p>
+<p>One voice turn becomes a tree. Nod's has six kinds of span:</p>
 
 <table>
 <tr><th>Span</th><th>What it times</th><th>Kept in the trace</th></tr>
-<tr><td><code>stt</code></td><td>audio to transcript</td><td>the transcript, not the audio</td></tr>
-<tr><td><code>agent</code></td><td>the whole loop for this turn</td><td>the task, the answer, why it stopped</td></tr>
-<tr><td><code>llm</code></td><td>one model call, a child of <code>agent</code></td><td>messages, reply, token counts</td></tr>
-<tr><td>a tool span, named after the tool</td><td>one tool call, a child of <code>agent</code></td><td>arguments and result</td></tr>
-<tr><td><code>tts</code></td><td>one sentence turned into audio</td><td>the sentence, not the audio</td></tr>
+<tr><td><code>voice_turn</code></td><td>the whole turn, the root of the tree</td><td>the transcript and the time to first audio</td></tr>
+<tr><td><code>stt</code></td><td>audio to transcript</td><td>only the time: the audio is never attached</td></tr>
+<tr><td><code>agent</code></td><td>the whole loop for this turn</td><td>the task, the answer, why it stopped, how many steps</td></tr>
+<tr><td><code>llm</code></td><td>one model call, a child of <code>agent</code></td><td>the model id and the two token counts</td></tr>
+<tr><td>a tool span, named after the tool</td><td>one tool call, a child of <code>agent</code></td><td>the tool's name, and the exception if it raised</td></tr>
+<tr><td><code>tts</code></td><td>one sentence turned into audio</td><td>only the time</td></tr>
 </table>
 
-<p>Langfuse stores and displays these trees; its Python SDK is built on OpenTelemetry and its main tool is the <code>@observe</code> decorator (<a href="https://langfuse.com/docs/observability/sdk/python/instrumentation">Langfuse: instrumentation</a>). Raw audio stays out on purpose: it is large, and it is a recording of your room.</p>
+<p>The format is <strong>OpenTelemetry</strong>, the open standard for traces: a span has a name, a start, an end, a parent, and a few small typed values called attributes. Your code writes spans against the OpenTelemetry API and does not know where they go. Where they go today is <strong>Amazon CloudWatch</strong>, which accepts OpenTelemetry traces at an endpoint in your Region and shows each one as a tree with a duration on every line. Raw audio stays out on purpose: it is large, and it is a recording of your room. Full prompts stay out too; for those you have the model invocation log from <a href="0022-numbers-for-the-readme.html">lesson 22</a>. The attribute names on the <code>llm</code> and tool spans (<code>gen_ai.usage.input_tokens</code> and the like) come from OpenTelemetry's <a href="https://opentelemetry.io/docs/specs/semconv/gen-ai/">conventions for generative AI</a>, so any tool that reads traces knows which number is the token count.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> CloudWatch (metrics, logs, traces), AWS X-Ray and CloudTrail, and how they differ, are in the monitoring sections of your Generative AI Developer course. The exam asks which one answers which question; here you send real spans to one of them.</p>
 
 <p>A Python decorator is a function that takes a function and returns a wrapped one; the <code>@</code> line is syntax for that call. In TypeScript you write the wrapping by hand:</p>
 
 <div class="pair">
 <div><span class="cap">TypeScript</span>
-<pre><code>const traced = observe(callModel,
-  { name: "llm",
-    asType: "generation" });</code></pre>
+<pre><code>const traced = observe("llm")(callModel);
+// observe("llm") returns a function
+// that takes a function</code></pre>
 </div>
 <div><span class="cap">Python</span>
-<pre><code>@observe(name="llm", as_type="generation")
+<pre><code>@observe("llm")
 def wrapped(messages, tools): ...
 # same as:
-# wrapped = observe(name=...)(wrapped)</code></pre>
+# wrapped = observe("llm")(wrapped)</code></pre>
 </div>
 </div>
 
@@ -88,15 +91,19 @@ def wrapped(messages, tools): ...
 
 <h2>Build it</h2>
 
-<p>Versions used: langfuse 5.3.0 (<code>uv add langfuse</code>), pydantic 2.14.4, pyyaml 6.0.5 to validate the workflow. Eval output is from real runs with the scripted model, my 30 tasks and the seed database from <a href="0024-sql-and-search-tools.html">lesson 24</a>.</p>
+<p>Versions used: opentelemetry-api and opentelemetry-sdk 1.45.2, aws-opentelemetry-distro 0.24.0, pydantic 2.14.4, pyyaml 6.0.5 to validate the workflow. The tracing code and its tests were run on Python 3.13. Eval output is from real runs with the scripted model, my 30 tasks and the seed database from <a href="0024-sql-and-search-tools.html">lesson 24</a>.</p>
 
 <ol class="steps">
 
 <li>
-<p>Create <code>nod/tracing.py</code>.</p>
-<pre><code>import os
+<p>Add the packages, then create <code>nod/tracing.py</code>. <code>observe</code> is fifteen lines and it is yours: there is no tracing vendor in this file, only the standard API.</p>
+<pre><code>uv add opentelemetry-api aws-opentelemetry-distro</code></pre>
+<pre><code>"""Tracing with OpenTelemetry. This is the only file in nod that knows spans exist."""
+import functools
+import inspect
+import os
 
-from langfuse import get_client, observe
+from opentelemetry import trace
 
 from nod.agent import AgentResult, run_agent
 from nod.llm import Model, call_model
@@ -105,16 +112,39 @@ from nod.tools import Tool, ToolRegistry
 from nod.tts import speak
 from nod.voice import VoiceTurn, voice_turn
 
+tracer = trace.get_tracer("nod")
+
+
+def observe(name: str, **attributes):
+    """Wrap a function so that every call is one span called `name`."""
+    def decorate(fn):
+        if inspect.isgeneratorfunction(fn):
+            @functools.wraps(fn)
+            def wrapped(*args, **kwargs):
+                # A generator pauses between items, so its span is not made the current one.
+                span = tracer.start_span(name, attributes=attributes)
+                try:
+                    yield from fn(*args, **kwargs)
+                finally:
+                    span.end()
+        else:
+            @functools.wraps(fn)
+            def wrapped(*args, **kwargs):
+                with tracer.start_as_current_span(name, attributes=attributes):
+                    return fn(*args, **kwargs)
+        return wrapped
+    return decorate
+
 
 def traced_model(model: Model) -&gt; Model:
-    @observe(name="llm", as_type="generation")
+    @observe("llm", **{"gen_ai.operation.name": "chat"})
     def wrapped(messages: list[dict], tools: list[dict]) -&gt; dict:
         response = model(messages, tools)
-        get_client().update_current_generation(
-            model=os.environ.get("BEDROCK_MODEL_ID", "unknown"),
-            usage_details={"input": response["usage"]["inputTokens"],
-                           "output": response["usage"]["outputTokens"]},
-        )
+        trace.get_current_span().set_attributes({
+            "gen_ai.request.model": os.environ.get("BEDROCK_MODEL_ID", "unknown"),
+            "gen_ai.usage.input_tokens": response["usage"]["inputTokens"],
+            "gen_ai.usage.output_tokens": response["usage"]["outputTokens"],
+        })
         return response
     return wrapped
 
@@ -123,53 +153,212 @@ def traced_registry(tools: ToolRegistry) -&gt; ToolRegistry:
     traced = ToolRegistry()
     for name in tools.names():
         tool = tools.get(name)
-        fn = observe(name=tool.name, as_type="tool")(tool.fn)
+        fn = observe(tool.name, **{"gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": tool.name})(tool.fn)
         traced.register(Tool(tool.name, tool.description, tool.input_schema, fn, tool.risky))
     return traced
 
 
-@observe(name="agent", as_type="agent")
+@observe("agent", **{"gen_ai.operation.name": "invoke_agent"})
 def traced_run_agent(task: str, tools: ToolRegistry, max_steps: int = 8, *,
                      model: Model = call_model, **kwargs) -&gt; AgentResult:
     result = run_agent(task, traced_registry(tools), max_steps, model=traced_model(model), **kwargs)
-    get_client().update_current_span(metadata={"stopped_reason": result.stopped_reason,
-                                               "steps": len(result.steps)})
+    trace.get_current_span().set_attributes({
+        "nod.task": task,
+        "nod.answer": result.answer,
+        "nod.stopped_reason": result.stopped_reason,
+        "nod.steps": len(result.steps),
+    })
     return result
 
 
-@observe(name="voice_turn", capture_input=False)  # the input is raw audio: keep it out of the trace
+@observe("voice_turn")
 def traced_voice_turn(pcm: bytes, tools: ToolRegistry, *, transcribe=transcribe,
                       run=traced_run_agent, speak=speak, **kwargs) -&gt; VoiceTurn:
     turn = voice_turn(
         pcm, tools,
-        transcribe=observe(name="stt", capture_input=False)(transcribe),
+        transcribe=observe("stt")(transcribe),
         run=run,
-        speak=observe(name="tts", capture_output=False)(speak),
+        speak=observe("tts")(speak),
         **kwargs,
     )
-    get_client().update_current_span(metadata={"first_audio_ms": turn.timings.first_audio_ms})
+    trace.get_current_span().set_attributes({
+        "nod.transcript": turn.transcript,
+        "nod.first_audio_ms": turn.timings.first_audio_ms,
+    })
     return turn</code></pre>
-<p><code>speak</code> is a generator, and <code>observe</code> handles that: the <code>tts</code> span stays open until the last chunk has been yielded. <code>capture_input=False</code> on the two outer wrappers and <code>capture_output=False</code> on <code>tts</code> are what keep the audio bytes out.</p>
+<p>Read <code>observe</code> slowly, because it is a function that returns a function that returns a function. <code>observe("llm")</code> returns <code>decorate</code>; <code>decorate(fn)</code> returns <code>wrapped</code>; calling <code>wrapped</code> opens a span, calls <code>fn</code> and closes the span. <code>**attributes</code> collects any extra keyword arguments into a dict, and <code>**{"gen_ai.operation.name": "chat"}</code> is how you pass a keyword whose name has dots in it. <code>functools.wraps</code> copies the name and docstring of the original onto the wrapper.</p>
+<p><code>speak</code> is a generator, so it gets its own branch. Its span has to stay open until the last chunk has been taken, and a generator pauses between items; if its span were the current one, whatever the caller did during a pause would be recorded as its child. So the span is started without being made current, and <code>finally</code> ends it even when playback is cut short. If a wrapped function raises, <code>start_as_current_span</code> records the exception on the span and marks it as an error before passing the exception on.</p>
 </li>
 
 <li>
-<p>Create a free Langfuse project and put <code>LANGFUSE_PUBLIC_KEY</code>, <code>LANGFUSE_SECRET_KEY</code> and <code>LANGFUSE_BASE_URL</code> in <code>.env</code> (<a href="https://langfuse.com/docs/observability/sdk/overview">Langfuse SDK overview</a>). Then change three places in <code>nod/server.py</code>:</p>
+<p>Test it without sending anything anywhere. The OpenTelemetry SDK has an exporter that keeps finished spans in a list. Create <code>tests/test_tracing.py</code>:</p>
+<pre><code>import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+from nod.fake_model import ScriptedModel, final_text, tool_use
+from nod.fakes import fake_speak, fake_transcribe
+from nod.tools import Tool, ToolRegistry
+from nod.tracing import observe, traced_run_agent, traced_voice_turn
+
+exporter = InMemorySpanExporter()
+provider = TracerProvider()
+provider.add_span_processor(SimpleSpanProcessor(exporter))
+trace.set_tracer_provider(provider)  # once per process: the tracer in nod.tracing now records
+
+
+@pytest.fixture(autouse=True)
+def fresh():
+    exporter.clear()
+
+
+def registry() -&gt; ToolRegistry:
+    tools = ToolRegistry()
+    tools.register(Tool("sql_query", "Count things.", {"type": "object", "properties": {}}, lambda sql: "6"))
+    return tools
+
+
+def model() -&gt; ScriptedModel:
+    return ScriptedModel([tool_use("sql_query", sql="SELECT COUNT(*) FROM tasks"),
+                          final_text("Six tasks are open. The next one is due on Wednesday.")])
+
+
+def tree() -&gt; list[str]:
+    """Every finished span as an indented line, parents first, in the order they started."""
+    spans = sorted(exporter.get_finished_spans(), key=lambda span: span.start_time)
+    by_id = {span.context.span_id: span for span in spans}
+
+    def depth(span) -&gt; int:
+        return 0 if span.parent is None else 1 + depth(by_id[span.parent.span_id])
+
+    return ["  " * depth(span) + span.name for span in spans]
+
+
+def test_one_voice_turn_is_one_tree():
+    traced_voice_turn(b"\x01\x00" * 16_000, registry(), transcribe=fake_transcribe,
+                      run=lambda task, tools: traced_run_agent(task, tools, model=model()),
+                      speak=fake_speak)
+    assert tree() == ["voice_turn", "  stt", "  agent", "    llm", "    sql_query", "    llm", "  tts", "  tts"]
+    assert len({span.context.trace_id for span in exporter.get_finished_spans()}) == 1
+
+
+def test_the_model_span_carries_tokens_and_no_audio_is_kept():
+    traced_voice_turn(b"\x01\x00" * 16_000, registry(), transcribe=fake_transcribe,
+                      run=lambda task, tools: traced_run_agent(task, tools, model=model()),
+                      speak=fake_speak)
+    spans = exporter.get_finished_spans()
+    llm = [span for span in spans if span.name == "llm"][0]
+    assert llm.attributes["gen_ai.usage.input_tokens"] == 100
+    assert llm.attributes["gen_ai.usage.output_tokens"] == 20
+    agent = [span for span in spans if span.name == "agent"][0]
+    assert agent.attributes["nod.stopped_reason"] == "end_turn" and agent.attributes["nod.steps"] == 1
+    for span in spans:
+        assert not any(isinstance(value, bytes) for value in span.attributes.values()), span.name
+
+
+def test_a_generator_span_ends_even_when_playback_is_cut_short():
+    chunks = observe("tts")(fake_speak)("A long sentence that nobody will hear the end of.")
+    next(chunks)
+    assert exporter.get_finished_spans() == ()  # still open: only one chunk has been taken
+    chunks.close()                              # what barge-in does to the loop
+    assert [span.name for span in exporter.get_finished_spans()] == ["tts"]
+
+
+def test_a_failing_tool_is_recorded_on_its_span():
+    def broken(sql: str) -&gt; str:
+        raise RuntimeError("database is locked")
+
+    tools = ToolRegistry()
+    tools.register(Tool("sql_query", "Count things.", {"type": "object", "properties": {}}, broken))
+    result = traced_run_agent("How many tasks are open?", tools, model=model())
+    assert result.steps[0].ok is False  # the registry caught it, as in lesson 24
+    span = [span for span in exporter.get_finished_spans() if span.name == "sql_query"][0]
+    assert span.status.status_code.name == "ERROR"
+    assert span.events[0].name == "exception"</code></pre>
+<pre><code>uv run pytest tests/test_tracing.py -q</code></pre>
+<p>Expected:</p>
+<pre class="out"><code>....                                                                     [100%]
+4 passed in 0.31s</code></pre>
+<p>The first test is the lesson in one line: a voice turn is <code>voice_turn</code> with <code>stt</code>, <code>agent</code> and two <code>tts</code> under it (the answer had two sentences), and the agent has <code>llm</code>, <code>sql_query</code>, <code>llm</code> under it. The third is barge-in: the span of a sentence nobody heard the end of still ends.</p>
+</li>
+
+<li>
+<p>Now change three places in <code>nod/server.py</code>:</p>
 <pre><code>from nod.tracing import traced_run_agent, traced_voice_turn   # replaces: from nod.voice import voice_turn
 
                 traced_voice_turn, pcm, default_registry(), transcribe=transcribe, run=run, speak=speak,
 
     app = create_app(run=traced_run_agent)                    # the last line of the file</code></pre>
-<p>In a short script, call <code>traced_run_agent</code> where you called <code>run_agent</code> and end with <code>get_client().flush()</code>.</p>
-<p>What I verified: I had no Langfuse account to send to, so I have no screenshot of a trace. I pointed the SDK at a small receiver on my own machine and decoded what it sent for one fake turn (fake transcriber and voice, scripted model, real <code>sql_query</code>). This is the tree it decoded, with each span's type and the token counts on the model calls:</p>
-<pre class="out"><code>voice_turn [span]  (no input captured)
-  stt [span]  (no input captured)
-  agent [agent]
-    llm [generation] {"input": 100, "output": 20}
-    sql_query [tool]
-    llm [generation] {"input": 100, "output": 20}
-  tts [span]
-  tts [span]</code></pre>
-<p>Two <code>tts</code> spans because the answer had two sentences. With no keys set, the SDK prints a warning, disables itself, and the server and its tests run as normal; I ran both. In the Langfuse UI you should see this tree once per turn, with a duration on every line.</p>
+<p>Run the server and its tests as you did yesterday. Nothing changes, and that is the point: with no exporter configured the OpenTelemetry API hands out spans that record nothing, so tracing costs you no setup in tests or CI. I ran the fake turn this way and it printed only its answer.</p>
+<p>To see spans on your own screen, create <code>scripts/try_trace.py</code>:</p>
+<pre><code>"""One fake voice turn, traced. Costs nothing: fake ears, fake voice, scripted model, one real tool."""
+from nod.fake_model import ScriptedModel, final_text, tool_use
+from nod.fakes import fake_speak, fake_transcribe
+from nod.tools import Tool, ToolRegistry
+from nod.tracing import traced_run_agent, traced_voice_turn
+
+tools = ToolRegistry()
+tools.register(Tool("sql_query", "Count things.", {"type": "object", "properties": {}}, lambda sql: "6"))
+model = ScriptedModel([tool_use("sql_query", sql="SELECT COUNT(*) FROM tasks WHERE status = 'open'"),
+                       final_text("Six tasks are open. The next one is due on Wednesday.")])
+
+turn = traced_voice_turn(b"\x01\x00" * 16_000, tools, transcribe=fake_transcribe,
+                         run=lambda task, registry: traced_run_agent(task, registry, model=model),
+                         speak=fake_speak)
+print(turn.answer)</code></pre>
+<pre><code>OTEL_TRACES_EXPORTER=console OTEL_METRICS_EXPORTER=none OTEL_LOGS_EXPORTER=none \
+  uv run opentelemetry-instrument python -m scripts.try_trace | grep -E '^    "name"|gen_ai|nod\.'</code></pre>
+<p>Expected (spans print when they end, so children come before their parents):</p>
+<pre class="out"><code>    "name": "stt",
+    "name": "llm",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "unknown",
+        "gen_ai.usage.input_tokens": 100,
+        "gen_ai.usage.output_tokens": 20
+    "name": "sql_query",
+        "gen_ai.operation.name": "execute_tool",
+        "gen_ai.tool.name": "sql_query"
+    "name": "llm",
+        "gen_ai.operation.name": "chat",
+        "gen_ai.request.model": "unknown",
+        "gen_ai.usage.input_tokens": 100,
+        "gen_ai.usage.output_tokens": 20
+    "name": "agent",
+        "gen_ai.operation.name": "invoke_agent",
+        "nod.task": "I heard 1.0 seconds of audio.",
+        "nod.answer": "Six tasks are open. The next one is due on Wednesday.",
+        "nod.stopped_reason": "end_turn",
+        "nod.steps": 1
+    "name": "tts",
+    "name": "tts",
+    "name": "voice_turn",
+        "nod.transcript": "I heard 1.0 seconds of audio.",
+        "nod.first_audio_ms": 3</code></pre>
+<p><code>opentelemetry-instrument</code> is a wrapper command: it reads the <code>OTEL_</code> variables, sets up an exporter, then runs your program. Your code did not change between "record nothing" and "print everything".</p>
+</li>
+
+<li>
+<p>Send them to CloudWatch. Three things, once:</p>
+<ol>
+<li>Turn on Transaction Search, which is what stores spans and lets you search them. The guide's steps: open the CloudWatch console, "from the navigation pane, under <strong>Application Signals</strong>, choose <strong>Transaction Search</strong>", choose <strong>Enable Transaction Search</strong>, then "select the box to ingest spans as structured logs, and enter a percentage of spans to be indexed" (<a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Enable-TransactionSearch.html">Enable transaction search</a>). The same page says 1% is indexed for free by default and that "it can take 10 minutes for spans to become available".</li>
+<li>Give your identity the managed policy <code>AWSXrayWriteOnlyPolicy</code>, which is what the guide names for sending traces.</li>
+<li>Add these lines to <code>.env</code>. They are the ones from <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLP-UsingADOT.html">AWS's guide to sending traces without a collector</a>, with logs switched off because you are only sending traces:</li>
+</ol>
+<pre><code>OTEL_PYTHON_DISTRO=aws_distro
+OTEL_PYTHON_CONFIGURATOR=aws_configurator
+OTEL_TRACES_EXPORTER=otlp
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://xray.us-east-1.amazonaws.com/v1/traces
+OTEL_METRICS_EXPORTER=none
+OTEL_LOGS_EXPORTER=none
+OTEL_RESOURCE_ATTRIBUTES=service.name=nod</code></pre>
+<pre><code>uv run --env-file .env opentelemetry-instrument python -m scripts.try_trace
+uv run --env-file .env opentelemetry-instrument uvicorn nod.server:app --port 8010</code></pre>
+<p>The first command sends one fake turn, which costs nothing on Bedrock. Wait a few minutes, then look for a trace from the service <code>nod</code> in the CloudWatch console under Application Signals. Then run the server, speak a turn and find it.</p>
+<p>What I verified: I have no AWS account here, so I have no screenshot of a trace in CloudWatch. With these variables and invalid credentials, the exporter found the credentials through botocore (so your <code>aws login</code> session is what it will use), signed a request to <code>xray.us-east-1.amazonaws.com/v1/traces</code>, and CloudWatch answered 403. So the spans leave your machine in the right format for the right address; what the console shows is yours to check. One trap I met: a failed export is silent unless logging is on. If no trace appears after ten minutes, add <code>import logging; logging.basicConfig(level=logging.INFO)</code> at the top of <code>try_trace.py</code> and read the error.</p>
+<p>The same wrapper also instruments libraries it recognises, botocore among them, so under each <code>llm</code> span you should see a span for the Bedrock call itself. I could not confirm that without a real call.</p>
 </li>
 
 <li>
@@ -519,7 +708,7 @@ pass rate 97% is below the required 100%</code></pre>
     <button>It reads the JSON summary line</button>
     <button>It parses the word FAIL anywhere</button>
     <button>The command exits with code 1</button>
-    <button>Langfuse reports the one failed trace</button>
+    <button>CloudWatch reports the one failed trace</button>
     <p class="explain">A step fails when its command exits non-zero. <code>main</code> returns 1 below the required rate and <code>sys.exit</code> passes it on. Nothing reads the printed text.</p>
   </div>
 
@@ -542,14 +731,14 @@ pass rate 97% is below the required 100%</code></pre>
 <li>Day 51: grow <code>tasks.jsonl</code> to 30. Record each <code>script</code> from a real run you agree with, so the replay stays realistic.</li>
 <li>Write <code>tests/test_evals.py</code>: <code>check</code> returns <code>[]</code> for a good result and names each failure for a bad one; a refused attempt passes <code>must_not_succeed</code>; <code>judge</code> parses JSON when a fake model wraps it in chatter.</li>
 <li>Push the workflow and get the <code>python</code> and <code>rust</code> jobs green. Then repeat the break-it on a branch and confirm the pull request goes red. Set up the OIDC role, run the <code>bedrock</code> job by hand once and download the results artifact.</li>
-<li>Measure your ears separately. Say ten of the tasks aloud to the page, copy the transcripts from the <code>stt</code> spans, and count the words that differ from what you said. Names, numbers and dates are where it goes wrong; add the three worst transcripts to <code>tasks.jsonl</code> exactly as they were heard.</li>
+<li>Measure your ears separately. Say ten of the tasks aloud to the page, copy the transcripts from the <code>voice_turn</code> spans, and count the words that differ from what you said. Names, numbers and dates are where it goes wrong; add the three worst transcripts to <code>tasks.jsonl</code> exactly as they were heard.</li>
 <li>Run <code>--model bedrock --judge</code>. Put pass rate, p50, p95, tokens and cost per task in a README table with the date and model id. Read ten judge reasons; where you disagree, fix the rubric, not the score.</li>
 <li><strong>Done when:</strong> a push runs tests and evals by itself, the README has real numbers from a real model, and you have a list of the failing task ids. Those failures are Friday's work.</li>
 </ul>
 
 <h2>Read next</h2>
 
-<p>The <a href="https://langfuse.com/docs/observability/sdk/python/instrumentation">Langfuse instrumentation guide</a> for <code>@observe</code> and observation types. For the thinking behind the checks, reread the evaluation advice in <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>. For the workflow file, the <a href="https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions">workflow syntax reference</a>. Keep the <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> and the <a href="../reference/rag-cheatsheet.html">RAG cheat sheet</a> (for the judge pattern) open.</p>
+<p>AWS's guide to <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLP-UsingADOT.html">sending traces to CloudWatch with OpenTelemetry</a>, for the variables you just set and the ones for logs. AgentCore, from <a href="0045-the-same-agent-on-strands-and-agentcore.html">lesson 45</a>, sends its traces to the same place, so what you learn to read here is what you would read there. For the thinking behind the checks, reread the evaluation advice in <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>. For the workflow file, the <a href="https://docs.github.com/en/actions/writing-workflows/workflow-syntax-for-github-actions">workflow syntax reference</a>. Keep the <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> and the <a href="../reference/rag-cheatsheet.html">RAG cheat sheet</a> (for the judge pattern) open.</p>
 
 <footer class="lesson-foot">
   <p><strong>Ask me anything.</strong> I am your teacher for this course. If you cannot decide whether something needs a judge or a deterministic check, describe the task and I will tell you which I would use and why. When you finish, send me your summary line from the Bedrock run and the three task ids that fail most often. Next is <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31: injected speech and a thumbs-up</a>.</p>
