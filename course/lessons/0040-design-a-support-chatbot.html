@@ -34,7 +34,7 @@
 
 <h2>1. The structure</h2>
 
-<p>Follow the same seven steps every time, with a clock. The order matters more than any one answer: requirements before boxes, numbers before technology, evaluation before polish.</p>
+<p>Follow the same eight steps every time, with a clock. The order matters more than any one answer: requirements before boxes, numbers before technology, evaluation before polish.</p>
 
 <table>
 <tr><th>#</th><th>Step</th><th>Minutes</th><th>You have this from</th></tr>
@@ -44,7 +44,8 @@
 <tr><td>4</td><td>Deep dive: knowledge and retrieval</td><td>6</td><td>ragdocs</td></tr>
 <tr><td>5</td><td>Deep dive: actions, routing, handover</td><td>6</td><td>nod, mirror, lesson 39</td></tr>
 <tr><td>6</td><td>Evaluation, guardrails, observability</td><td>6</td><td>Lessons 13, 16, 30, 31, 34</td></tr>
-<tr><td>7</td><td>Cost, failure modes, what you would build first</td><td>5</td><td>Lessons 22, 39</td></tr>
+<tr><td>7</td><td>Name the AWS service for each box</td><td>4</td><td>The AWS track: lessons 42 to 47</td></tr>
+<tr><td>8</td><td>Cost, failure modes, what you would build first</td><td>5</td><td>Lessons 22, 39</td></tr>
 </table>
 
 <h2>2. Start simple and say why</h2>
@@ -122,7 +123,7 @@ print(f"{per_day * tok_in / 1e6:,.0f} M input tokens and {per_day * tok_out / 1e
 <summary>Compare with my version</summary>
 <ul>
   <li><strong>Chunking:</strong> by article structure with overlap, each chunk carrying title and URL. I would start with the recursive chunker from <a href="0009-chunk-with-overlap.html">lesson 9</a> and change it only when the eval says so.</li>
-  <li><strong>Hybrid search:</strong> embeddings for paraphrase, BM25 for exact terms such as error codes and plan names, fused with reciprocal rank fusion (<a href="0014-bm25-and-rank-fusion.html">lesson 14</a>); then a cross-encoder re-ranks the top 20 or so (<a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>).</li>
+  <li><strong>Hybrid search:</strong> embeddings for paraphrase, BM25 for exact terms such as error codes and plan names, fused with reciprocal rank fusion (<a href="0014-bm25-and-rank-fusion.html">lesson 14</a>); then a re-rank model, a cross-encoder such as Cohere Rerank on Bedrock, reorders the top 20 or so (<a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>).</li>
   <li><strong>Grounding:</strong> the prompt allows answers only from the retrieved chunks, requires citations, and allows "I don't know" (<a href="0012-cite-or-say-i-dont-know.html">lesson 12</a>). An abstention offers handover.</li>
   <li><strong>Freshness:</strong> ingestion is triggered by the CMS on publish; chunks carry an updated-at date; deleted articles are removed from the index, not left to rot.</li>
   <li><strong>Measured by:</strong> recall@5 and MRR on a golden set built from real questions, then judged faithfulness. "In my project, adding BM25 and a re-ranker moved recall@5 from X to Y": say your own numbers here.</li>
@@ -157,6 +158,31 @@ print(f"{per_day * tok_in / 1e6:,.0f} M input tokens and {per_day * tok_out / 1e
   <li><strong>Personal data:</strong> redact before logging, restrict who can read traces, keep data in region, set retention.</li>
 </ul>
 <p class="note udemy"><strong>Udemy:</strong> responsible AI, security and governance, and Amazon Bedrock Guardrails are exam domains. Watch those sections in your AI Practitioner course; in an interview at an AWS shop, name the managed service and then explain what it does underneath.</p>
+</details>
+</li>
+
+<li>
+<p><strong>Name the AWS box (4 min).</strong> The interviewer says: "We are an AWS shop. Which services is that?" Go through your diagram and name one for each part, then say which of them you have run yourself.</p>
+<details>
+<summary>Compare with my version</summary>
+<table>
+<tr><th>Part of the design</th><th>On AWS</th><th>You ran it in</th></tr>
+<tr><td>Model calls, streamed</td><td>Amazon Bedrock: Converse and ConverseStream</td><td>lessons 11 and 47</td></tr>
+<tr><td>Embeddings and the vector index</td><td>Titan Text Embeddings V2, Amazon S3 Vectors</td><td>lessons 2 and 10</td></tr>
+<tr><td>Retrieval as a managed service</td><td>Bedrock Knowledge Bases</td><td>lesson 42, scored against your own</td></tr>
+<tr><td>Re-ranking</td><td>a rerank model through Bedrock</td><td>lesson 15</td></tr>
+<tr><td>Filters on input and output</td><td>Bedrock Guardrails</td><td>lessons 43 and 31</td></tr>
+<tr><td>Prompts with versions</td><td>Bedrock Prompt Management</td><td>lesson 23</td></tr>
+<tr><td>The agent and its tools</td><td>your own loop, or Strands Agents on AgentCore Runtime; tools over MCP</td><td>lessons 23 to 28 and 45</td></tr>
+<tr><td>The small routing model</td><td>Bedrock Model Distillation, or your own model in a container</td><td>lesson 46 (the decision), Mirror (your own)</td></tr>
+<tr><td>Speech</td><td>Amazon Transcribe and Amazon Polly</td><td>lesson 29</td></tr>
+<tr><td>Traces and model logs</td><td>CloudWatch with OpenTelemetry; model invocation logging</td><td>lessons 30 and 22</td></tr>
+<tr><td>Identity</td><td>IAM roles: IAM Roles Anywhere for a server outside AWS, a task role inside it</td><td>lesson 44</td></tr>
+<tr><td>Where it runs</td><td>images in Amazon ECR, run on your own server or on ECS with Fargate</td><td>lesson 21 (ECR and your server)</td></tr>
+<tr><td>Spend</td><td>AWS Budgets, and a cost per query you computed</td><td>lessons 2 and 22</td></tr>
+</table>
+<p>Then be exact about the edge of your experience: "I pushed images to ECR and ran them on my own server with short-lived credentials. I have not run them on Fargate; the task would get its permissions from a task role, and nothing in my code would change because it never held keys." A precise limit is more convincing than a longer list.</p>
+<p class="note udemy"><strong>Udemy:</strong> the services in this table that you have only named (ECS and Fargate, SageMaker endpoints, OpenSearch Serverless as a vector store, AWS Transform, Amazon Q Developer and Kiro) are covered in your two courses. Before the mocks, make sure you can say in one sentence what each is for.</p>
 </details>
 </li>
 

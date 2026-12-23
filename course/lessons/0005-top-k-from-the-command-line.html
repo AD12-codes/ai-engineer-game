@@ -27,7 +27,7 @@
   <span class="now">CLI</span>
 </div>
 
-<p>You can load records and compare two vectors. Search is the step that joins them: compare one query vector with <em>all</em> the records and return the <code>k</code> closest. This is exact, brute-force nearest-neighbour search. Qdrant, which you start using next week, exists to avoid scanning everything; knowing the exact version is how you will judge what it trades away.</p>
+<p>You can load records and compare two vectors. Search is the step that joins them: compare one query vector with <em>all</em> the records and return the <code>k</code> closest. This is exact, brute-force nearest-neighbour search. A vector index such as Amazon S3 Vectors, which you start using next week, exists to avoid scanning everything; knowing the exact version is how you will judge what it trades away.</p>
 
 <p><strong>Your win today:</strong> <code>cargo run -- --file tiny.json --like 0 -k 3</code> prints the three records closest to record 0, best first.</p>
 

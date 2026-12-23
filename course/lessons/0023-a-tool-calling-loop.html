@@ -336,6 +336,16 @@ run_loop("anything", again)</code></pre>
 <li>Run the loop against Bedrock with five real questions about your corpus. Word them the way you would say them aloud ("what does the KYC direction say about high risk customers"), because from <a href="0029-ears-and-a-voice.html">lesson 29</a> the task arrives as speech. For each, write down the query the model chose. Was it better or worse than your own words?</li>
 <li>Write <code>tests/test_loop.py</code>: with a <code>ScriptedModel</code> and <code>rag_search</code> monkeypatched to return a fixed string, assert the answer, that the model was called twice, and that the second call's last message contains a <code>toolResult</code> with the right <code>toolUseId</code>.</li>
 <li>Ask one question your corpus cannot answer. Does the model say so, or invent something? Keep the transcript for Friday's eval tasks.</li>
+<li>Give the system prompt a version. A prompt in a Python string changes with every commit and nobody can say which wording produced which answer. In the Bedrock console, open <strong>Prompt Management</strong>, create a prompt called <code>nod-system</code>, paste <code>SYSTEM_PROMPT</code> in as a text prompt, and create version 1. A prompt can hold variables written <code>{{name}}</code>; you need none yet. Then read it at start-up instead of hard-coding it:
+<pre><code>def system_prompt(client, prompt_id: str, version: str) -&gt; str:
+    prompt = client.get_prompt(promptIdentifier=prompt_id, promptVersion=version)
+    variant = next(v for v in prompt["variants"] if v["name"] == prompt["defaultVariant"])
+    return variant["templateConfiguration"]["text"]["text"]
+
+
+# client = boto3.client("bedrock-agent", region_name=os.environ["AWS_REGION"])
+# SYSTEM_PROMPT = system_prompt(client, os.environ["NOD_PROMPT_ID"], os.environ["NOD_PROMPT_VERSION"])</code></pre>
+Keep the string in <code>llm.py</code> as the fallback for tests and for when the two variables are not set. How far this was checked: botocore's <code>Stubber</code> accepted this request and this response shape, and the function returned the text. I have not created a prompt in a console. Put the version number next to every eval result from now on.</li>
 <li><strong>Done when:</strong> <code>uv run pytest</code> passes, the five real transcripts are saved in <code>notes/day36.md</code>, and the repo is pushed.</li>
 </ul>
 

@@ -270,7 +270,7 @@ note: consider changing this parameter type in function `total` to borrow instea
 <ul>
   <li>Loads embeddings from JSON, scores every record against a query vector, returns the top k.</li>
   <li>Cosine is the dot product divided by both norms: direction, not length.</li>
-  <li>Slices borrow: no copy of 384 floats per comparison, and the caller keeps ownership.</li>
+  <li>Slices borrow: no copy of 256 floats per comparison, and the caller keeps ownership.</li>
   <li><code>load</code> returns a <code>Result</code>; a missing or malformed file is a value handled in <code>main</code>, not a crash.</li>
 </ul>
 </details>
@@ -281,7 +281,7 @@ note: consider changing this parameter type in function `total` to borrow instea
 <details>
 <summary>Points a good answer hits</summary>
 <ul>
-  <li>Embed the question; vector search in Qdrant and BM25 in parallel; fuse with RRF; re-rank with a cross-encoder.</li>
+  <li>Embed the question; vector search in S3 Vectors and BM25 in parallel; fuse with RRF; re-rank with a rerank model on Bedrock.</li>
   <li>Top chunks go into a grounded prompt that requires citations and permits abstaining.</li>
   <li>The response carries citations, latency and token counts.</li>
   <li>How you know it works: golden set, recall@5 and MRR before and after each change, judged faithfulness. Your numbers.</li>
@@ -365,6 +365,23 @@ note: consider changing this parameter type in function `total` to borrow instea
   <li><strong>Day 89:</strong> final resume, this quiz a third time, and one more mock of the design drill from <a href="0040-design-a-support-chatbot.html">lesson 40</a>.</li>
   <li><strong>Done when:</strong> a third quiz score of at least 18 of 20, five recorded explanations you would be content for an interviewer to hear, four finished stories, and every repo linked from the portfolio.</li>
 </ul>
+
+<h3>When AWS says no</h3>
+
+<p>One more retrieval drill, for the exam's troubleshooting questions and for your own nights. Cover the right-hand column and say the first thing you would check. You have met each of these in the course.</p>
+
+<table>
+<tr><th>What you see</th><th>First thing to check</th></tr>
+<tr><td><code>UnrecognizedClientException</code> or an expired token</td><td>Your credentials, not your code: run <code>aws login</code> again, or look at the server's certificate and role (lessons 2 and 44)</td></tr>
+<tr><td><code>AccessDeniedException</code> naming an action</td><td>The identity's policy lacks that action on that resource, or the model has not been enabled for the account. The message names both.</td></tr>
+<tr><td><code>ValidationException</code></td><td>The request's shape or the model id: a wrong field name, or a model that needs an inference profile id. <code>Stubber</code> finds the first kind without a network.</td></tr>
+<tr><td><code>ThrottlingException</code></td><td>You are over a quota. Back off and retry with jitter; ask whether the caller is looping.</td></tr>
+<tr><td>A stream that stops in the middle</td><td>An error event inside the stream, such as <code>modelStreamErrorException</code>, which arrives after a 200 (lesson 47)</td></tr>
+<tr><td>An answer cut off mid-sentence</td><td><code>stopReason</code> is <code>max_tokens</code>: the limit, not the model</td></tr>
+<tr><td>A guardrail that blocks good answers</td><td>The assessment in the response: which policy fired, and with what score against which threshold (lesson 43)</td></tr>
+<tr><td>A Knowledge Base that finds nothing</td><td>Whether the data source was synced after the upload (lesson 42)</td></tr>
+<tr><td>No trace in CloudWatch</td><td>The exporter's own error, which is silent until logging is on (lesson 30)</td></tr>
+</table>
 
 <p class="note udemy"><strong>Udemy:</strong> if your AWS Certified AI Practitioner result is on your resume, keep the exam topics warm too. Skim your course's summary sections on Bedrock, responsible AI, and security and governance once this week; interviewers at AWS shops ask about them by name.</p>
 

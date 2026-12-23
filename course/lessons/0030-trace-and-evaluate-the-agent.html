@@ -661,7 +661,7 @@ jobs:
         with:
           name: eval-results-bedrock
           path: evals/results.json</code></pre>
-<p>The <code>python</code> job never touches a microphone, a camera, OpenAI or AWS: the tests use the fakes from lesson 29 and the evals are typed. That is what the "one function each" design bought you.</p>
+<p>The <code>python</code> job never touches a microphone, a camera or AWS: the tests use the fakes from lesson 29 and the evals are typed. That is what the "one function each" design bought you.</p>
 <p>How far this was checked: I validated the file as YAML and checked its structure (three jobs with 7, 2 and 7 steps). It has not been executed, so expect to fix something on the first push. The action versions are the newest major versions GitHub listed on 18 December 2026 (checkout v7, setup-uv v10, upload-artifact v7, configure-aws-credentials v6); check each action's README before you commit, because they move. The <code>vars.*</code> values are repository variables. Create the role for <code>AWS_EVAL_ROLE_ARN</code> by following the OIDC guide above: its trust policy should name your repository, and it should allow invoking only your model.</p>
 </li>
 
