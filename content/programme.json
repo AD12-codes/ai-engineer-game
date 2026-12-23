@@ -10,7 +10,7 @@
     { "n": 7,  "title": "An MCP server in Rust", "project": "nod", "blurb": "Your P1 search exposed as an MCP tool, used by Claude Desktop and by your own agent; then the same agent on Strands and AgentCore.", "lessons": ["0026","0027","0028","0045"] },
     { "n": 8,  "title": "Voice, evals and a thumbs-up: ship P2", "project": "nod", "blurb": "Nod hears you and answers aloud, is traced and evaluated in CI, and waits for a thumbs-up on camera before it changes anything.", "lessons": ["0029","0030","0031"] },
     { "n": 9,  "title": "Mirror: frames, labels and a first student", "project": "mirror", "blurb": "Webcam frames labelled by Claude vision, a split that does not leak, baselines and a first small classifier.", "lessons": ["0032","0033","0034"] },
-    { "n": 10, "title": "Improve and publish the model", "project": "mirror", "blurb": "Better data, a second run, a quantised model on the Hub with a model card.", "lessons": ["0035"] },
+    { "n": 10, "title": "Improve and publish the model", "project": "mirror", "blurb": "Better data, a second run, a quantised model on the Hub with a model card.", "lessons": ["0035","0046"] },
     { "n": 11, "title": "Rust inference server, ship P3", "project": "mirror", "blurb": "The forward pass in Rust, frames over a WebSocket at camera speed, measured latency.", "lessons": ["0036","0037","0038"] },
     { "n": 12, "title": "Integrate and prepare", "project": "interviews", "blurb": "Nod listens only while Mirror says you are looking; system design practice.", "lessons": ["0039","0040"] },
     { "n": 13, "title": "Polish and interviews", "project": "interviews", "blurb": "Mixed retrieval across everything; mock interviews.", "lessons": ["0041"] }
