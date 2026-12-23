@@ -56,12 +56,12 @@ wsl -l -v        # VERSION column must say 2</code></pre>
 </li>
 
 <li>
-<p><strong>Give WSL enough memory.</strong> fastembed, Qdrant and Rust release builds all at once are heavy. Create <code>C:\Users\&lt;you&gt;\.wslconfig</code> (in Notepad, saved without a <code>.txt</code> ending):</p>
+<p><strong>Give WSL enough memory.</strong> Rust release builds, Docker and a browser all at once are heavy. Create <code>C:\Users\&lt;you&gt;\.wslconfig</code> (in Notepad, saved without a <code>.txt</code> ending):</p>
 <pre><code>[wsl2]
 memory=24GB
 processors=12
 swap=8GB</code></pre>
-<p>These values are for your PC: 32 GB of RAM and a Ryzen 7 9800X3D (8 cores, 16 threads). WSL gets 24 GB and 12 threads. Windows keeps 8 GB and 4 threads for the browser, VS Code's window and Docker Desktop's UI. Docker containers run inside WSL's share, so Qdrant and your services count against the 24 GB. On a 16 GB machine you would use <code>memory=12GB</code> and <code>processors=6</code>. If you add comments to this file, put them on their own lines.</p>
+<p>These values are for your PC: 32 GB of RAM and a Ryzen 7 9800X3D (8 cores, 16 threads). WSL gets 24 GB and 12 threads. Windows keeps 8 GB and 4 threads for the browser, VS Code's window and Docker Desktop's UI. Docker containers run inside WSL's share, so your services count against the 24 GB. On a 16 GB machine you would use <code>memory=12GB</code> and <code>processors=6</code>. If you add comments to this file, put them on their own lines.</p>
 <p>Then <code>wsl --shutdown</code> in PowerShell and open Ubuntu again. Settings are documented in <a href="https://learn.microsoft.com/windows/wsl/wsl-config">Microsoft: Advanced settings configuration in WSL</a>.</p>
 </li>
 
@@ -92,7 +92,7 @@ sudo apt install -y build-essential pkg-config libssl-dev \
 <tr><th>Package</th><th>Why the course needs it</th></tr>
 <tr><td><code>build-essential</code></td><td>The C compiler and linker every Rust build calls at the end; Ubuntu's <code>xcode-select --install</code></td></tr>
 <tr><td><code>pkg-config</code>, <code>libssl-dev</code></td><td>Crates that link OpenSSL, if a dependency pulls in native TLS</td></tr>
-<tr><td><code>cmake</code>, <code>clang</code>, <code>libclang-dev</code></td><td>some Rust crates build C or C++ code and generate bindings with libclang; fastembed-rs's ONNX runtime can need them</td></tr>
+<tr><td><code>cmake</code>, <code>clang</code>, <code>libclang-dev</code></td><td>some Rust crates build C or C++ code and generate bindings with libclang; the AWS SDK's TLS library needs <code>cmake</code></td></tr>
 <tr><td><code>sqlite3</code></td><td>Poking at <code>data/desk.db</code> in <a href="../lessons/0024-sql-and-search-tools.html">lesson 24</a></td></tr>
 <tr><td><code>jq</code></td><td>Reading JSON from <code>curl</code> and the AWS CLI</td></tr>
 <tr><td><code>wslu</code></td><td><code>wslview</code>, which opens URLs and files in your Windows browser</td></tr>
@@ -127,9 +127,9 @@ rustc --version     # 1.85 or later for edition 2024; lessons used 1.97</code></
 <pre><code>docker --version
 docker compose version
 docker run --rm hello-world
-docker run --rm -d --name qdrant-test -p 6333:6333 qdrant/qdrant
-curl -s localhost:6333 | jq .version     # Qdrant answers; also try http://localhost:6333/dashboard in the Windows browser
-docker rm -f qdrant-test</code></pre>
+docker run --rm -d --name web-test -p 8080:80 nginx
+curl -s -o /dev/null -w "%{http_code}\n" localhost:8080     # 200; also try http://localhost:8080 in the Windows browser
+docker rm -f web-test</code></pre>
 <p>If you see "permission denied" on the Docker socket, quit and restart Docker Desktop, then close and reopen the Ubuntu tab.</p>
 
 <h2 id="git">6. git, SSH and GitHub</h2>
@@ -260,7 +260,7 @@ case "$PWD" in /mnt/*) echo "WARNING: you are under /mnt; work in ~ instead";; e
 <tr><th>Piece</th><th>What you get</th></tr>
 <tr><td>zsh</td><td>Default login shell (<code>chsh</code>), with zsh-autosuggestions, zsh-syntax-highlighting, zsh-completions, fzf (<code>ctrl+r</code> history search) and zoxide (<code>z proj</code> jumps to a folder you visited). No oh-my-zsh, so startup stays fast. Your own lines go in <code>~/.zshrc.local</code>.</td></tr>
 <tr><td>Starship</td><td>The prompt, with the <code>catppuccin-powerline</code> preset: folder, git branch and state, and the Rust, Python or Node version of the project you are in. Change it with <code>starship preset --list</code>.</td></tr>
-<tr><td>tmux</td><td>Prefix <code>ctrl+a</code>; <code>ctrl+a |</code> and <code>ctrl+a -</code> split; <code>ctrl+a h/j/k/l</code> move; mouse on; Catppuccin status bar at the top. <code>ta</code> attaches to (or creates) a session called <code>main</code>, handy for keeping the API, Qdrant logs and a shell side by side.</td></tr>
+<tr><td>tmux</td><td>Prefix <code>ctrl+a</code>; <code>ctrl+a |</code> and <code>ctrl+a -</code> split; <code>ctrl+a h/j/k/l</code> move; mouse on; Catppuccin status bar at the top. <code>ta</code> attaches to (or creates) a session called <code>main</code>, handy for keeping the API, the Rust service and a shell side by side.</td></tr>
 <tr><td>Node</td><td>Current LTS through <a href="https://github.com/Schniz/fnm">fnm</a>, the Rust-written nvm. It switches version when you <code>cd</code> into a folder with <code>.nvmrc</code> or <code>.node-version</code>.</td></tr>
 <tr><td>Nerd Font</td><td>JetBrainsMono Nerd Font installed for your Windows user, and Windows Terminal set to it with a Catppuccin Mocha colour scheme (<code>settings.json</code> is backed up first). Without a Nerd Font the prompt shows empty boxes.</td></tr>
 <tr><td>Extras</td><td><code>eza</code> (<code>ls</code>, <code>ll</code>, <code>tree</code> with icons and git state), <code>bat</code>, <code>ripgrep</code>, <code>fd</code>.</td></tr>
