@@ -2,7 +2,7 @@
   "title": "AI Engineer: 90-day path",
   "weeks": [
     { "n": 1,  "title": "Setup and vecsearch", "project": "vecsearch", "blurb": "A Rust CLI that does cosine search over embeddings made in Python.", "lessons": ["0001","0002","0003","0004","0005","0006"] },
-    { "n": 2,  "title": "ragdocs: a first RAG", "project": "ragdocs", "blurb": "Ingest, chunk, embed, store in Qdrant, answer with Bedrock.", "lessons": ["0007","0008","0009","0010","0011","0012"] },
+    { "n": 2,  "title": "ragdocs: a first RAG", "project": "ragdocs", "blurb": "Ingest, chunk, embed with Titan, store in S3 Vectors, answer with Bedrock and stream it.", "lessons": ["0007","0008","0009","0010","0011","0012","0047"] },
     { "n": 3,  "title": "Hybrid search and evals", "project": "ragdocs", "blurb": "A golden set, recall@5 and MRR, BM25 with rank fusion, a re-ranker, judged faithfulness.", "lessons": ["0013","0014","0015","0016"] },
     { "n": 4,  "title": "Rust in the pipeline", "project": "ragdocs", "blurb": "The chunker in Rust called from Python, and a Rust embed and re-rank service.", "lessons": ["0017","0018","0019","0020"] },
     { "n": 5,  "title": "Ship P1", "project": "ragdocs", "blurb": "One command starts the stack; the README has an eval table, a benchmark and a cost figure.", "lessons": ["0021","0022"] },

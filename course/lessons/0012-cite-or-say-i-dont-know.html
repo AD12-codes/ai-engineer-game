@@ -300,7 +300,7 @@ def test_no_chunks_means_no_llm_call(pipeline):
   <li>If the model ignores the format (no brackets, or its own apology instead of the fixed sentence), adjust <code>SYSTEM</code> and try again. Change one thing at a time and keep a note of what each change did.</li>
   <li>Update the API test for <code>/ask</code> so it checks the exact set of response fields and one citation (the cheat sheet has the <code>api</code> fixture).</li>
   <li>Write <code>scripts/log_stats.py</code>: read <code>logs/requests.jsonl</code> and print the number of requests, the abstain rate, the median and 95th-percentile <code>latency_ms</code> (<code>statistics.quantiles</code>), and the mean input and output tokens.</li>
-  <li>Tomorrow (day 12) is for tests and README v0: how to run it, one example question with its answer and citations, and the numbers from <code>log_stats.py</code>.</li>
+  <li>Tomorrow (day 12) is for tests. The README waits one more day, until the stream from lesson 47 is in.</li>
   <li><strong>Done when:</strong> answerable questions come back with citations you have checked by hand, unanswerable ones come back abstained, and the log file has one line per request.</li>
 </ul>
 
@@ -311,7 +311,7 @@ def test_no_chunks_means_no_llm_call(pipeline):
 <p>The prompt, the abstain rule and the log format are on the <a href="../reference/rag-cheatsheet.html#grounding">RAG cheat sheet</a>. For f-strings and <code>re</code>, see <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
 
 <footer class="lesson-foot">
-  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the model keeps ignoring the citation format, paste your system prompt and one bad answer and we will work on it. Next, on Monday of week 3, is <a href="0013-golden-set-recall-and-mrr.html">lesson 13: build a golden set and put numbers on retrieval</a>.</p>
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the model keeps ignoring the citation format, paste your system prompt and one bad answer and we will work on it. Next, on day 13, is <a href="0047-stream-the-answer.html">lesson 47: stream the answer</a>, a lesson added for the AWS track.</p>
   <p><button class="mark-done" data-lesson="0012">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
 </footer>
 
