@@ -1,0 +1,547 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 45 · The same agent on Strands and AgentCore</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 45 · Week 7, day 46 · about 45 minutes</div>
+  <h1>The same agent on Strands and AgentCore</h1>
+  <p class="lede">You wrote an agent loop by hand so that no part of it would be a mystery. Today you write it again in thirty lines with the framework AWS publishes, serve it the way AWS hosts agents, and decide which parts of your own version you would keep.</p>
+</header>
+
+<p class="note"><strong>Why this is lesson 45.</strong> It was added when the course moved onto AWS. It closes week 7 and keeps a number after 41 so that your saved progress stays where it is.</p>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Your loop, by hand (weeks 6 and 7)</span><i>→</i>
+  <span class="now">The same loop, from Strands</span><i>→</i>
+  <span class="now">Hosted on AgentCore Runtime</span><i>→</i>
+  <span>Voice (week 8)</span>
+</div>
+
+<p>In two weeks you wrote an agent from nothing: the loop, the tool registry, the stop conditions, the confirmation, and an MCP client. That was the point, because you cannot debug a framework whose every part is a mystery. Today you rebuild the question-answering part of that agent with <strong>Strands Agents</strong>, the open-source agent SDK from AWS, and serve it the way <strong>Amazon Bedrock AgentCore Runtime</strong> expects. You will recognise every piece, which is what lets you judge it.</p>
+
+<p><strong>Your win today:</strong> an agent written in about thirty lines calls your search through a decorated function and through your Rust MCP server, and answers <code>curl localhost:8080/invocations</code>, the request AgentCore sends.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the sections on agents in both courses: Amazon Bedrock AgentCore and its parts, Strands Agents, and the Model Context Protocol. The AI Practitioner exam expects you to know what each one is for. Amazon Bedrock Agents, the older console-configured service, is taught there too; this lesson does not use it.</p>
+
+<h2>1. What you wrote, and what it is called here</h2>
+
+<table>
+<tr><th>You wrote (lesson)</th><th>In Strands</th></tr>
+<tr><td>A schema and a function per tool, in a registry (24)</td><td><code>@tool</code> on a function; the schema is read from its signature and docstring</td></tr>
+<tr><td><code>run_agent</code>: call the model, run tools, append results, repeat (23)</td><td><code>Agent(...)</code>, then call the agent with a prompt</td></tr>
+<tr><td><code>nod/llm.py</code>, the only file that imports boto3 (23)</td><td><code>BedrockModel</code>, the default model provider</td></tr>
+<tr><td><code>FakeModel</code>, which replays scripted replies (23)</td><td>a small <code>Model</code> subclass that does the same</td></tr>
+<tr><td>The MCP bridge (28)</td><td><code>MCPClient</code></td></tr>
+<tr><td>The run report with steps and tokens (25)</td><td><code>result.metrics</code> and <code>agent.messages</code></td></tr>
+</table>
+
+<p>And the parts of AgentCore, in one line each, because the exam asks for them by name (<a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html">AgentCore developer guide</a>):</p>
+<ul>
+  <li><strong>Runtime</strong> hosts your agent's code and runs it per request. Today.</li>
+  <li><strong>Memory</strong> keeps short-term and long-term memory across sessions.</li>
+  <li><strong>Gateway</strong> turns existing APIs and Lambda functions into MCP tools.</li>
+  <li><strong>Identity</strong> manages who an agent acts for and which credentials it may use.</li>
+  <li><strong>Observability</strong> sends traces and metrics of agent runs to CloudWatch. Week 8.</li>
+</ul>
+<p>It works with any framework, Strands or your own loop, and with models that are not on Bedrock.</p>
+
+<h2>2. The schema comes from the function</h2>
+
+<div class="pair">
+<div><span class="cap">By hand (lesson 24)</span>
+<pre><code>RAG_SEARCH = {
+    "name": "rag_search",
+    "description": "Search the user's ...",
+    "inputSchema": {"json": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", ...},
+            "k": {"type": "integer", ...},
+        },
+        "required": ["query"],
+    }},
+}</code></pre></div>
+<div><span class="cap">Strands</span>
+<pre><code>@tool
+def rag_search(query: str, k: int = 3) -&gt; str:
+    """Search the user's ...
+
+    Args:
+        query: What to look for.
+        k: How many passages.
+    """</code></pre></div>
+</div>
+
+<p>A decorator is a function that takes your function and returns something in its place; <code>@tool</code> above a <code>def</code> is short for <code>rag_search = tool(rag_search)</code>. This one reads the type hints for the types, the default values to decide what is required, and the docstring for the descriptions. The upside is that the schema cannot drift away from the code. The price is that your docstring is now a prompt: the model chooses tools by reading it, so a lazy docstring is a bug.</p>
+
+<h2>3. What the Runtime asks of you</h2>
+
+<p>AgentCore Runtime runs a container and talks to it over HTTP on port 8080: <code>POST /invocations</code> with a JSON payload for a request, and <code>GET /ping</code> to see whether it is alive. The <code>bedrock-agentcore</code> package gives you a small app object that serves both, so your part is one function from a payload to an answer. That contract is everything you need to test it on your own machine, which you will.</p>
+
+<p>It bills for the processor and memory your agent actually uses, by the second. When I read the <a href="https://aws.amazon.com/bedrock/agentcore/pricing/">pricing page</a> in December 2026 it said processor time is not charged while the agent waits on a model or a tool, which is most of an agent's life. Read the current figures yourself before you deploy.</p>
+
+<h2>4. When to keep your own loop</h2>
+
+<p>You now have both, so you can answer the interview question honestly. The framework gives you less code, a tested loop, retries, streaming, tracing hooks and a clean path to hosting. Your own loop gives you every decision in plain sight: exactly when to stop, exactly what to do when a tool is refused, exactly what is logged. For Nod, the confirmation rule from <a href="0025-stop-confirm-and-structure.html">lesson 25</a> and the camera thumbs-up of week 8 are the product. Keep the hand-written loop for anything that changes your data, and treat today's agent as the read-only sibling you can host.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>In the <code>nod</code> project:</p>
+<pre><code>uv add strands-agents bedrock-agentcore</code></pre>
+<p>Versions used here: <code>strands-agents</code> 1.70.0, <code>bedrock-agentcore</code> 1.30.0, <code>mcp</code> 2.3.0. Everything below marked "Expected" is from real runs on those versions with a scripted model. Nothing here called AWS.</p>
+</li>
+
+<li>
+<p>Create <code>nod/strands_agent.py</code>. <strong>Your turn:</strong> the file is given except the body of <code>rag_search</code>. It should POST <code>{"query": query, "k": k}</code> to <code>/search</code> on <code>RAGDOCS_URL</code> with <code>httpx</code>, raise on an HTTP error, and return the results as text: each one as <code>[n] title: text</code>, numbered from 1, separated by blank lines. You wrote the same request in lesson 23.</p>
+<pre><code>"""Nod's question-answering loop, written with Strands Agents instead of by hand."""
+
+import os
+
+from strands import Agent, tool
+from strands.models import BedrockModel
+
+SYSTEM = (
+    "You answer questions about the user's documents. Use rag_search before answering, "
+    "cite passages as [n], and say you do not know when the passages do not contain the answer."
+)
+
+
+@tool
+def rag_search(query: str, k: int = 3) -&gt; str:
+    """Search the user's document collection and return the best passages.
+
+    Args:
+        query: What to look for, in plain words.
+        k: How many passages to return, from 1 to 10.
+    """
+    ...
+
+
+def build_agent(model=None, tools=None) -&gt; Agent:
+    """A new agent with empty history. Tests pass a scripted model and fake tools."""
+    model = model or BedrockModel(model_id=os.environ["BEDROCK_MODEL_ID"], region_name=os.environ["AWS_REGION"])
+    return Agent(model=model, tools=tools or [rag_search], system_prompt=SYSTEM, callback_handler=None)</code></pre>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>    import httpx
+
+    response = httpx.post(f"{os.environ['RAGDOCS_URL']}/search", json={"query": query, "k": k}, timeout=20)
+    response.raise_for_status()
+    results = response.json()["results"]
+    return "\n\n".join(f"[{n}] {r['title']}: {r['text']}" for n, r in enumerate(results, start=1))</code></pre>
+<p>The import sits inside the function so that importing this module, and so building the schema, does not need <code>httpx</code> to be reachable. A tool returns a string because that is what goes back to the model.</p>
+</details>
+<p>Look at what the decorator made:</p>
+<pre><code>uv run python -c '
+import json
+from nod.strands_agent import rag_search
+print(json.dumps(rag_search.tool_spec, indent=2))'</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>{
+  "name": "rag_search",
+  "description": "Search the user's document collection and return the best passages.",
+  "inputSchema": {
+    "json": {
+      "properties": {
+        "query": {
+          "description": "What to look for, in plain words.",
+          "type": "string"
+        },
+        "k": {
+          "default": 3,
+          "description": "How many passages to return, from 1 to 10.",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    }
+  }
+}</code></pre>
+<p>That is the Converse tool specification you wrote by hand in week 6, generated.</p>
+</li>
+
+<li>
+<p>A scripted model, so that you can test without AWS. It is your <code>FakeModel</code> from lesson 23 in the shape Strands expects: a class with a <code>stream</code> method that yields the same events you read in <a href="0047-stream-the-answer.html">lesson 47</a>. Create <code>tests/scripted.py</code>:</p>
+<pre><code>"""A model that replays a script, so an agent run can be tested with no network."""
+
+import json
+from collections.abc import AsyncIterator
+
+from strands.models import Model
+
+
+def say(text: str) -&gt; list[dict]:
+    """The stream events of a reply that is plain text."""
+    return [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": text}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "end_turn"}},
+        {"metadata": {"usage": {"inputTokens": 40, "outputTokens": 12, "totalTokens": 52}, "metrics": {"latencyMs": 1}}},
+    ]
+
+
+def call(name: str, **args) -&gt; list[dict]:
+    """The stream events of a reply that asks for one tool."""
+    return [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {"toolUse": {"toolUseId": f"use-{name}", "name": name}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": json.dumps(args)}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use"}},
+        {"metadata": {"usage": {"inputTokens": 30, "outputTokens": 9, "totalTokens": 39}, "metrics": {"latencyMs": 1}}},
+    ]
+
+
+class ScriptedModel(Model):
+    def __init__(self, *turns: list[dict]):
+        self.turns = list(turns)
+        self.seen: list[list] = []  # the messages the agent sent on each turn
+
+    def update_config(self, **config) -&gt; None:
+        pass
+
+    def get_config(self) -&gt; dict:
+        return {"model_id": "scripted"}
+
+    async def structured_output(self, *args, **kwargs):
+        raise NotImplementedError
+        yield  # pragma: no cover
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs) -&gt; AsyncIterator[dict]:
+        self.seen.append(list(messages))
+        for event in self.turns.pop(0):
+            yield event</code></pre>
+<p><code>async def</code> with <code>yield</code> inside is an async generator, the same idea as a TypeScript <code>async function*</code>. <code>*turns</code> collects all positional arguments into a tuple.</p>
+</li>
+
+<li>
+<p>Watch one run. Save as <code>try_strands.py</code> and run <code>uv run python try_strands.py</code>:</p>
+<pre><code>from strands import Agent, tool
+
+from tests.scripted import ScriptedModel, call, say
+
+
+@tool
+def rag_search(query: str, k: int = 3) -&gt; str:
+    """Search the document collection and return the best passages.
+
+    Args:
+        query: What to look for, in plain words.
+        k: How many passages to return.
+    """
+    return "[1] Transfer limits: The limit for a single mobile transfer is 100000 rupees."
+
+
+model = ScriptedModel(
+    call("rag_search", query="mobile transfer limit", k=1),
+    say("A single mobile transfer is limited to 100000 rupees [1]."),
+)
+agent = Agent(model=model, tools=[rag_search], system_prompt="Answer from the tools.", callback_handler=None)
+result = agent("What is the mobile transfer limit?")
+
+print("answer:", str(result).strip())
+print("stop:  ", result.stop_reason)
+for message in agent.messages:
+    kinds = [next(iter(block)) for block in message["content"]]
+    print(f"{message['role']:&lt;10}{kinds}")
+print("tokens:", result.metrics.accumulated_usage)</code></pre>
+<span class="cap">Expected</span>
+<pre class="out"><code>answer: A single mobile transfer is limited to 100000 rupees [1].
+stop:   end_turn
+user      ['text']
+assistant ['toolUse']
+user      ['toolResult']
+assistant ['text']
+tokens: {'inputTokens': 70, 'outputTokens': 21, 'totalTokens': 91}</code></pre>
+<p>Four messages, in the order you drew in <a href="0023-a-tool-calling-loop.html">lesson 23</a>: the question, the request for a tool, the result, the answer. The framework ran the loop; the conversation is the same one.</p>
+</li>
+
+<li>
+<p>Tests. Create <code>tests/test_strands_agent.py</code>. The third test needs <code>nod/runtime_app.py</code> from step 7; write that file first if you want all three green now.</p>
+<pre><code>from strands import tool
+
+from nod.runtime_app import answer
+from nod.strands_agent import build_agent, rag_search
+from tests.scripted import ScriptedModel, call, say
+
+
+@tool
+def fake_search(query: str, k: int = 3) -&gt; str:
+    """Search the user's document collection and return the best passages.
+
+    Args:
+        query: What to look for, in plain words.
+        k: How many passages to return, from 1 to 10.
+    """
+    return f"[1] Transfer limits: The limit is 100000 rupees. (query={query!r}, k={k})"
+
+
+def test_the_decorator_builds_the_schema_from_the_signature():
+    spec = rag_search.tool_spec
+    assert spec["name"] == "rag_search"
+    assert spec["description"].startswith("Search the user's document collection")
+    properties = spec["inputSchema"]["json"]["properties"]
+    assert properties["query"]["type"] == "string" and properties["k"]["type"] == "integer"
+    assert properties["k"]["default"] == 3 and spec["inputSchema"]["json"]["required"] == ["query"]
+
+
+def test_one_round_trip_is_still_four_messages():
+    model = ScriptedModel(call("fake_search", query="transfer limit", k=1), say("The limit is 100000 rupees [1]."))
+    agent = build_agent(model=model, tools=[fake_search])
+    result = agent("What is the mobile transfer limit?")
+    assert str(result).strip() == "The limit is 100000 rupees [1]."
+    kinds = [(m["role"], next(iter(m["content"][0]))) for m in agent.messages]
+    assert kinds == [("user", "text"), ("assistant", "toolUse"), ("user", "toolResult"), ("assistant", "text")]
+    tool_result = agent.messages[2]["content"][0]["toolResult"]
+    assert "query='transfer limit', k=1" in tool_result["content"][0]["text"]
+
+
+def test_the_runtime_entry_point_returns_plain_json():
+    model = ScriptedModel(say("Hello."))
+    out = answer({"prompt": "Hi"}, agent=build_agent(model=model, tools=[fake_search]))
+    assert out == {"answer": "Hello.", "stop_reason": "end_turn", "input_tokens": 40, "output_tokens": 12}</code></pre>
+</li>
+
+<li>
+<p>The same agent with tools from your Rust MCP server. In <a href="0028-connect-the-agent-to-mcp.html">lesson 28</a> you wrote a bridge between an async client and a blocking loop. <code>MCPClient</code> is that bridge. Save as <code>try_mcp.py</code>, with the path to your binary from lesson 27:</p>
+<pre><code>import os
+
+from mcp import StdioServerParameters, stdio_client
+from strands.tools.mcp import MCPClient
+
+from nod.strands_agent import build_agent
+from tests.scripted import ScriptedModel, call, say
+
+server = StdioServerParameters(
+    command="rust/docs-mcp/target/release/docs-mcp",
+    env={**os.environ, "DOCS_ROOT": "../ragdocs/data"},
+)
+mcp_client = MCPClient(lambda: stdio_client(server))
+
+with mcp_client:
+    tools = mcp_client.list_tools_sync()
+    print("tools from the server:", [t.tool_name for t in tools])
+    model = ScriptedModel(call("search_docs", query="transfer limit", k=1), say("The limit is 100000 rupees [1]."))
+    agent = build_agent(model=model, tools=tools)
+    print("answer:", str(agent("What is the mobile transfer limit?")).strip())
+    print("tool result:", agent.messages[2]["content"][0]["toolResult"]["content"][0]["text"])</code></pre>
+<span class="cap">Expected, from my run against a three-line Python stand-in for your server with one tool called search_docs</span>
+<pre class="out"><code>tools from the server: ['search_docs']
+answer: The limit is 100000 rupees [1].
+tool result: [1] Transfer limits: The limit is 100000 rupees. (query='transfer limit', k=1)</code></pre>
+<p>With your Rust binary the first line lists your real tools and the last shows real passages. The agent must be used inside the <code>with</code> block: leaving it stops the server process, as your own context manager did. If the script's <code>k</code> or argument names do not match your tool's schema, the tool result will be the server's error text, which is lesson 27 working as designed.</p>
+</li>
+
+<li>
+<p>The entry point for AgentCore Runtime. Create <code>nod/runtime_app.py</code>:</p>
+<pre><code>"""The entry point AgentCore Runtime calls: one JSON payload in, one JSON answer out.
+
+    uv run --env-file .env python -m nod.runtime_app     # serves on port 8080
+"""
+
+from bedrock_agentcore.runtime import BedrockAgentCoreApp
+
+from nod.strands_agent import build_agent
+
+app = BedrockAgentCoreApp()
+
+
+def answer(payload: dict, agent=None) -&gt; dict:
+    agent = agent or build_agent()
+    result = agent(payload.get("prompt", "Hello"))
+    usage = result.metrics.accumulated_usage
+    return {
+        "answer": str(result).strip(),
+        "stop_reason": result.stop_reason,
+        "input_tokens": usage["inputTokens"],
+        "output_tokens": usage["outputTokens"],
+    }
+
+
+@app.entrypoint
+def invoke(payload: dict) -&gt; dict:
+    return answer(payload)
+
+
+if __name__ == "__main__":
+    app.run()</code></pre>
+<p>A new agent is built for every request, so one caller's conversation never leaks into the next. Now serve it on your machine with the scripted model. Save as <code>try_runtime.py</code>:</p>
+<pre><code>"""Serve the AgentCore entry point on this machine with a scripted model: no AWS needed."""
+
+from nod import runtime_app
+from nod.strands_agent import build_agent
+from tests.scripted import ScriptedModel, call, say
+from tests.test_strands_agent import fake_search
+
+
+def scripted_agent():
+    model = ScriptedModel(
+        call("fake_search", query="mobile transfer limit", k=1),
+        say("A single mobile transfer is limited to 100000 rupees [1]."),
+    )
+    return build_agent(model=model, tools=[fake_search])
+
+
+runtime_app.build_agent = scripted_agent
+runtime_app.app.run()</code></pre>
+<pre><code>uv run python try_runtime.py
+
+# in a second terminal
+curl -s localhost:8080/ping
+curl -s -X POST localhost:8080/invocations -H 'Content-Type: application/json' \
+  -d '{"prompt": "What is the mobile transfer limit?"}'</code></pre>
+<span class="cap">Expected (your time value differs)</span>
+<pre class="out"><code>{"status":"Healthy","time_of_last_update":1798011883}
+{"answer": "A single mobile transfer is limited to 100000 rupees [1].", "stop_reason": "end_turn", "input_tokens": 70, "output_tokens": 21}</code></pre>
+<p>Stop it, then run the tests:</p>
+<pre><code>uv run pytest -q tests/test_strands_agent.py</code></pre>
+<span class="cap">Expected last line (a deprecation warning from the package may come with it)</span>
+<pre class="out"><code>3 passed, 1 warning in 0.87s</code></pre>
+</li>
+
+<li>
+<p>The real model, then the real Runtime. With <code>ragdocs</code> running and <code>RAGDOCS_URL</code>, <code>BEDROCK_MODEL_ID</code> and <code>AWS_REGION</code> in <code>.env</code>:</p>
+<pre><code>uv run --env-file .env python -m nod.runtime_app
+
+curl -s -X POST localhost:8080/invocations -H 'Content-Type: application/json' \
+  -d '{"prompt": "one of your golden questions"}'</code></pre>
+<p>I could not run this: it needs your account. You should get the same four keys, with a real answer and larger token counts. If the model you chose in lesson 1 does not support tool use, Bedrock will say so in the error; pick one that does.</p>
+<p>Deploying to AgentCore Runtime is the one step I can only point you to. The <a href="https://strandsagents.com/docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/python/">Strands deployment guide for AgentCore</a> describes it; when I read it, the short path was the AgentCore command-line tool, <code>npm install -g @aws/agentcore</code>, with <code>agentcore deploy</code> and <code>agentcore invoke</code>, and the longer path was building a container for ECR yourself. Follow the page as it is on the day, deploy, invoke it once with the same payload, and tell me what you had to change. Two things I can tell you in advance. The deployed agent cannot reach <code>localhost</code>, so <code>RAGDOCS_URL</code> must be the public address of your server from <a href="0044-a-server-with-no-keys.html">lesson 44</a>, with its shared secret. And it runs under an IAM role of its own, which needs <code>bedrock:InvokeModel</code> and <code>bedrock:InvokeModelWithResponseStream</code> on your model: Strands streams by default.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>Remove the type hints and the docstring from a copy of the tool and print its schema:</p>
+
+<pre><code>uv run python -c '
+import json
+from strands import tool
+
+@tool
+def bare(query, k=3):
+    return "x"
+
+print(json.dumps(bare.tool_spec))'</code></pre>
+
+<details>
+<summary>Compare</summary>
+<pre class="out"><code>{"name": "bare", "description": "bare", "inputSchema": {"json": {"properties": {"query": {"description": "Parameter query"}, "k": {"default": 3, "description": "Parameter k"}}, "required": ["query"], "type": "object"}}}</code></pre>
+<p>Nothing failed. The tool is registered with a description that is its own name, parameters with no type, and "Parameter query" as the explanation. A model shown this has to guess when to call it and what to pass. With a hand-written schema you could not have forgotten the description, because you were typing it. With a decorator, forgetting is silent. Add a test like the first one in step 5 for every tool you write.</p>
+</details>
+
+<h2>Predict, then run</h2>
+
+<p>In lesson 24 the model asked for a tool your registry did not have, and you decided what to send back. <strong>Predict</strong> what Strands does when the scripted model asks for <code>delete_everything</code>, and what it does when a tool raises <code>RuntimeError("database is locked")</code>. Then change the script in <code>try_strands.py</code> to find out, printing <code>agent.messages[2]["content"][0]</code>.</p>
+
+<details>
+<summary>Compare</summary>
+<pre class="out"><code>{
+  "toolResult": {
+    "toolUseId": "use-delete_everything",
+    "status": "error",
+    "content": [
+      {
+        "text": "Unknown tool: delete_everything"
+      }
+    ]
+  }
+}</code></pre>
+<pre class="out"><code>{
+  "toolResult": {
+    "toolUseId": "use-broken",
+    "status": "error",
+    "content": [
+      {
+        "text": "Error: RuntimeError - database is locked"
+      }
+    ]
+  }
+}</code></pre>
+<p>Both become a tool result with <code>status: error</code> and a one-line text, and the loop goes on, so the model can recover. It is the decision you made yourself in lessons 24 and 27: at the tool boundary, an error becomes text. Note what goes into that text, though: the exception's message, as it is. If your exceptions can contain file paths or secrets, the model sees them. In your own loop you chose the wording.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>Where does <code>@tool</code> get the description the model reads?</p>
+    <button>From the function's name only</button>
+    <button>From a separate JSON file</button>
+    <button>From the function's own docstring</button>
+    <button>From the model's system prompt</button>
+    <p class="explain">The decorator reads the docstring: its first part becomes the tool's description and the <code>Args:</code> lines become the parameter descriptions. Types come from the hints and "required" from the defaults. That is why the docstring is part of your prompt.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Which part of AgentCore hosts and runs your agent's code?</p>
+    <button>AgentCore Runtime</button>
+    <button>AgentCore Gateway</button>
+    <button>AgentCore Memory</button>
+    <button>AgentCore Identity</button>
+    <p class="explain">Runtime runs your container and sends it requests. Gateway exposes APIs as MCP tools, Memory stores what an agent should remember, and Identity handles whose credentials an agent may use. The exam asks for exactly this matching.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Why does <code>answer</code> build a new agent for every request?</p>
+    <button>Agents cannot be called twice</button>
+    <button>The model needs fresh credentials</button>
+    <button>Tool schemas change between requests</button>
+    <button>Callers must not share history</button>
+    <p class="explain">An agent keeps its messages. One shared agent would add every caller's question and tool results to the same conversation, so the next caller's model would see them. A new agent per request starts from an empty history.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 23: one tool round trip produces how many messages, in which order?</p>
+    <button>Two: the question, the answer</button>
+    <button>Four: question, request, result, answer</button>
+    <button>Three: question, tool result, answer</button>
+    <button>Four: request, question, answer, result</button>
+    <p class="explain">Retrieval from <a href="0023-a-tool-calling-loop.html">lesson 23</a>: the user's question, the assistant's request to use a tool, the tool result sent back with the user role, and the assistant's final answer. <code>agent.messages</code> showed the same four today.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Deploy the entry point to AgentCore Runtime as step 8 describes, invoke it, and write down what it cost for ten invocations from the billing page a day later.</li>
+  <li>Give the Strands agent your read-only <code>sql_query</code> tool from lesson 24 as a second <code>@tool</code>. Do not give it <code>add_task</code>. Write one sentence in the README on why.</li>
+  <li>Run your ten agent test tasks from week 6 through both agents and compare: answers, number of model calls, tokens. A table with two rows.</li>
+  <li>Read how Strands would do confirmation: look up hooks in its documentation and decide whether you could express your <code>Allow? [y/N]</code> rule with them. You do not have to build it.</li>
+  <li>Try <strong>Kiro</strong> or <strong>Amazon Q Developer</strong> for fifteen minutes on this repository, for example to explain <code>tests/scripted.py</code> or to draft the second tool. Both are named in the exam guides, and fifteen minutes is enough to say truthfully what they are.</li>
+  <li><strong>Done when:</strong> the README has the two-row comparison, a deployed invocation's output, and a paragraph that begins "I kept my own loop for".</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The <a href="https://strandsagents.com/docs/user-guide/sdk/quickstart/python/">Strands Agents Python quickstart</a>, then its page on <a href="https://strandsagents.com/docs/user-guide/sdk/tools/mcp-tools/">MCP tools</a>. For AgentCore, read the overview in the <a href="https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/what-is-bedrock-agentcore.html">developer guide</a> until you can describe each part without looking.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the deployed agent behaves differently from the local one, send me both outputs for the same prompt and we will find which of the three things differs: the model, the tools or the network. Next, in week 8, is <a href="0029-ears-and-a-voice.html">lesson 29: ears and a voice</a>.</p>
+  <p><button class="mark-done" data-lesson="0045">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>
