@@ -321,7 +321,7 @@ print(Faithfulness.model_validate_json(reply).score)'</code></pre>
   <li>Calibrate the judge: print 20 answers with their claim lists and verdicts, mark each verdict right or wrong yourself, and write the agreement rate next to the table. If it is under about 80 percent, tighten the judge prompt before believing the column.</li>
   <li>If you have a second model you can call, judge with it: build the judge with <code>functools.partial(llm.generate, model_id=os.environ["JUDGE_MODEL_ID"])</code> and pass it as <code>judge=</code>.</li>
   <li>Try two more chunking strategies, as the plan for today says: for example <code>max_chars=1000, overlap=100</code> and <code>max_chars=3000, overlap=300</code>. Re-index for each, re-run the eval without <code>--judge</code>, and add the rows. Change the arguments, not <code>chunk_text</code> itself, which lesson 18 ports to Rust as it stands.</li>
-  <li>Tomorrow (day 19) turns these results into the evaluation section of the README: the table, how the golden set was built, and two sentences on what you would try next.</li>
+  <li>The evaluation section of the README waits until tomorrow, when the table gets one more row from a managed Knowledge Base.</li>
   <li><strong>Done when:</strong> the report for your chosen mode has all the judged numbers, you have a hand-checked agreement rate for the judge, and the table compares at least three chunk sizes.</li>
 </ul>
 
@@ -332,7 +332,7 @@ print(Faithfulness.model_validate_json(reply).score)'</code></pre>
 <p>All metric definitions are on the <a href="../reference/rag-cheatsheet.html#eval">RAG cheat sheet</a>. You will reuse the judge idea with a rubric for the agent in <a href="0030-trace-and-evaluate-the-agent.html">lesson 30</a>.</p>
 
 <footer class="lesson-foot">
-  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me three answers where you disagree with the judge and we will work out whether the prompt or the judge is at fault. That closes the Python side of <code>ragdocs</code>. Next, in week 4, is <a href="0017-call-rust-from-python.html">lesson 17: call Rust from Python</a>.</p>
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me three answers where you disagree with the judge and we will work out whether the prompt or the judge is at fault. Next, on day 19, is <a href="0042-the-same-rag-as-a-knowledge-base.html">lesson 42: the same RAG as a Knowledge Base</a>, the first of two lessons added for the AWS track.</p>
   <p><button class="mark-done" data-lesson="0016">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
 </footer>
 

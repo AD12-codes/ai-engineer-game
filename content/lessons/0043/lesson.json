@@ -1,0 +1,80 @@
+{
+  "title": "A guardrail on the answer",
+  "summary": "Every answer that passes the citation rule is read against its sources by a Bedrock Guardrail through ApplyGuardrail: unsupported answers become abstentions, personal data is masked, and the grounding score is logged.",
+  "concepts": [
+    "guardrail policy types",
+    "grounding and relevance scores",
+    "ApplyGuardrail with qualifiers",
+    "intervened is not blocked",
+    "cheap checks before paid checks"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Read the verdict, apply the verdict",
+      "hints": [
+        "`read_verdict`: loop `for assessment in response[\"assessments\"]`, and inside it loop over `assessment.get(\"contextualGroundingPolicy\", {}).get(\"filters\", [])`. Store each score in a dict under its `type`, and keep a `blocked` flag that turns true when an action is `\"BLOCKED\"`.",
+        "Do the same for `assessment.get(\"sensitiveInformationPolicy\", {}).get(\"piiEntities\", [])`: append the `type` to `masked` when the action is `\"ANONYMIZED\"`, and set `blocked` when it is `\"BLOCKED\"`. Do not derive `blocked` from the top-level `action`.",
+        "The text is `response[\"outputs\"][0][\"text\"] if intervened and response[\"outputs\"] else answer`. `apply_guard` starts with `if guard is None or response[\"abstained\"]: return response`, then calls the guard once and branches on `verdict.blocked`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "The model returns this for a question about transfer limits, and source 1 says the limit is 100000 rupees:\n\n```\nA single mobile transfer is limited to 900000 rupees [1].\n```\n\nWhat happens in a service with the lesson 12 rule and the guardrail from this lesson?",
+      "options": [
+        "The citation rule rejects it, so the guardrail is never called",
+        "The citation rule accepts it, and the grounding check blocks it",
+        "Both accept it, because the answer contains a valid citation",
+        "The relevance check blocks it, because the figure is wrong"
+      ],
+      "answer": 1,
+      "explain": "The citation rule only looks for a valid `[n]`, and `[1]` is valid, so the answer passes it. The grounding check compares the answer with the source text, finds the figure unsupported, and scores it below the threshold. Relevance asks whether the answer addresses the question, and an answer about the transfer limit does, even with the wrong number. This gap between form and content is the reason for the second check."
+    },
+    {
+      "q": "What does `read_verdict` return for this response and the answer `\"Call 555 0100.\"`?\n\n```python\n{\"action\": \"GUARDRAIL_INTERVENED\",\n \"outputs\": [{\"text\": \"Call {PHONE}.\"}],\n \"assessments\": [{\"sensitiveInformationPolicy\": {\"piiEntities\": [\n     {\"match\": \"555 0100\", \"type\": \"PHONE\", \"action\": \"ANONYMIZED\"}]}}]}\n```",
+      "options": [
+        "`blocked=True`, text `\"Call {PHONE}.\"`, masked `[\"PHONE\"]`",
+        "`blocked=False`, text `\"Call 555 0100.\"`, masked `[\"PHONE\"]`",
+        "`blocked=True`, text `\"Call 555 0100.\"`, masked `[]`",
+        "`blocked=False`, text `\"Call {PHONE}.\"`, masked `[\"PHONE\"]`"
+      ],
+      "answer": 3,
+      "explain": "No action is `BLOCKED`, so `blocked` is false: masking is an intervention, not a refusal. The top-level action is `GUARDRAIL_INTERVENED` and there is an output, so the text is the masked one. Treating every intervention as a block is the classic mistake, and it would turn each answer with a phone number into an abstention."
+    },
+    {
+      "q": "Why does `apply_guard` return early when the response is already abstained?",
+      "options": [
+        "An abstention has nothing to verify, so the call would be paid for nothing",
+        "The guardrail rejects any text shorter than one full sentence",
+        "ApplyGuardrail may only be called once per user session",
+        "The abstain sentence contains personal data that would be masked"
+      ],
+      "answer": 0,
+      "explain": "Each guardrail call costs money and time. Your own rule is free and runs first, so anything it has already turned into the abstain sentence needs no second opinion. Calling the guardrail anyway would also score a fixed sentence against the sources and log a misleading grounding number. There is no per-session limit and no minimum length involved."
+    },
+    {
+      "q": "Your service calls the guardrail with `guardrailVersion=\"1\"`. A colleague lowers the grounding threshold in the console and saves. What changes for your users?",
+      "options": [
+        "Fewer answers are blocked from the next request onwards",
+        "Every request fails until the service is redeployed",
+        "Nothing, until a new version is created and the service is told to use it",
+        "Nothing, because thresholds can only be set when a guardrail is created"
+      ],
+      "answer": 2,
+      "explain": "Saving in the console edits the working draft. Version 1 is a snapshot that does not change, and the service names it explicitly, so behaviour stays put until someone creates version 2 and changes the setting. That is the point of calling a numbered version: a change to production needs a deliberate step. Thresholds can be edited after creation, which is exactly why the snapshot matters."
+    },
+    {
+      "q": "From lesson 16: your faithfulness judge and the grounding check both read an answer against its sources. Which statement about using them is right?",
+      "options": [
+        "The judge should run on every request and the guardrail once a week",
+        "The judge measures a fixed set offline; the guardrail decides one live answer",
+        "They are the same check, so running both is always wasted money",
+        "The guardrail replaces the golden set, which can now be deleted"
+      ],
+      "answer": 1,
+      "explain": "The judge is a measurement: it runs over the golden set so you can compare two versions of the system. The guardrail is a control: it runs on a live answer and changes what a user sees. They overlap in what they look at, which makes comparing their verdicts on the golden set a useful way to choose a threshold. Neither replaces the golden set, which is what tells you whether retrieval works at all."
+    }
+  ]
+}
