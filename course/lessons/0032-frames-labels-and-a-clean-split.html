@@ -138,7 +138,7 @@ uv add fastapi uvicorn anthropic scikit-learn
 uv add --dev pytest httpx
 mkdir -p mirror web data/raw tests preds &amp;&amp; touch mirror/__init__.py
 printf '.venv/\n.env\ndata/\npreds/\n__pycache__/\n' &gt; .gitignore</code></pre>
-<p><code>data/</code> is git-ignored on purpose. It will hold hundreds of pictures of your face. They do not go to GitHub and they do not go to the Hugging Face Hub. Add the pytest setting from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a> to <code>pyproject.toml</code>:</p>
+<p><code>data/</code> is git-ignored on purpose. It will hold hundreds of pictures of your face. They do not go to GitHub and they do not go to the Hugging Face Hub. Add the pytest setting from <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a> to <code>pyproject.toml</code>:</p>
 <pre><code>[tool.pytest.ini_options]
 pythonpath = ["."]</code></pre>
 <p>Then <code>mirror/labels.py</code>:</p>

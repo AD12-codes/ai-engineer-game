@@ -24,7 +24,7 @@
   <span>Demo (day 29)</span>
 </div>
 
-<p>Week 5 is about shipping project 1. Compose already runs Qdrant for you (<a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>). Today the Rust service and the Python API join it as containers. Tomorrow's cost-capped demo deploy and the README's "run it" section both depend on this working.</p>
+<p>Week 5 is about shipping project 1. Compose already runs Qdrant for you (<a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a>). Today the Rust service and the Python API join it as containers. Tomorrow's cost-capped demo deploy and the README's "run it" section both depend on this working.</p>
 
 <p><strong>Your win today:</strong> on a clean clone, <code>cp .env.example .env</code>, fill in credentials, <code>docker compose up --build</code>, and <code>/ask</code> answers on port 8000.</p>
 
@@ -292,7 +292,7 @@ curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": 
     <button>Keeps the index across restarts</button>
     <button>Shares vectors with the API</button>
     <button>Limits how much disk fills</button>
-    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>: a container's own filesystem is discarded with the container. The volume keeps Qdrant's storage, which is why your chunks are still there today. The <code>models</code> volume does the same for downloaded models.</p>
+    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a>: a container's own filesystem is discarded with the container. The volume keeps Qdrant's storage, which is why your chunks are still there today. The <code>models</code> volume does the same for downloaded models.</p>
   </div>
 
   <p class="score"></p>

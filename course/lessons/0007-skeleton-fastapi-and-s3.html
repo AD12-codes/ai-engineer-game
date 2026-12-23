@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Lesson 7 · A skeleton with FastAPI and Qdrant</title>
+<title>Lesson 7 · A skeleton with FastAPI and S3</title>
 <link rel="stylesheet" href="../assets/course.css">
 </head>
 <body>
@@ -11,8 +11,8 @@
 
 <header class="lesson-head">
   <div class="kicker">Lesson 7 · Week 2, day 7 · about 40 minutes</div>
-  <h1>A skeleton with FastAPI and Qdrant</h1>
-  <p class="lede">Project one starts today: <code>ragdocs</code>, a service that answers questions from a document collection and shows where each answer came from. First the frame: an API that answers, a vector database that runs, and a corpus worth asking about.</p>
+  <h1>A skeleton with FastAPI and S3</h1>
+  <p class="lede">Project one starts today: <code>ragdocs</code>, a service that answers questions from a document collection and shows where each answer came from. First the frame: an API that answers, two buckets on AWS that will hold your files and your vectors, and a corpus worth asking about.</p>
 </header>
 
 <h2>Where this fits</h2>
@@ -21,13 +21,13 @@
   <span>Client</span><i>→</i>
   <span class="now">FastAPI app</span><i>→</i>
   <span>Retrieve</span><i>→</i>
-  <span>Qdrant</span><i>→</i>
+  <span>S3 Vectors</span><i>→</i>
   <span>Bedrock</span>
 </div>
 
-<p>In week 1 you searched 100 sentences from a Rust CLI. <code>ragdocs</code> does the same idea at real size: hundreds of documents, a database for the vectors, a language model that writes the answer. Every later lesson adds one box behind the API you create today, and in week 4 Rust takes over the slow boxes.</p>
+<p>In week 1 you searched 100 sentences from a Rust CLI. <code>ragdocs</code> does the same idea at real size: hundreds of documents, a managed store for the vectors, a language model that writes the answer. The store and the model both live in your AWS account, and your code calls them over HTTPS from wherever it runs: your laptop today, your own server in week 5. Every later lesson adds one box behind the API you create today, and in week 4 Rust takes over the slow boxes.</p>
 
-<p><strong>Your win today:</strong> <code>curl localhost:8000/health</code> prints <code>{"status":"ok"}</code>, a test proves it, Qdrant is running in Docker, and you have chosen your corpus.</p>
+<p><strong>Your win today:</strong> <code>curl localhost:8000/health</code> prints <code>{"status":"ok"}</code>, a test proves it, two buckets exist in your AWS account, and you have chosen your corpus.</p>
 
 <h2>1. Pick a corpus you can be questioned on</h2>
 
@@ -85,7 +85,7 @@ Document.model_validate(data)</code></pre></div>
 
 <h2>Build it</h2>
 
-<p>Work inside <code>ai-engineer/</code>. Type the code. Versions I ran this with: Python 3.13, uv 0.11, fastapi 0.165, pydantic 2.14, qdrant-client 1.20, pytest 9.2.</p>
+<p>Work inside <code>ai-engineer/</code>. Type the code. Versions I ran this with: Python 3.13, uv 0.11, fastapi 0.165, pydantic 2.14, boto3 1.45, pytest 9.2.</p>
 
 <ol class="steps">
 
@@ -94,7 +94,7 @@ Document.model_validate(data)</code></pre></div>
 <pre><code>uv init ragdocs --python 3.13
 cd ragdocs
 rm main.py
-uv add "fastapi[standard]" qdrant-client
+uv add "fastapi[standard]" "boto3[crt]"
 uv add --dev pytest
 mkdir -p ragdocs tests data/raw data/clean
 touch ragdocs/__init__.py tests/__init__.py</code></pre>
@@ -170,29 +170,26 @@ def test_health():
 </li>
 
 <li>
-<p>Run Qdrant. Create <code>docker-compose.yml</code>:</p>
-<pre><code>services:
-  qdrant:
-    image: qdrant/qdrant:latest
-    ports:
-      - "6333:6333"
-    volumes:
-      - qdrant_data:/qdrant/storage
+<p>Create the two buckets. Amazon S3 has more than one kind. A <em>general purpose bucket</em> holds files: your raw PDFs and HTML go there, so that any machine with the right permissions can fetch the corpus. A <em>vector bucket</em> holds indexes of vectors and answers nearest-neighbour queries; it is what replaces the JSON file and the Rust loop of week 1 (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors.html">Amazon S3 Vectors</a>). General purpose bucket names are shared by every AWS customer, so put your account number in the name.</p>
+<pre><code>ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+aws s3 mb s3://ragdocs-raw-$ACCOUNT --region us-east-1
+aws s3vectors create-vector-bucket --vector-bucket-name ragdocs-vectors-$ACCOUNT --region us-east-1
 
-volumes:
-  qdrant_data:</code></pre>
-<pre><code>docker compose up -d
-curl localhost:6333/collections</code></pre>
-<p>I could not run Docker on the machine these lessons were written on, so there is no pasted output here. You should get a small JSON object whose result holds an empty list of collections, and a web dashboard at <code>http://localhost:6333/dashboard</code>. The named volume keeps your vectors when the container restarts. Once it works, replace <code>latest</code> with the exact version tag you pulled, so a later pull cannot change the database under you.</p>
+aws s3 ls
+aws s3vectors list-vector-buckets --region us-east-1</code></pre>
+<p>I could not run these: the machine these lessons were written on has no AWS account. <code>aws s3 ls</code> should list <code>ragdocs-raw-…</code>, and the last command should print JSON with one vector bucket in it. If <code>s3vectors</code> is "not a valid choice", your AWS CLI is too old; update it. If you get <code>AccessDenied</code>, your session has expired: <code>aws login</code>.</p>
+<p>Notice what you did not do: start a server, choose a machine size, or open a port. Nothing is running, so nothing is billed while you are away, except a few cents a month for what is stored. That is the difference between a <em>serverless</em> service and a database you host, and it is why this course can stay inside a small budget.</p>
+<p class="note udemy"><strong>Udemy:</strong> what S3 is, its storage classes and how bucket permissions work are in the storage section of your AI Practitioner course. Vector stores, and which AWS services can act as one, are in the section on Amazon Bedrock and RAG.</p>
 </li>
 
 <li>
 <p>Create <code>.env.example</code> (committed) and copy it to <code>.env</code> (never committed). Fill <code>.env</code> with the region and the working model id you wrote into <code>toolbox.md</code> in <a href="0001-set-up-the-toolbox.html">lesson 1</a>.</p>
 <pre><code>AWS_REGION=us-east-1
 BEDROCK_MODEL_ID=
-QDRANT_URL=http://localhost:6333
+DOCS_BUCKET=ragdocs-raw-123456789012
+VECTOR_BUCKET=ragdocs-vectors-123456789012
 ASK_MODE=vector</code></pre>
-<p>Add these lines to <code>.gitignore</code>: <code>.env</code>, <code>data/raw/</code>, <code>data/clean/</code>, <code>logs/</code>.</p>
+<p>Use your own bucket names. A bucket name is not a secret, but the habit of keeping every account-specific value in <code>.env</code> is what lets the same code run on another machine. Add these lines to <code>.gitignore</code>: <code>.env</code>, <code>data/raw/</code>, <code>data/clean/</code>, <code>logs/</code>.</p>
 </li>
 
 </ol>
@@ -248,12 +245,12 @@ doc_id
   </div>
 
   <div class="q" data-answer="2">
-    <p>From lesson 2: how many numbers are in one vector from <code>BAAI/bge-small-en-v1.5</code>?</p>
+    <p>From lesson 2: how many numbers did you ask Titan Text Embeddings V2 to put in each vector?</p>
     <button>128</button>
-    <button>256</button>
     <button>384</button>
+    <button>256</button>
     <button>768</button>
-    <p class="explain">384. This comes back from <a href="0002-embed-a-hundred-sentences.html">lesson 2</a> because the Qdrant collection you create in lesson 10 must be declared with exactly that size.</p>
+    <p class="explain">256, the <code>dimensions</code> field of the request. This comes back from <a href="0002-embed-a-hundred-sentences.html">lesson 2</a> because the vector index you create in lesson 10 must be declared with exactly that size.</p>
   </div>
 
   <p class="score"></p>
@@ -264,9 +261,10 @@ doc_id
 <ul>
   <li>Decide the corpus and write two sentences in <code>README.md</code> on why you chose it and who would ask questions of it.</li>
   <li>Write <code>scripts/download.py</code> that fetches at least 200 documents into <code>data/raw/</code> and appends one manifest line per file. Use <code>httpx</code> (already installed with FastAPI), wait a second between requests, and skip files you already have so the script can be re-run.</li>
+  <li>Copy the corpus to your bucket: <code>aws s3 sync data/raw s3://ragdocs-raw-YOURACCOUNT/raw/</code>. <code>sync</code> uploads only what is new or changed, so run it again whenever the download script has run. Then look at the bucket in the S3 console and find one of your files.</li>
   <li>Check the mix: <code>ls data/raw | sed 's/.*\.//' | sort | uniq -c</code> should show both <code>pdf</code> and <code>html</code>.</li>
   <li>Commit the skeleton and push it to GitHub (<code>uv init</code> already created the repository). Raw data stays out of git.</li>
-  <li><strong>Done when:</strong> the health test passes, Qdrant answers on port 6333, and <code>wc -l data/raw/manifest.jsonl</code> prints 200 or more.</li>
+  <li><strong>Done when:</strong> the health test passes, both buckets are listed by the CLI, <code>wc -l data/raw/manifest.jsonl</code> prints 200 or more, and the same files are in your S3 bucket.</li>
 </ul>
 
 <h2>Read next</h2>

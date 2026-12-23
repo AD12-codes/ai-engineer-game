@@ -75,7 +75,7 @@ def run_agent(task, tools, max_steps=8,
 
 <h2>3. A structured answer is one more tool</h2>
 
-<p>You already have a way to make the model produce JSON that matches a schema: tool use. So define a tool called <code>final_answer</code> whose input schema <em>is</em> the answer, and treat a call to it as the end of the run. The schema comes from a pydantic model, which you met against zod in <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>.</p>
+<p>You already have a way to make the model produce JSON that matches a schema: tool use. So define a tool called <code>final_answer</code> whose input schema <em>is</em> the answer, and treat a call to it as the end of the run. The schema comes from a pydantic model, which you met against zod in <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a>.</p>
 
 <div class="pair">
 <div><span class="cap">TypeScript (zod 4)</span>
@@ -385,7 +385,7 @@ print(calls, r.stopped_reason, repr(r.answer), len(r.steps), r.input_tokens)</co
     <button>Make code run noticeably faster</button>
     <button>Check data shapes at runtime</button>
     <button>Remove the need for tests</button>
-    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>: interfaces are erased at compile time; zod and pydantic validate real values while the program runs. Here the value comes from a model.</p>
+    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a>: interfaces are erased at compile time; zod and pydantic validate real values while the program runs. Here the value comes from a model.</p>
   </div>
 
   <p class="score"></p>

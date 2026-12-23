@@ -1,0 +1,479 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 10 · Embed and store in S3 Vectors</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 10 · Week 2, day 9 · about 45 minutes</div>
+  <h1>Embed and store in S3 Vectors</h1>
+  <p class="lede">The chunks become vectors on Bedrock, the vectors go into an S3 vector index, and your API gets its first real endpoint. This is week 1's <code>vecsearch</code> again, with AWS doing the top-k.</p>
+</header>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Ingest</span><i>→</i>
+  <span>Chunk</span><i>→</i>
+  <span class="now">Embed and store</span><i>→</i>
+  <span>POST /search</span><i>→</i>
+  <span>POST /ask</span>
+</div>
+
+<p>In <code>vecsearch</code> you loaded 100 vectors from JSON and compared the query with every one. That does not scale to tens of thousands of chunks or survive a restart. An S3 vector index keeps the vectors in your AWS account, finds the nearest ones for you, and returns the stored fields next to each hit. Your service stays small: it holds no model and no data, only the code that calls two AWS services.</p>
+
+<p><strong>Your win today:</strong> <code>POST /search</code> with a question returns the most similar chunks of your own corpus, each with a score, a title and a source URL.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> this lesson uses embeddings and a vector database without the theory. Watch the section on embeddings and vector databases in your AI Practitioner course for how the exam frames them.</p>
+
+<h2>1. Bucket, index, vector, metadata</h2>
+
+<p>The vector bucket from <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a> holds <em>indexes</em>. An index is declared with a dimension and a distance metric, and every vector in it must match. Ours is called <code>chunks</code>, dimension 256, cosine distance: the same similarity you wrote by hand in <a href="0003-borrow-dont-take.html">lesson 3</a>, and the same 256 you asked Titan for in <a href="0002-embed-a-hundred-sentences.html">lesson 2</a> (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-indexes.html">S3 Vectors: vector indexes</a>).</p>
+
+<p>A <em>vector</em> in the index has three parts: a <em>key</em> (any string, unique in the index), the numbers, and <em>metadata</em>, which is JSON you want back with the hit. Our key is the chunk id, <code>kyc-2016#3</code>, and our metadata is the whole <code>Chunk</code>. A key is unique within its index, so writing the same chunk twice should replace it and not add a second copy. The documentation I read does not say so in as many words, so you will check it yourself at the end of today.</p>
+
+<p>One setting matters at creation time. Metadata is <em>filterable</em> by default, which lets a query say "only chunks where <code>doc_id</code> is this", and filterable metadata has a size limit: 2 KB per vector on a classic index (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-limitations.html">S3 Vectors: limitations</a>). A chunk of 2,000 characters does not fit beside its other fields, and nobody filters on it, so the index declares <code>text</code> as a <em>non-filterable</em> key: stored and returned, never used in a filter. You cannot change that after the index exists (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-metadata-filtering.html">S3 Vectors: metadata filtering</a>).</p>
+
+<p>The answer comes back with a <em>distance</em>, not a similarity: smaller is closer. For cosine the usual definition is one minus the similarity, so the code turns it back into a score with <code>1 - distance</code>. That is my reading and I could not run it against AWS, so it is the second thing you check today.</p>
+
+<h2>2. Put the model behind a function, then fake it</h2>
+
+<p>The embedder is one function: <code>embed(texts: list[str]) -&gt; list[list[float]]</code>. Everything else receives that function as a value, so a test can pass a different one. In Python a class that mostly holds fields is written as a <code>dataclass</code>, which generates the constructor for you.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>type EmbedFn =
+  (texts: string[]) =&gt; number[][];
+
+class Pipeline {
+  constructor(
+    public client: S3VectorsClient,
+    public embed: EmbedFn = realEmbed,
+  ) {}
+}</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>EmbedFn = Callable[
+    [list[str]], list[list[float]]]
+
+@dataclass
+class Pipeline:
+    client: Any
+    embed: EmbedFn = embedder.embed</code></pre></div>
+</div>
+
+<p><code>client: Any</code> is honest: <code>boto3</code> builds its client classes at run time from a description of each service, so there is no class to import and name. <code>Any</code> switches the type checker off for that field, like <code>any</code> in TypeScript.</p>
+
+<p>You wrote a <code>fake_embed</code> next to the real one in lesson 2. The fake used in these tests is a hashing embedder: it counts words into 256 buckets and normalises the result. Texts that share words get similar vectors. It knows nothing about meaning, but it is deterministic, instant and free, which is what a test wants.</p>
+
+<p>The store gets the same treatment. Your code uses six calls of the S3 Vectors client. A test passes in a small class with those six methods that keeps the vectors in a dict and compares the query with every one of them. That fake is <code>vecsearch</code> again, in Python. Tests then need no AWS account, no network and no money, and they run in milliseconds. This is the habit that makes cloud code testable: your own code never reaches for the service, it is handed a client.</p>
+
+<h2>3. Dependencies in FastAPI</h2>
+
+<p>A route should not build its own database client. In Express you would attach it to <code>app.locals</code> or close over it. FastAPI has a declared version: a parameter with <code>Depends(get_pipeline)</code> is filled by calling <code>get_pipeline</code> (<a href="https://fastapi.tiangolo.com/tutorial/dependencies/">FastAPI: Dependencies</a>). Tests can swap it: the app has a dict, <code>app.dependency_overrides</code>, where "you put as a key the original dependency (a function), and as the value, your dependency override" (<a href="https://fastapi.tiangolo.com/advanced/testing-dependencies/">FastAPI: Testing Dependencies with Overrides</a>).</p>
+
+<h2>Build it</h2>
+
+<p>Versions I ran: boto3 1.45. The store, pipeline and tests below were run with the fake embedder and the fake vector store. The real calls were checked against the SDK's own description of each request and response, which catches a wrong parameter name or shape, but they were not run against an AWS account, so steps 1 and 6 have no pasted output.</p>
+
+<ol class="steps">
+
+<li>
+<p>Create <code>ragdocs/embedder.py</code>. This is the <code>embed</code> function you wrote in <a href="0002-embed-a-hundred-sentences.html">lesson 2</a>, with the same signature and model, plus three things a service needs: one client for the whole process, retries, and several requests in flight at once.</p>
+<pre><code>import json
+import os
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
+
+import boto3
+from botocore.config import Config
+
+MODEL_ID = "amazon.titan-embed-text-v2:0"
+DIM = 256
+
+
+@lru_cache(maxsize=1)
+def _client():
+    retries = Config(retries={"mode": "adaptive", "max_attempts": 8})
+    return boto3.client("bedrock-runtime", region_name=os.environ["AWS_REGION"], config=retries)
+
+
+def _embed_one(text: str) -&gt; list[float]:
+    body = json.dumps({"inputText": text, "dimensions": DIM, "normalize": True})
+    response = _client().invoke_model(modelId=MODEL_ID, body=body)
+    return json.loads(response["body"].read())["embedding"]
+
+
+def embed(texts: list[str]) -&gt; list[list[float]]:
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(_embed_one, texts))</code></pre>
+<ul>
+  <li><code>@lru_cache</code> remembers the return value, so the client is built once, on first use, and tests that never call <code>embed</code> never need AWS.</li>
+  <li><code>Config(retries=...)</code> tells the SDK to try again, more slowly each time, when Bedrock answers "too many requests" (<a href="https://docs.aws.amazon.com/boto3/latest/guide/retries.html">boto3: Retries</a>). Every AWS service has rate limits; code that does not retry fails on a busy day.</li>
+  <li>Titan takes one text per request, and a request spends nearly all its time waiting for the network. A <code>ThreadPoolExecutor</code> runs eight of them at once. <code>pool.map</code> is <code>Promise.all</code> over <code>texts.map(...)</code> with at most eight running, and it returns results in the order of the inputs.</li>
+</ul>
+</li>
+
+<li>
+<p>Create <code>ragdocs/store.py</code>.</p>
+<pre><code>import os
+from pathlib import Path
+
+import boto3
+
+from ragdocs.models import Chunk, Document, SearchResult
+
+INDEX = "chunks"
+DIM = 256
+
+
+def get_client():
+    return boto3.client("s3vectors", region_name=os.environ["AWS_REGION"])
+
+
+def target() -&gt; dict[str, str]:
+    return {"vectorBucketName": os.environ["VECTOR_BUCKET"], "indexName": INDEX}
+
+
+def reset_index(client, dim: int = DIM) -&gt; None:
+    bucket = target()["vectorBucketName"]
+    names = [index["indexName"] for index in client.list_indexes(vectorBucketName=bucket)["indexes"]]
+    if INDEX in names:
+        client.delete_index(**target())
+    client.create_index(
+        **target(),
+        dataType="float32",
+        dimension=dim,
+        distanceMetric="cosine",
+        metadataConfiguration={"nonFilterableMetadataKeys": ["text"]},
+    )
+
+
+def upsert_chunks(client, chunks: list[Chunk], vectors: list[list[float]]) -&gt; None:
+    records = [
+        {"key": chunk.chunk_id, "data": {"float32": vector}, "metadata": chunk.model_dump()}
+        for chunk, vector in zip(chunks, vectors, strict=True)
+    ]
+    client.put_vectors(**target(), vectors=records)</code></pre>
+<p><code>**target()</code> spreads a dict into keyword arguments, like <code>{...obj}</code> in a call: every S3 Vectors request names the bucket and the index, so they live in one place. <code>zip(chunks, vectors, strict=True)</code> pairs the two lists and raises if their lengths differ. <code>chunk.model_dump()</code> turns the model into a plain dict. The numbers go inside <code>{"float32": [...]}</code> because the API names the number type.</p>
+</li>
+
+<li>
+<p>Add the model types the endpoint needs to <code>ragdocs/models.py</code>. Change the first import lines to <code>from typing import Literal</code> and <code>from pydantic import BaseModel, Field</code>, then add:</p>
+<pre><code>Mode = Literal["vector"]
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(min_length=1)
+    k: int = Field(default=5, ge=1, le=50)
+    mode: Mode = "vector"
+
+
+class SearchResult(Chunk):
+    score: float
+
+
+class SearchResponse(BaseModel):
+    results: list[SearchResult]</code></pre>
+<p><code>Literal["vector"]</code> is the type that allows only that string, like a TypeScript string-literal type. Two more modes join it in week 3. <code>SearchResult(Chunk)</code> is inheritance: all the chunk fields plus a score.</p>
+</li>
+
+<li>
+<p>Write <code>search</code> in <code>store.py</code> yourself.</p>
+<pre><code>def search(client, vector: list[float], k: int) -&gt; list[SearchResult]:</code></pre>
+<ul>
+  <li>Call <code>client.query_vectors</code> with <code>**target()</code>, <code>queryVector={"float32": vector}</code>, <code>topK=k</code>, <code>returnMetadata=True</code> and <code>returnDistance=True</code>.</li>
+  <li>The hits are the list under the <code>"vectors"</code> key of the dict it returns. Each hit is a dict with <code>"metadata"</code> (the dict you stored) and <code>"distance"</code>.</li>
+  <li>Return a <code>SearchResult</code> per hit, with <code>score</code> equal to one minus the distance.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def search(client, vector: list[float], k: int) -&gt; list[SearchResult]:
+    response = client.query_vectors(
+        **target(), queryVector={"float32": vector}, topK=k, returnMetadata=True, returnDistance=True
+    )
+    return [SearchResult(**hit["metadata"], score=1.0 - hit["distance"]) for hit in response["vectors"]]</code></pre>
+<p>AWS responses are plain dicts, so it is <code>hit["metadata"]</code>, not <code>hit.metadata</code>. A missing key raises <code>KeyError</code> at run time; nothing checks it earlier.</p>
+</details>
+</li>
+
+<li>
+<p>Create <code>ragdocs/pipeline.py</code>, the object that owns the steps of a request:</p>
+<pre><code>from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from ragdocs import embedder, store
+from ragdocs.models import Mode, SearchResult
+
+
+@dataclass
+class Pipeline:
+    client: Any
+    embed: Callable[[list[str]], list[list[float]]] = embedder.embed
+
+    def search(self, query: str, k: int = 5, mode: Mode = "vector") -&gt; list[SearchResult]:
+        vector = self.embed([query])[0]
+        return store.search(self.client, vector, k)</code></pre>
+<p>and connect it in <code>ragdocs/api.py</code>. Add the imports, then:</p>
+<pre><code>@lru_cache(maxsize=1)
+def get_pipeline() -&gt; Pipeline:
+    return Pipeline(client=store.get_client())
+
+
+@app.post("/search")
+def search(req: SearchRequest, pipeline: Pipeline = Depends(get_pipeline)) -&gt; SearchResponse:
+    return SearchResponse(results=pipeline.search(req.query, req.k, req.mode))</code></pre>
+<p>The route stays one line. All logic lives in <code>Pipeline</code>, which you can call from tests and scripts without HTTP.</p>
+</li>
+
+<li>
+<p>Add a counter and the indexing command at the bottom of <code>store.py</code>.</p>
+<pre><code>def count(client) -&gt; int:
+    total, token = 0, None
+    while True:
+        extra = {"nextToken": token} if token else {}
+        page = client.list_vectors(**target(), maxResults=500, **extra)
+        total += len(page["vectors"])
+        token = page.get("nextToken")
+        if not token:
+            return total
+
+
+def batched(items: list, size: int):
+    for start in range(0, len(items), size):
+        yield items[start : start + size]
+
+
+def main() -&gt; None:
+    from ragdocs.chunker import chunk_document
+    from ragdocs.embedder import embed
+
+    client = get_client()
+    reset_index(client)
+    chunks: list[Chunk] = []
+    for path in sorted(Path("data/clean").glob("*.json")):
+        doc = Document.model_validate_json(path.read_text(encoding="utf-8"))
+        chunks.extend(chunk_document(doc))
+    for batch in batched(chunks, 64):
+        upsert_chunks(client, batch, embed([chunk.text for chunk in batch]))
+        print(".", end="", flush=True)
+    print(f"\nindexed {len(chunks)} chunks, index holds {count(client)}")
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<p><code>count</code> shows a pattern you will meet in every AWS list call: the service returns one page and, if there is more, a <code>nextToken</code> to send back for the next page. <code>yield</code> makes <code>batched</code> a generator, Python's <code>function*</code>. Run it with your <code>.env</code> loaded:</p>
+<pre><code>uv run --env-file .env python -m ragdocs.store</code></pre>
+<p>It prints one dot per batch of 64 chunks and ends with a line saying how many chunks were indexed and how many vectors the index holds. The two numbers should be equal. Each dot is 64 embedding requests and one write, so expect a second or two per dot.</p>
+<p class="note"><strong>Cost:</strong> you pay Bedrock per token embedded and S3 Vectors per gigabyte written, stored and queried. For a few thousand chunks all of it together is cents. Before you run it, work out the embedding part yourself: chunks times about 500 tokens, times the Titan rate you wrote into <code>toolbox.md</code> in lesson 2. Afterwards, check the number against <em>Billing and Cost Management</em>.</p>
+</li>
+
+<li>
+<p>Now the tests, which need neither AWS nor a network. Create <code>tests/fakes.py</code>:</p>
+<pre><code>import hashlib
+import math
+import re
+
+DIM = 256
+
+
+def _bucket(token: str) -&gt; int:
+    digest = hashlib.sha256(token.encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % DIM
+
+
+def fake_embed(texts: list[str]) -&gt; list[list[float]]:
+    """Bag-of-words hashing: same words give nearby vectors. No model, no network."""
+    vectors = []
+    for text in texts:
+        vector = [0.0] * DIM
+        for token in re.findall(r"[a-z0-9]+", text.lower()):
+            vector[_bucket(token)] += 1.0
+        length = math.sqrt(sum(x * x for x in vector)) or 1.0
+        vectors.append([x / length for x in vector])
+    return vectors
+
+
+def cosine(a: list[float], b: list[float]) -&gt; float:
+    dot = sum(x * y for x, y in zip(a, b, strict=True))
+    norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+    return dot / norms if norms else 0.0
+
+
+class FakeVectors:
+    """The four S3 Vectors calls the store uses, kept in a dict. It is vecsearch in Python."""
+
+    def __init__(self) -&gt; None:
+        self.indexes: dict[str, dict] = {}
+
+    def list_indexes(self, *, vectorBucketName):
+        return {"indexes": [{"indexName": name} for name in self.indexes]}
+
+    def delete_index(self, *, vectorBucketName, indexName):
+        del self.indexes[indexName]
+
+    def create_index(self, *, vectorBucketName, indexName, dimension, **settings):
+        self.indexes[indexName] = {"dimension": dimension, "records": {}}
+
+    def put_vectors(self, *, vectorBucketName, indexName, vectors):
+        index = self.indexes[indexName]
+        for record in vectors:
+            if len(record["data"]["float32"]) != index["dimension"]:
+                raise ValueError(f"expected {index['dimension']} numbers, got {len(record['data']['float32'])}")
+            index["records"][record["key"]] = record
+
+    def query_vectors(self, *, vectorBucketName, indexName, queryVector, topK, **options):
+        records = self.indexes[indexName]["records"].values()
+        scored = [(1.0 - cosine(queryVector["float32"], r["data"]["float32"]), r) for r in records]
+        scored.sort(key=lambda pair: pair[0])
+        return {"vectors": [{"key": r["key"], "distance": d, "metadata": r["metadata"]} for d, r in scored[:topK]]}
+
+    def list_vectors(self, *, vectorBucketName, indexName, **options):
+        records = self.indexes[indexName]["records"].values()
+        return {"vectors": [{"key": r["key"], "metadata": r["metadata"]} for r in records]}</code></pre>
+<p>The <code>*</code> in <code>def put_vectors(self, *, vectorBucketName, ...)</code> means every argument after it must be passed by name, which is how <code>boto3</code> clients work too. <code>**settings</code> and <code>**options</code> collect any other named arguments into a dict, so the fake accepts the options your store passes without having to act on them.</p>
+<p>Create <code>tests/conftest.py</code>. pytest loads this file automatically; a function marked <code>@pytest.fixture</code> becomes available to every test that names it as a parameter, a little like a shared <code>beforeEach</code> that returns a value (<a href="https://docs.pytest.org/en/stable/how-to/fixtures.html">pytest: fixtures</a>).</p>
+<pre><code>import pytest
+
+from ragdocs import store
+from ragdocs.chunker import chunk_document
+from ragdocs.models import Document
+from ragdocs.pipeline import Pipeline
+from tests.fakes import FakeVectors, fake_embed
+
+# A made-up handbook for a made-up bank. Small enough to read, varied enough to rank.
+TOY_DOCS = [
+    ("kyc", "Customer identity checks",
+     "Staff must verify the identity of every customer before opening an account. "
+     "Identity records are refreshed every two years for high risk customers and every ten years for low risk customers."),
+    ("transfers", "Transfer limits",
+     "The limit for a single mobile transfer is 100000 rupees. "
+     "Transfers to hospitals and schools have a higher limit of 500000 rupees."),
+    ("complaints", "Complaint handling",
+     "A customer who receives no reply within 30 days may escalate the complaint to the ombudsman. "
+     "The ombudsman does not charge a fee."),
+    ("gold-loans", "Loans against gold",
+     "A loan against gold jewellery must not exceed 75 per cent of the value of the gold. "
+     "The value is the average closing price over the preceding 30 days."),
+    ("lockers", "Safe deposit lockers",
+     "If locker contents are lost through staff fraud, the bank pays the customer 100 times the annual locker rent."),
+    ("form-a2", "Form A2 remittances",
+     "Form A2 must be filed for every outward remittance. Circular NB-2041 removed the paper copy requirement."),
+]
+
+
+def toy_documents() -&gt; list[Document]:
+    return [
+        Document(doc_id=doc_id, title=title, source=f"https://example.com/{doc_id}", text=text)
+        for doc_id, title, text in TOY_DOCS
+    ]
+
+
+@pytest.fixture
+def pipeline(monkeypatch) -&gt; Pipeline:
+    monkeypatch.setenv("VECTOR_BUCKET", "test-bucket")
+    client = FakeVectors()
+    store.reset_index(client)
+    chunks = [chunk for doc in toy_documents() for chunk in chunk_document(doc)]
+    store.upsert_chunks(client, chunks, fake_embed([chunk.text for chunk in chunks]))
+    return Pipeline(client=client, embed=fake_embed)</code></pre>
+<p><code>monkeypatch</code> is a fixture pytest gives you; <code>setenv</code> sets an environment variable for one test and puts the old value back afterwards. And <code>tests/test_pipeline.py</code>:</p>
+<pre><code>def test_vector_search_finds_the_right_document(pipeline):
+    results = pipeline.search("how often are identity records refreshed", k=2)
+    assert len(results) == 2
+    assert results[0].doc_id == "kyc"
+    assert results[0].score &gt; results[1].score</code></pre>
+<pre><code>uv run pytest -q tests/test_pipeline.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>1 passed in 0.01s</code></pre>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>The fake embedder picks a bucket for each word with SHA-256 from <code>hashlib</code>. Python has a built-in <code>hash()</code> that looks simpler. Run this command <strong>twice</strong>. Before you do, decide: will the two runs print the same number?</p>
+
+<pre><code>uv run python -c 'print(hash("ombudsman") % 256)'</code></pre>
+
+<details>
+<summary>Then run it twice and compare</summary>
+<pre class="out"><code>25
+96</code></pre>
+<p>Those were my two runs; yours will be two other numbers, and they will almost certainly differ from each other. Python salts the hash of strings with a random value chosen at start-up, so it is stable inside one process and different in the next. An embedder built on it would index with one set of buckets and search with another. <code>hashlib</code> gives the same answer on every run and every machine, which is the property a fake needs.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="0">
+    <p>Why is the chunk id used as the vector's key in the index?</p>
+    <button>Same chunk, same key, overwrite</button>
+    <button>Random keys spread load evenly</button>
+    <button>Short keys make search faster</button>
+    <button>The index sorts hits by key</button>
+    <p class="explain">A key is unique in its index. Indexing the same chunk again writes to the same key, so the index does not grow a duplicate.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>Why does the index declare <code>text</code> as a non-filterable metadata key?</p>
+    <button>So the text is never returned</button>
+    <button>So queries can match on words</button>
+    <button>Chunk text exceeds the filterable limit</button>
+    <button>Filterable keys cost more to store</button>
+    <p class="explain">Filterable metadata is limited to 2 KB per vector on a classic index and a chunk of 2,000 characters does not fit. Non-filterable metadata is still stored and returned with each hit; it just cannot appear in a filter.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>What does <code>app.dependency_overrides[get_pipeline] = lambda: fake</code> do in a test?</p>
+    <button>Deletes the real pipeline object</button>
+    <button>Patches the boto3 client class</button>
+    <button>Restarts the app with fakes</button>
+    <button>Routes receive the fake instead</button>
+    <p class="explain">FastAPI looks up each dependency in that dict first. The key is the original function, the value is the replacement.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 9: each chunk after the first starts with what?</p>
+    <button>Title of its own document</button>
+    <button>Tail of the previous chunk</button>
+    <button>First sentence that it contains</button>
+    <button>Id of the previous chunk</button>
+    <p class="explain">From <a href="0009-chunk-with-overlap.html">lesson 9</a>: 200 characters of overlap by default. It means neighbouring chunks in your search results will often share a sentence. That is expected.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Index the full corpus, look at the <code>chunks</code> index under your vector bucket in the S3 console, start the API with <code>uv run --env-file .env uvicorn ragdocs.api:app --reload --port 8000</code>, and send five real questions to <code>/search</code> with curl or the <code>/docs</code> page. Read the top three chunks for each.</li>
+  <li>Check the two things I could not. First, search for the exact text of one of your chunks: its own chunk should come back first with a score very close to 1. If the score is near 0 instead, the distance is not what I assumed; tell me. Second, comment out <code>reset_index(client)</code> in <code>main</code>, run the indexing again, and confirm the count did not double. Put the line back.</li>
+  <li>Write down two questions where the top result is right and one where it is wrong. Keep them; they are the seed of the golden set in <a href="0013-golden-set-recall-and-mrr.html">lesson 13</a>.</li>
+  <li>Replace <code>tests/test_api.py</code> with a version that uses an <code>api</code> fixture built on <code>dependency_overrides</code> (the fixture is on the cheat sheet), and add two tests: <code>/search</code> returns <code>k</code> results with the six contract fields, and an unknown <code>mode</code> gets a 422.</li>
+  <li>Time the indexing run and note chunks per second in the README. That number is the "before" for the Rust embedding service in week 4. Then change <code>max_workers</code> to 1, time a few batches, and note what the thread pool bought you.</li>
+  <li><strong>Done when:</strong> the index holds as many vectors as you have chunks, <code>/search</code> answers real questions from your corpus, and all tests pass with your network switched off.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The primary source for today is <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-getting-started.html">Getting started with S3 Vectors</a>, which shows the same calls you used: create an index, put vectors, query, read metadata.</p>
+
+<p>The store and API contracts are on the <a href="../reference/rag-cheatsheet.html#store">RAG cheat sheet</a>. Dataclasses, generators and <code>**</code> are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If indexing fails, paste the last lines of the error; if search results look odd, paste the query and the top hit. Next is <a href="0011-ask-with-bedrock.html">lesson 11: send the retrieved chunks to a model on Bedrock and get an answer</a>.</p>
+  <p><button class="mark-done" data-lesson="0010">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>
