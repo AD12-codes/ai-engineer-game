@@ -36,3 +36,31 @@ Key points:
 - The one-liner calls `strip()` twice per line; the long version calls it once.
 
 Example: `["  hello \n", "\n", "world"]` becomes `["hello", "world"]`.
+
+## How do I write a long string that spans multiple lines?
+
+*Asked: 2026-12-23*
+
+A normal `"..."` string must end on the same line it starts. A line break inside it raises `SyntaxError: unterminated string literal`.
+
+Option 1, triple quotes (line breaks in the code become `\n` in the string):
+
+```python
+text: str = """The opener hit the first ball for six. Rain stopped play after the tenth over.
+The umpire asked for a review. Soak the dal for thirty minutes before cooking."""
+```
+
+Option 2, parentheses with adjacent strings (Python joins them into one string with no line breaks):
+
+```python
+text: str = (
+    "The opener hit the first ball for six. "
+    "Rain stopped play after the tenth over. "
+    "The umpire asked for a review."
+)
+```
+
+Key points:
+- With option 2, keep a trailing space inside each piece, otherwise sentences get glued together.
+- Do not name a variable `str`. It shadows the built-in `str` type, so `str(5)` or a later `: str` annotation breaks. Use a name like `text`.
+- A triple-quoted string keeps its line breaks, which matters if the text is later split into lines, as in [[#How does `return [line.strip() for line in lines if line.strip()]` work, and what is the long version?|the list comprehension entry]].
