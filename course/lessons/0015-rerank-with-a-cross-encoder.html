@@ -67,7 +67,7 @@
 
 <h2>Build it</h2>
 
-<p>The pipeline code and tests were run with a fake reranker. The real call to Bedrock was checked against the SDK's description of the request and response, but not run against an AWS account, so step 1's command has no pasted output.</p>
+<p>The pipeline code and tests were run with a fake reranker. The real call to Bedrock was checked against the SDK's description of the request and response, and then run once against a real account on 23 December 2026, with three documents instead of step 1's two: <code>rerank.py</code> unchanged returned <code>[0.0144, 0.5349, 0.0123]</code> in 2.3 seconds, one score per document in the order sent, with the ombudsman sentence far ahead.</p>
 
 <ol class="steps">
 
@@ -118,7 +118,7 @@ def rerank(query: str, documents: list[str]) -&gt; list[float]:
 from ragdocs.rerank import rerank
 print(rerank("when can I go to the ombudsman",
              ["Lockers are rented yearly.", "Escalate to the ombudsman after 30 days."]))'</code></pre>
-<p>Run it with <code>uv run --env-file .env</code>. You should get a list of two floats with the second clearly higher than the first. An <code>AccessDeniedException</code> on the first call usually means the model's subscription is still being set up; wait a minute and retry, as in <a href="0001-set-up-the-toolbox.html">lesson 1</a>.</p>
+<p>Run it with <code>uv run --env-file .env</code>. You should get a list of two floats with the second clearly higher than the first. Cohere's models are sold through AWS Marketplace, and your first call is what starts the subscription. Two things can go wrong there. An <code>AccessDeniedException</code> on the first call usually means the subscription is still being set up; wait a minute and retry, as in <a href="0001-set-up-the-toolbox.html">lesson 1</a>. The other one I met for real: the first call worked, and every later call failed with a <code>ValidationException</code> saying <code>Model access is denied due to INVALID_PAYMENT_INSTRUMENT</code>. Waiting does not fix that. Marketplace needs a valid payment method on the account that pays the bill, so add a card in Billing, wait five minutes as the message asks, and try again.</p>
 </li>
 
 <li>

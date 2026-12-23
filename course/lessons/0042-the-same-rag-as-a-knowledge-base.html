@@ -83,7 +83,7 @@ PurePosixPath(uri).stem       # "transfers"</code></pre></div>
 <p>Give the Knowledge Base files it can read, one per document, named by <code>doc_id</code>. Create <code>scripts/export_kb_docs.py</code>:</p>
 <pre><code>"""Write every cleaned document as a plain text file that a Knowledge Base can read.
 
-    uv run python scripts/export_kb_docs.py     # data/clean/*.json -&gt; data/kb/*.txt
+    uv run python -m scripts.export_kb_docs     # data/clean/*.json -&gt; data/kb/*.txt
 """
 
 from pathlib import Path
@@ -103,9 +103,9 @@ def export(clean: Path = Path("data/clean"), out: Path = Path("data/kb")) -&gt; 
 
 if __name__ == "__main__":
     print(f"wrote {export()} files to data/kb")</code></pre>
-<pre><code>uv run python scripts/export_kb_docs.py
+<pre><code>uv run python -m scripts.export_kb_docs
 aws s3 sync data/kb s3://$DOCS_BUCKET/kb/</code></pre>
-<p>With the six toy documents from the tests, my run of the script printed <code>wrote 6 files to data/kb</code>, and <code>transfers.txt</code> began with the title, a blank line and then the text. I did not run the <code>aws</code> line.</p>
+<p>With the six toy documents from the tests, my run of the script printed <code>wrote 6 files to data/kb</code>, and <code>transfers.txt</code> began with the title, a blank line and then the text. The <code>-m</code> matters: the script imports <code>ragdocs</code>, and run as a plain file path Python cannot find it (<code>ModuleNotFoundError: No module named 'ragdocs'</code>, seen in a real run). Both lines ran against a real account on 23 December 2026 with three test documents.</p>
 </li>
 
 <li>
@@ -119,6 +119,7 @@ aws s3 sync data/kb s3://$DOCS_BUCKET/kb/</code></pre>
   <li>Create it, then open the data source and choose <em>Sync</em>. Wait until the sync reports that it finished.</li>
 </ul>
 <p>Copy the knowledge base ID from its page into <code>.env</code> as <code>KNOWLEDGE_BASE_ID</code>.</p>
+<p class="note">What was run for real on 23 December 2026 is the same thing through the API, not the console: <code>create_knowledge_base</code> with a storage configuration of type <code>S3_VECTORS</code> and Titan V2 at 256 dimensions, <code>create_data_source</code> on the <code>kb/</code> prefix with default chunking, then <code>start_ingestion_job</code>. The Knowledge Base was active after about 4 seconds and the sync of three files finished after about 8. The service role the console creates for you needed, in that run, exactly this: <code>bedrock:InvokeModel</code> on the embedding model; <code>s3:ListBucket</code> on the bucket and <code>s3:GetObject</code> on <code>kb/*</code>; and on the vector index <code>s3vectors:PutVectors</code>, <code>GetVectors</code>, <code>DeleteVectors</code>, <code>QueryVectors</code> and <code>GetIndex</code>. It is trusted by <code>bedrock.amazonaws.com</code> only. Open the role the console made and compare: reading a role like this is exam material.</p>
 </li>
 
 <li>
@@ -245,7 +246,12 @@ def test_kb_search_maps_results_to_our_shape(monkeypatch):
 <p>Look at a few results by hand, then run the measurement:</p>
 <pre><code>uv run --env-file .env python -m eval.kb_search "one of your golden questions"
 uv run --env-file .env python -m eval.run_eval --mode kb --k 5 &gt; eval/results/kb.json</code></pre>
-<p>I could not run these; they need your account and your Knowledge Base. The first prints one line per result: score, document, and the start of the chunk. Check that the document names are your <code>doc_id</code>s. If they are not, the golden set cannot match anything and recall will be zero for a boring reason. Paste me both outputs.</p>
+<p>The first prints one line per result: score, document, and the start of the chunk. On 23 December 2026, against a Knowledge Base over three test documents, <code>eval/kb_search.py</code> unchanged printed:</p>
+<span class="cap">Expected (three test documents; yours will differ)</span>
+<pre class="out"><code>0.791  transfers               'Transfer limits  Northbank sets limits on money sent from its mobile a'
+0.581  lockers                 'Locker rules  Northbank rents safe deposit lockers to customers who ho'
+0.546  complaints              'Complaints and the ombudsman  A customer of Northbank can file a compl'</code></pre>
+<p>Check that the document names are your <code>doc_id</code>s. If they are not, the golden set cannot match anything and recall will be zero for a boring reason. And do not compare these scores with your own search's: for the same question your index gave 0.569, 0.164 and 0.093. The Knowledge Base puts two unrelated documents above 0.5. The scales differ, so compare ranks, which is what recall@5 and MRR do. The second command was not run for real, because the test account had no golden set. Paste me its output.</p>
 </li>
 
 </ol>
