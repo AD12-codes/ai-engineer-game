@@ -425,12 +425,12 @@ print(len(vectors), len(vectors[0]))"</code></pre>
 
 <h2>Predict, then run</h2>
 
-<p>Stop the Rust service. Leave <code>EMBED_URL</code> set and run the Python command from step 6 again. <strong>Before you do,</strong> decide what should happen: an exception, an empty list, or a quiet fall-back to the local Python model? Then decide what you would <em>want</em> in production.</p>
+<p>Stop the Rust service. Leave <code>EMBED_URL</code> set and run the Python command from step 6 again. <strong>Before you do,</strong> decide what should happen: an exception, an empty list, or a quiet fall-back to calling Bedrock from Python directly? Then decide what you would <em>want</em> in production.</p>
 
 <details>
 <summary>Run it and compare</summary>
 <pre class="err"><code>httpx.ConnectError: [Errno 111] Connection refused</code></pre>
-<p>(On macOS the number is 61.) It fails loudly, and that is the behaviour to keep. A silent fall-back sounds friendly, but it would put vectors from a different model into the same search without telling anyone, and your eval numbers would drift for no visible reason. When two components must agree, a crash is better than a guess.</p>
+<p>(On macOS the number is 61.) It fails loudly, and that is the behaviour to keep. A silent fall-back sounds friendly, but look at what it hides. The service is down and nobody is told. Python now needs AWS permissions of its own, which the service was there to remove. And the model id, the 256 dimensions and <code>normalize</code> are written down twice, once in Rust and once in Python: the day one copy changes, queries are compared with vectors made under other settings, nothing fails, and your eval numbers drift for no visible reason. When two components must agree, a crash is better than a guess.</p>
 </details>
 
 <h2>Check yourself</h2>

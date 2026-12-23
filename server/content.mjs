@@ -5,7 +5,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const COURSE_DIR = path.resolve(process.env.AEG_COURSE_DIR || path.join(ROOT, "..", "ai-engineer"));
+// The course lives in this repo under ./course. An older checkout kept it next door in ../ai-engineer.
+const OWN_COURSE = path.join(ROOT, "course");
+export const COURSE_DIR = path.resolve(
+  process.env.AEG_COURSE_DIR || (existsSync(path.join(OWN_COURSE, "lessons")) ? OWN_COURSE : path.join(ROOT, "..", "ai-engineer")),
+);
 const CONTENT = path.join(ROOT, "content");
 export const EXT = { python: "py", rust: "rs" };
 
