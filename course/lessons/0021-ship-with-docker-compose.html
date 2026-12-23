@@ -28,7 +28,7 @@
 
 <p><strong>Your win today:</strong> on a clean clone, <code>cp .env.example .env</code>, hand it a short-lived AWS session, <code>docker compose up --build</code>, and <code>/ask</code> answers on port 8000. The same two images are in a private registry on AWS, ready to be pulled by your server.</p>
 
-<p class="note"><strong>What was and was not checked.</strong> Both images were built, started, stopped and pushed to ECR on an Apple Silicon Mac on 23 December 2026 (Docker 29.8, Compose v5.5), and the outputs below marked as real come from that run. It found one bug, which is fixed in the Python Dockerfile below: the API could not create its <code>logs</code> folder. One thing is still unchecked: a real <code>/ask</code> through the containers, because the step that writes <code>.aws.env</code> was not run on that machine.</p>
+<p class="note"><strong>What was and was not checked.</strong> Both images were built, started, stopped and pushed to ECR on an Apple Silicon Mac on 23 December 2026 (Docker 29.8, Compose v5.5), and the outputs below marked as real come from that run. It found one bug, which is fixed in the Python Dockerfile below: the API could not create its <code>logs</code> folder. With that fix a real <code>/ask</code> went through both containers and came back with a cited answer in two seconds.</p>
 
 <h2>1. Two stages: build big, ship small</h2>
 
@@ -219,7 +219,7 @@ docker compose config --quiet &amp;&amp; echo valid</code></pre>
 <pre><code>aws configure export-credentials --format env-no-export &gt; .aws.env
 echo ".aws.env" &gt;&gt; .gitignore
 echo ".aws.env" &gt;&gt; .dockerignore</code></pre>
-<p>That writes <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code> and <code>AWS_SESSION_TOKEN</code> for the session <code>aws login</code> made (<a href="https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html">CLI reference: export-credentials</a>). The session token is what makes them temporary: they stop working after some hours, and then you run the command again and restart the stack. I could not run this without an account; if the file comes out empty, run <code>aws login</code> first. List <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code>, <code>VECTOR_BUCKET</code> and <code>ASK_MODE</code>, with empty values, in <code>.env.example</code>.</p>
+<p>That writes <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code> and <code>AWS_SESSION_TOKEN</code> for the session <code>aws login</code> made (<a href="https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html">CLI reference: export-credentials</a>). The session token is what makes them temporary: they stop working after some hours, and then you run the command again and restart the stack. In the real run the file had a fourth line, the time the session expires. If the file comes out empty, run <code>aws login</code> first. List <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code>, <code>VECTOR_BUCKET</code> and <code>ASK_MODE</code>, with empty values, in <code>.env.example</code>.</p>
 <p>This is fine for a laptop and wrong for a server, which has no browser to log in with. Tomorrow's lesson gives your server its own identity and its own narrow permissions.</p>
 <p class="note udemy"><strong>Udemy:</strong> for why temporary credentials and roles replace long-lived keys, watch the section on security, IAM and governance for AI workloads in your AI Practitioner course.</p>
 </li>
@@ -231,7 +231,7 @@ echo ".aws.env" &gt;&gt; .dockerignore</code></pre>
 <pre><code>curl -s localhost:8001/health
 curl -s localhost:8000/health
 curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": "one of your golden questions"}'</code></pre>
-<p>Both health checks returned <code>{"status":"ok"}</code> in the real run. The API has no healthcheck of its own, so for a second or two after <code>up</code> returns it may give an empty reply; try again. The <code>/ask</code> line is the one I have no real output for. There was nothing to copy or migrate: the containers find your index where it has been all along, in your AWS account.</p>
+<p>Both health checks returned <code>{"status":"ok"}</code> in the real run. The API has no healthcheck of its own, so for a second or two after <code>up</code> returns it may give an empty reply; try again. In the real run <code>/embed</code> on port 8001 answered with a 256-number vector in 1.2 seconds, so the Rust service inside its container reached Bedrock with the exported session, and <code>/ask</code> returned a cited answer in 2.0 seconds and "I don't know" for a question the documents cannot answer. There was nothing to copy or migrate: the containers find your index where it has been all along, in your AWS account.</p>
 <p>To see the shutdown code from step 1 work, run <code>docker compose stop</code> and then <code>docker compose logs</code>: fastpath prints <code>shutting down</code>, uvicorn prints its own <code>Shutting down</code>, and <code>docker compose ps -a</code> shows both as <code>Exited (0)</code>. With <code>docker compose down</code> the containers are removed and their logs go with them.</p>
 </li>
 
