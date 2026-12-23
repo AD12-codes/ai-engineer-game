@@ -394,7 +394,7 @@ data: {"answer": "The limit is 100000 rupees [1].", "citations": [{"chunk_id": "
 
 curl -N localhost:8000/ask/stream -H 'content-type: application/json' \
   -d '{"question": "one of your ten questions"}'</code></pre>
-<p>I could not run this step: it needs your AWS account. You should see <code>delta</code> events arrive in bursts, then <code>done</code>. Paste me what you get and I will add it here. If you get an <code>AccessDeniedException</code> that names <code>InvokeModelWithResponseStream</code>, that is section 2: the identity you are using may call the model but not stream from it.</p>
+<p>How far this was checked: on 23 December 2026 <code>generate_stream</code> ran unchanged against Bedrock and the events arrived in the order of the table in section 1, text pieces first and the token counts last. The <code>curl</code> above was not run, because it needs your index as well. You should see <code>delta</code> events arrive in bursts, then <code>done</code>. Paste me what you get and I will add it here. If you get an <code>AccessDeniedException</code> that names <code>InvokeModelWithResponseStream</code>, that is section 2: the identity you are using may call the model but not stream from it.</p>
 </li>
 
 </ol>

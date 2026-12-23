@@ -218,7 +218,7 @@ def embed(texts: list[str]) -&gt; list[list[float]]:
   <li>This model takes one text per request, so it is a loop and not a comprehension: one hundred sentences are one hundred small HTTPS calls.</li>
 </ul>
 <p>In <code>main</code>, change <code>fake_embed(texts)</code> to <code>embed(texts)</code> and run.</p>
-<p>I could not run this step for real: the machine these lessons were tested on has no AWS account. I tested <code>embed</code> with a stand-in client instead. On yours it should take a few seconds and the last line should read <code>wrote 10 records, 256 dimensions each</code>. Three things can go wrong, and each has a readable error:</p>
+<p>This step ran unchanged against Amazon Bedrock on 23 December 2026 with boto3 1.45.7. It took about six seconds and the last line read <code>wrote 10 records, 256 dimensions each</code>. Three things can go wrong, and each has a readable error:</p>
 <ul>
   <li><strong>Expired or missing credentials:</strong> run <code>aws login</code> again and retry.</li>
   <li><strong>No region:</strong> <code>NoRegionError</code> means the SDK could not tell where to send the call. Run with <code>AWS_REGION=us-east-1 uv run embed.py</code>.</li>

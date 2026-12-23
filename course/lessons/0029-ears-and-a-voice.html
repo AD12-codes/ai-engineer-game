@@ -121,7 +121,7 @@ mkdir web</code></pre>
 POLLY_VOICE=Joanna
 POLLY_ENGINE=neural
 STT_LANGUAGE=en</code></pre>
-<p>Your identity needs two more permissions, <code>polly:SynthesizeSpeech</code> and the one for <code>TranscribeAudio</code>. If a call is refused with <code>AccessDeniedException</code>, the message names the exact action that is missing: add that action to your user's policy in the IAM console, not a broader one.</p>
+<p>Your identity needs two more permissions, <code>polly:SynthesizeSpeech</code> and <code>transcribe:TranscribeAudio</code>. If a call is refused with <code>AccessDeniedException</code>, the message names the exact action that is missing: add that action to your user's policy in the IAM console, not a broader one. The exception is a message that ends with "with an explicit deny in a service control policy": that comes from the organization above your account, and no policy on your user can override it. Both refusals were seen for real on 23 December 2026, in an account whose organization does not allow these two services.</p>
 <p>Keep your <code>AWS_REGION</code> and <code>BEDROCK_MODEL_ID</code> lines in the same file. <code>uv run --env-file .env ...</code> loads it.</p>
 </li>
 

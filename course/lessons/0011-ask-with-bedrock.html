@@ -68,7 +68,7 @@
 
 <h2>Build it</h2>
 
-<p>Version I ran: boto3 1.44. I could not reach AWS from the machine these lessons were written on. The request and response handling below is verified against the Bedrock service definition that ships inside botocore (step 3), and the pipeline is tested with a fake model. The live calls in steps 1 and 4 are unverified, so they have no pasted output.</p>
+<p>How far this was checked. The request and response handling below is verified against the Bedrock service definition that ships inside botocore (step 3), and the pipeline is tested with a fake model. On 23 December 2026 <code>llm.py</code> also ran unchanged against Bedrock with boto3 1.45.7 and Amazon Nova Micro: <code>generate</code> came back with an <code>LLMResult</code> holding the text and both token counts. The live calls in steps 1 and 4 go through your index as well and are still unverified, so they have no pasted output.</p>
 
 <ol class="steps">
 
