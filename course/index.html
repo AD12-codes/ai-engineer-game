@@ -10,9 +10,9 @@
 <main>
 
 <header class="lesson-head">
-  <div class="kicker">Dec 1, 2026 to Feb 28, 2027 · 13 weeks · 41 lessons</div>
-  <h1>AI engineer path, in Python and Rust</h1>
-  <p class="lede">Three shipped projects, one certificate, one job search. Each lesson is the guided 30 to 45 minutes of a day; the rest of the day you build.</p>
+  <div class="kicker">Dec 1, 2026 to Feb 28, 2027 · 13 weeks · 47 lessons</div>
+  <h1>AI engineer path, in Python and Rust, on AWS</h1>
+  <p class="lede">Three shipped projects built on AWS services, two certificates, one job search. Each lesson is the guided 30 to 45 minutes of a day; the rest of the day you build.</p>
 </header>
 
 <div class="flow">
@@ -24,6 +24,8 @@
 </div>
 
 <p>Start at lesson 1 on Tuesday Dec 1 and take them in order. A lesson's kicker tells you which day of the sprint it belongs to, so it lines up with your daily to-do list and calendar blocks. <span id="progress-count" class="kicker"></span></p>
+
+<p class="note"><strong>The AWS track.</strong> The models are not on your machine. Embeddings, answers, re-ranking, guardrails, speech and traces are calls to AWS in <code>us-east-1</code>, made from Python and Rust on your laptop and later from your own server, with short-lived credentials and a budget alert. Lessons 42 to 47 were added for this track and sit inside their weeks, so the numbers in a week are not always in a row: follow the order on this page.</p>
 
 <p class="note"><strong>How to use a lesson.</strong> Read the short knowledge part, type the code yourself, commit to a prediction before you run anything, and do the quiz with your editor closed. Then press "Mark this lesson done" and carry on with the day's build. When something is unclear or an error makes no sense, ask me in the chat.</p>
 
@@ -41,28 +43,31 @@
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Rust Book chapters 1 to 10, fast. Karpathy, "Intro to Large Language Models".</p>
 <h2 id="week-2">Week 2 · <code>ragdocs</code>: a first RAG</h2>
-<p>Dec 7 to 13. Ingest, chunk, embed, store in Qdrant, answer with Bedrock.</p>
+<p>Dec 7 to 13. Ingest, chunk, embed with Titan, store in S3 Vectors, answer with Bedrock and stream it.</p>
 <ul class="lessons">
-  <li data-lesson="0007"><span class="num">7</span><a href="lessons/0007-skeleton-fastapi-and-s3.html">A skeleton with FastAPI and Qdrant</a><span class="day">day 7</span></li>
+  <li data-lesson="0007"><span class="num">7</span><a href="lessons/0007-skeleton-fastapi-and-s3.html">A skeleton with FastAPI and S3</a><span class="day">day 7</span></li>
   <li data-lesson="0008"><span class="num">8</span><a href="lessons/0008-ingest-pdf-and-html.html">Ingest PDF and HTML</a><span class="day">day 8</span></li>
   <li data-lesson="0009"><span class="num">9</span><a href="lessons/0009-chunk-with-overlap.html">Chunk with overlap</a><span class="day">day 9</span></li>
-  <li data-lesson="0010"><span class="num">10</span><a href="lessons/0010-embed-and-store-in-s3-vectors.html">Embed and store in Qdrant</a><span class="day">day 9</span></li>
+  <li data-lesson="0010"><span class="num">10</span><a href="lessons/0010-embed-and-store-in-s3-vectors.html">Embed and store in S3 Vectors</a><span class="day">day 9</span></li>
   <li data-lesson="0011"><span class="num">11</span><a href="lessons/0011-ask-with-bedrock.html">Ask with Bedrock</a><span class="day">day 10</span></li>
   <li data-lesson="0012"><span class="num">12</span><a href="lessons/0012-cite-or-say-i-dont-know.html">Cite or say "I don't know"</a><span class="day">day 11</span></li>
+  <li data-lesson="0047"><span class="num">47</span><a href="lessons/0047-stream-the-answer.html">Stream the answer</a><span class="day">day 13</span></li>
 </ul>
-<p><span class="cap">Learn block, 11:45</span>Embeddings, chunking, vector indexes (HNSW), hybrid search.</p>
+<p><span class="cap">Learn block, 11:45</span>Embeddings, chunking, vector indexes (HNSW), hybrid search, streaming responses.</p>
 <h2 id="week-3">Week 3 · Hybrid search and evals</h2>
-<p>Dec 14 to 20. A golden set, recall@5 and MRR, BM25 with rank fusion, a re-ranker, judged faithfulness.</p>
+<p>Dec 14 to 20. A golden set, recall@5 and MRR, BM25 with rank fusion, a re-ranker on Bedrock, judged faithfulness, then a managed Knowledge Base and a Guardrail measured against your own.</p>
 <ul class="lessons">
   <li data-lesson="0013"><span class="num">13</span><a href="lessons/0013-golden-set-recall-and-mrr.html">A golden set, recall and MRR</a><span class="day">days 14 to 15</span></li>
   <li data-lesson="0014"><span class="num">14</span><a href="lessons/0014-bm25-and-rank-fusion.html">BM25 and rank fusion</a><span class="day">day 16</span></li>
   <li data-lesson="0015"><span class="num">15</span><a href="lessons/0015-rerank-with-a-cross-encoder.html">Rerank with a cross-encoder</a><span class="day">day 17</span></li>
   <li data-lesson="0016"><span class="num">16</span><a href="lessons/0016-judge-faithfulness.html">Judge faithfulness</a><span class="day">day 18</span></li>
+  <li data-lesson="0042"><span class="num">42</span><a href="lessons/0042-the-same-rag-as-a-knowledge-base.html">The same RAG as a Knowledge Base</a><span class="day">day 19</span></li>
+  <li data-lesson="0043"><span class="num">43</span><a href="lessons/0043-guardrails-on-the-answer.html">A guardrail on the answer</a><span class="day">day 20</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>RAG evaluation.</p>
 <p class="note udemy"><strong>Udemy:</strong> AIF-C01 starts, one hour a day at 4:15. On Udemy: the sections on AI and ML fundamentals and on generative AI fundamentals (exam domains 1 and 2). Read the official exam guide first.</p>
 <h2 id="week-4">Week 4 · Rust in the pipeline</h2>
-<p>Dec 21 to 27. The chunker in Rust called from Python, and a Rust embed and re-rank service.</p>
+<p>Dec 21 to 27. The chunker in Rust called from Python, and a Rust service that calls Bedrock for embeddings and re-ranking.</p>
 <ul class="lessons">
   <li data-lesson="0017"><span class="num">17</span><a href="lessons/0017-call-rust-from-python.html">Call Rust from Python</a><span class="day">day 21</span></li>
   <li data-lesson="0018"><span class="num">18</span><a href="lessons/0018-port-the-chunker-to-rust.html">Port the chunker to Rust</a><span class="day">days 21 to 22</span></li>
@@ -72,9 +77,10 @@
 <p><span class="cap">Learn block, 11:45</span>PyO3 and maturin, tokio and axum basics.</p>
 <p class="note udemy"><strong>Udemy:</strong> On Udemy: applications of foundation models (prompt engineering, RAG, fine-tuning, model evaluation; exam domain 3) and the AWS AI services sections (Bedrock, SageMaker, Q, Comprehend and the rest). Make a one-page sheet: service, what it does, when to pick it.</p>
 <h2 id="week-5">Week 5 · Ship P1</h2>
-<p>Dec 28 to Jan 3. One command starts the stack; the README has an eval table, a benchmark and a cost figure.</p>
+<p>Dec 28 to Jan 3. Two containers and no database; your own server calls AWS with no stored keys; the README has an eval table, a benchmark and a cost table.</p>
 <ul class="lessons">
   <li data-lesson="0021"><span class="num">21</span><a href="lessons/0021-ship-with-docker-compose.html">Ship with docker compose</a><span class="day">day 28</span></li>
+  <li data-lesson="0044"><span class="num">44</span><a href="lessons/0044-a-server-with-no-keys.html">A server with no keys</a><span class="day">day 29</span></li>
   <li data-lesson="0022"><span class="num">22</span><a href="lessons/0022-numbers-for-the-readme.html">Numbers for the README</a><span class="day">day 30</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Writing good READMEs and technical posts.</p>
@@ -87,23 +93,26 @@
   <li data-lesson="0025"><span class="num">25</span><a href="lessons/0025-stop-confirm-and-structure.html">Stop, confirm and structure</a><span class="day">day 38</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Anthropic, "Building effective agents"; tool calling; ReAct.</p>
-<p class="note udemy"><strong>Udemy:</strong> On Udemy: re-watch only the lectures behind your wrong practice answers. Sit AIF-C01 by Sat Jan 9.</p>
+<p class="note udemy"><strong>Udemy:</strong> On Udemy: re-watch only the lectures behind your wrong practice answers. Your AIF-C01 date is the end of January; start the Generative AI Developer course (AIP-C01) alongside, for the exam in the first week of February.</p>
 <h2 id="week-7">Week 7 · An MCP server in Rust</h2>
-<p>Jan 11 to 17. Your P1 search exposed as an MCP tool, used by Claude Desktop and by your own agent.</p>
+<p>Jan 11 to 17. Your P1 search exposed as an MCP tool, used by Claude Desktop and by your own agent; then the same agent on Strands and AgentCore.</p>
 <ul class="lessons">
   <li data-lesson="0026"><span class="num">26</span><a href="lessons/0026-an-mcp-server-in-rust.html">An MCP server in Rust</a><span class="day">day 42</span></li>
   <li data-lesson="0027"><span class="num">27</span><a href="lessons/0027-search-docs-over-mcp.html">Search docs over MCP</a><span class="day">days 43 to 44</span></li>
   <li data-lesson="0028"><span class="num">28</span><a href="lessons/0028-connect-the-agent-to-mcp.html">Connect the agent to MCP</a><span class="day">day 45</span></li>
+  <li data-lesson="0045"><span class="num">45</span><a href="lessons/0045-the-same-agent-on-strands-and-agentcore.html">The same agent on Strands and AgentCore</a><span class="day">day 46</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>The MCP specification, async Rust, error handling.</p>
+<p class="note udemy"><strong>Udemy:</strong> in the Generative AI Developer course, the sections on agents: Bedrock Agents, AgentCore, Strands and MCP. Lesson 45 is the hands-on half.</p>
 <h2 id="week-8">Week 8 · Voice, evals and a thumbs-up: ship P2</h2>
-<p>Jan 18 to 24. Nod hears you and answers aloud, is traced and evaluated in CI, and waits for a thumbs-up on camera before it changes anything.</p>
+<p>Jan 18 to 24. Nod hears you through Amazon Transcribe and answers aloud through Amazon Polly, is traced in CloudWatch and evaluated in CI, and waits for a thumbs-up on camera before it changes anything.</p>
 <ul class="lessons">
   <li data-lesson="0029"><span class="num">29</span><a href="lessons/0029-ears-and-a-voice.html">Ears and a voice</a><span class="day">day 49</span></li>
   <li data-lesson="0030"><span class="num">30</span><a href="lessons/0030-trace-and-evaluate-the-agent.html">Trace and evaluate the agent</a><span class="day">days 50 to 51</span></li>
   <li data-lesson="0031"><span class="num">31</span><a href="lessons/0031-injected-speech-and-a-thumbs-up.html">Injected speech and a thumbs-up</a><span class="day">day 52</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Voice agents: endpointing, speech to text, text to speech, latency. Agent evals, prompt injection, observability.</p>
+<p class="note udemy"><strong>Udemy:</strong> in the Generative AI Developer course, monitoring and troubleshooting (CloudWatch, X-Ray, CloudTrail, model invocation logs) and security. Sit AIF-C01 at the end of this week or the next.</p>
 <h2 id="week-9">Week 9 · <code>mirror</code>: frames, labels and a first student</h2>
 <p>Jan 25 to 31. Webcam frames labelled by Claude vision, a split that does not leak, baselines and a first small classifier.</p>
 <ul class="lessons">
@@ -112,10 +121,12 @@
   <li data-lesson="0034"><span class="num">34</span><a href="lessons/0034-evaluate-and-read-the-errors.html">Evaluate and read the errors</a><span class="day">day 60</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Distillation: a large model labels, a small model serves. Landmarks, features, what one layer computes.</p>
+<p class="note udemy"><strong>Udemy:</strong> the Generative AI Developer course's practice exam, then only the lectures behind your wrong answers. Sit AIP-C01 in the first week of February.</p>
 <h2 id="week-10">Week 10 · Improve and publish the model</h2>
-<p>Feb 1 to 7. Better data, a second run, a quantised model on the Hub with a model card.</p>
+<p>Feb 1 to 7. Better data, a second run, a quantised model published with a model card and kept in S3; then the managed kind of distillation on Bedrock, and the sum that says whether to run it.</p>
 <ul class="lessons">
   <li data-lesson="0035"><span class="num">35</span><a href="lessons/0035-quantise-and-publish.html">Quantise and publish</a><span class="day">days 66 and 67</span></li>
+  <li data-lesson="0046"><span class="num">46</span><a href="lessons/0046-distil-on-bedrock-or-decide-not-to.html">Distil on Bedrock, or decide not to</a><span class="day">day 68</span></li>
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Quantisation; model cards; when to fine-tune an LLM (LoRA) versus RAG versus a small model, as theory you can explain.</p>
 <h2 id="week-11">Week 11 · Rust inference server, ship P3</h2>
@@ -127,7 +138,7 @@
 </ul>
 <p><span class="cap">Learn block, 11:45</span>Serving a model live: WebSockets, dropping stale work, latency versus cost.</p>
 <h2 id="week-12">Week 12 · Integrate and prepare</h2>
-<p>Feb 15 to 21. Nod listens only while Mirror says you are looking; system design practice.</p>
+<p>Feb 15 to 21. Nod listens only while Mirror says you are looking; system design practice, with the AWS service named for every box.</p>
 <ul class="lessons">
   <li data-lesson="0039"><span class="num">39</span><a href="lessons/0039-nod-looks-before-it-listens.html">Nod looks before it listens</a><span class="day">days 77 and 78</span></li>
   <li data-lesson="0040"><span class="num">40</span><a href="lessons/0040-design-a-support-chatbot.html">Design a support chatbot</a><span class="day">day 79</span></li>
