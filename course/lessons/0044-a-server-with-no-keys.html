@@ -133,7 +133,8 @@ import boto3
 ROLE = "ragdocs-server"
 SERVER_NAME = "ragdocs-vps"  # the CN of the server's certificate
 EMBED_MODEL = "amazon.titan-embed-text-v2:0"
-RERANK_MODEL = "cohere.rerank-v3-5:0"
+RERANK_MODEL = "amazon.rerank-v1:0"
+RERANK_REGION = "us-west-2"  # where lesson 15 calls the reranker
 
 
 def trust_policy(trust_anchor_arn: str) -&gt; dict:
@@ -170,7 +171,7 @@ def server_policy(account: str, region: str, answer_model: str, vector_bucket: s
     models = [
         *model_arns(answer_model, account, region),
         *model_arns(EMBED_MODEL, account, region),
-        *model_arns(RERANK_MODEL, account, region),
+        *model_arns(RERANK_MODEL, account, RERANK_REGION),
     ]
     statements = [
         {
@@ -179,7 +180,6 @@ def server_policy(account: str, region: str, answer_model: str, vector_bucket: s
             "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
             "Resource": models,
         },
-        {"Sid": "Rerank", "Effect": "Allow", "Action": "bedrock:Rerank", "Resource": "*"},
         {
             "Sid": "SearchOurIndex",
             "Effect": "Allow",
@@ -237,7 +237,7 @@ def main(ca_pem: str, *, sts=None, iam=None, anywhere=None) -&gt; dict[str, str]
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]).read_text(encoding="utf-8"))</code></pre>
-<p>Read <code>trust_policy</code> twice. Its condition says: only for <em>our</em> trust anchor, and only for a certificate whose name is <code>ragdocs-vps</code>. The getting-started guide warns that without a condition, any valid certificate from your CA could assume the role. <code>server_policy</code> has no <code>PutVectors</code>, no delete, and no access to the raw documents bucket: the server answers questions, it does not ingest.</p>
+<p>Read <code>trust_policy</code> twice. Its condition says: only for <em>our</em> trust anchor, and only for a certificate whose name is <code>ragdocs-vps</code>. The getting-started guide warns that without a condition, any valid certificate from your CA could assume the role. <code>server_policy</code> has no <code>PutVectors</code>, no delete, and no access to the raw documents bucket: the server answers questions, it does not ingest. One entry in the model list names another Region: the reranker answers in us-west-2 (<a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>), so its ARN says so, while every other resource is in yours. A policy that allowed the reranker only in your own Region would look right and fail on the first <code>hybrid_rerank</code> search.</p>
 </li>
 
 <li>
@@ -278,6 +278,7 @@ def test_the_policy_allows_what_the_containers_call_and_nothing_broad():
     allowed = actions(policy)
     assert {"bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "s3vectors:QueryVectors"} &lt;= allowed
     assert not any("*" in action for action in allowed), "no wildcard actions"
+    assert "arn:aws:bedrock:us-west-2::foundation-model/amazon.rerank-v1:0" in policy["Statement"][0]["Resource"]
     assert "s3vectors:PutVectors" not in allowed and "s3vectors:DeleteIndex" not in allowed
     assert all(statement["Effect"] == "Allow" for statement in policy["Statement"])
 

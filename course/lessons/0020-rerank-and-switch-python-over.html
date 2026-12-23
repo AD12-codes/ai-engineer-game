@@ -19,7 +19,7 @@
 <div class="flow">
   <span>Python API :8000</span><i>→</i>
   <span class="now">Rust fastpath :8001 /embed /rerank</span><i>→</i>
-  <span>Bedrock: Titan, Cohere Rerank</span><i>→</i>
+  <span>Bedrock: Titan, Amazon Rerank</span><i>→</i>
   <span>S3 Vectors</span>
 </div>
 
@@ -69,7 +69,7 @@ fn status(e: &amp;ApiError) -> u16 {
 
 <p>Two details decide whether the switch is invisible to the rest of ragdocs.</p>
 
-<p><strong>Order.</strong> <code>rerank(query, documents)</code> returns one score per document, in input order, and the caller sorts. Bedrock's Rerank API returns results already sorted best first, each carrying the <code>index</code> of its document, so the service has to put the scores back in input order, as your Python did in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>.</p>
+<p><strong>Order.</strong> <code>rerank(query, documents)</code> returns one score per document, in input order, and the caller sorts. The rerank model returns its results already sorted best first, each carrying the <code>index</code> of its document, so the service has to put the scores back in input order, as your Python did in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>.</p>
 
 <p><strong>Same model on both sides.</strong> Python and Rust now ask the same two Bedrock models, with the same request, so the vectors and scores should agree to the last digit you can see. That is a property you check, not one you assume: a different <code>dimensions</code> value or a forgotten <code>normalize</code> on one side would give vectors that look fine and search badly. One rule follows, and it holds for every vector store you will ever use:</p>
 <ul>
@@ -80,7 +80,7 @@ fn status(e: &amp;ApiError) -> u16 {
 
 <h2>Build it</h2>
 
-<p>Same versions as lesson 19, plus aws-sdk-bedrockagentruntime 1.159.0, and httpx 0.29 on the Python side. Rust steps are in <code>ragdocs/rust/fastpath/</code>. As in lesson 19, the Rust code was compiled and run with the fakes, and against AWS only as far as its refusal for lack of credentials.</p>
+<p>Same versions as lesson 19, and httpx 0.29 on the Python side. Rust steps are in <code>ragdocs/rust/fastpath/</code>. As in lesson 19, the Rust code was compiled and run with the fakes, and against AWS only as far as its refusal for lack of credentials.</p>
 
 <ol class="steps">
 
@@ -161,95 +161,103 @@ impl Reranker for FakeReranker {
 </li>
 
 <li>
-<p>The real reranker. Add the crate with <code>cargo add aws-sdk-bedrockagentruntime</code>. In <code>src/bedrock.rs</code>, change the first line of the file to say it holds both backends, import <code>Reranker</code> from <code>crate::model</code>, and add these imports below <code>use async_trait::async_trait;</code>:</p>
-<pre><code>use aws_sdk_bedrockagentruntime::types::{
-    BedrockRerankingConfiguration, BedrockRerankingModelConfiguration, RerankDocument,
-    RerankDocumentType, RerankQuery, RerankQueryContentType, RerankSource, RerankSourceType,
-    RerankTextDocument, RerankingConfiguration, RerankingConfigurationType,
-};</code></pre>
-<p>Then add this to the end of the file. The Rerank request is the same three-layer JSON you wrote as a Python dict in lesson 15; in Rust every layer is a typed builder, so a misspelt field is a compile error and not a 400 from AWS.</p>
-<pre><code>const RERANK_MODEL: &amp;str = "cohere.rerank-v3-5:0";
+<p>The real reranker. It needs no new crate: this is <code>invoke_model</code> again, on the same client type you use for Titan, with the body you wrote in Python in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>. In <code>src/bedrock.rs</code>, change the first line of the file to say it holds both backends, import <code>Reranker</code> from <code>crate::model</code> next to <code>Embedder</code>, and add this to the end of the file.</p>
+<pre><code>const RERANK_MODEL: &amp;str = "amazon.rerank-v1:0";
+/// Bedrock does not offer this model in us-east-1, so the reranker's client talks to another Region.
+const RERANK_REGION: &amp;str = "us-west-2";
+
+#[derive(Deserialize)]
+struct RerankResult {
+    index: usize,
+    relevance_score: f32,
+}
+
+#[derive(Deserialize)]
+struct RerankOutput {
+    results: Vec&lt;RerankResult&gt;,
+}
 
 pub struct BedrockReranker {
-    client: aws_sdk_bedrockagentruntime::Client,
-    model_arn: String,
+    client: Client,
 }
 
 impl BedrockReranker {
-    pub async fn connect() -&gt; Result&lt;Self, String&gt; {
-        let config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
-        let region = config.region().ok_or("no AWS region configured")?;
-        Ok(Self {
-            model_arn: format!("arn:aws:bedrock:{region}::foundation-model/{RERANK_MODEL}"),
-            client: aws_sdk_bedrockagentruntime::Client::new(&amp;config),
-        })
+    /// Same credentials as the embedder, but a client that is pinned to the reranker's Region.
+    pub async fn connect() -&gt; Self {
+        let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new(RERANK_REGION))
+            .load()
+            .await;
+        Self { client: Client::new(&amp;config) }
     }
 }
 
-/// Wraps one text in the layers the Rerank API asks for.
-fn source(text: &amp;str) -&gt; Result&lt;RerankSource, String&gt; {
-    let document = RerankDocument::builder()
-        .r#type(RerankDocumentType::Text)
-        .text_document(RerankTextDocument::builder().text(text).build())
-        .build()
-        .map_err(|e| e.to_string())?;
-    RerankSource::builder()
-        .r#type(RerankSourceType::Inline)
-        .inline_document_source(document)
-        .build()
-        .map_err(|e| e.to_string())
-}</code></pre>
-<p><code>r#type</code> is how you write a field called <code>type</code>, which is a keyword in Rust. <code>.build()</code> returns a <code>Result</code> when the builder has required fields, because you might have left one out.</p>
-<p><strong>Your turn.</strong> Write the <code>impl</code>. I give you everything up to the response; you put the scores back in input order.</p>
-<pre><code>#[async_trait]
+#[async_trait]
 impl Reranker for BedrockReranker {
     async fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
-        let query = RerankQuery::builder()
-            .r#type(RerankQueryContentType::Text)
-            .text_query(RerankTextDocument::builder().text(query).build())
-            .build()
-            .map_err(|e| e.to_string())?;
-        let model = BedrockRerankingModelConfiguration::builder()
-            .model_arn(&amp;self.model_arn)
-            .build()
-            .map_err(|e| e.to_string())?;
-        let bedrock = BedrockRerankingConfiguration::builder()
-            .number_of_results(documents.len() as i32)
-            .model_configuration(model)
-            .build();
-        let configuration = RerankingConfiguration::builder()
-            .r#type(RerankingConfigurationType::BedrockRerankingModel)
-            .bedrock_reranking_configuration(bedrock)
-            .build()
-            .map_err(|e| e.to_string())?;
-        let sources = documents.iter().map(|d| source(d)).collect::&lt;Result&lt;Vec&lt;_&gt;, _&gt;&gt;()?;
-
+        let body = json!({ "query": query, "documents": documents, "top_n": documents.len() });
         let output = self
             .client
-            .rerank()
-            .queries(query)
-            .set_sources(Some(sources))
-            .reranking_configuration(configuration)
+            .invoke_model()
+            .model_id(RERANK_MODEL)
+            .content_type("application/json")
+            .body(Blob::new(body.to_string()))
             .send()
             .await
-            .map_err(|e| DisplayErrorContext(&amp;e).to_string())?;        // your code: return the scores in the order of `documents`
+            .map_err(|e| DisplayErrorContext(&amp;e).to_string())?;
+        scores_in_input_order(output.body().as_ref(), documents.len())
     }
 }</code></pre>
 <ul>
-  <li><code>output.results()</code> is a slice of results, best first.</li>
-  <li>Each result has <code>.index()</code>, the position of its document in what you sent (an <code>i32</code>), and <code>.relevance_score()</code> (an <code>f32</code>).</li>
-  <li>Start from a <code>Vec</code> of zeros as long as <code>documents</code>. <code>x as usize</code> converts an integer for indexing.</li>
+  <li><code>aws_config::defaults(...)</code> is the long form of yesterday's <code>load_defaults</code>. It searches for credentials in the same places, and lets you override a setting before <code>.load()</code>. Here that setting is the Region. The embedder's client still takes its Region from <code>AWS_REGION</code>. One process, two clients, two Regions, one set of credentials.</li>
+  <li>The two structs name only the fields you read. serde ignores anything else in the JSON, and fails with a clear message if a field you named is missing.</li>
+  <li><code>json!</code> accepts the <code>Vec&lt;String&gt;</code> and the <code>usize</code> as they are, because both know how to turn themselves into JSON.</li>
 </ul>
-<details><summary>Compare with my version</summary>
-<pre><code>        // Bedrock returns results sorted best first. Our contract is input order.
-        let mut scores = vec![0.0; documents.len()];
-        for result in output.results() {
-            scores[result.index() as usize] = result.relevance_score();
-        }
-        Ok(scores)
+<p><strong>Your turn.</strong> Write <code>scores_in_input_order</code> above the <code>impl</code>. It takes the raw bytes of the answer and the number of documents you sent, and returns one score per document in the order you sent them. The answer looks like <code>{"results":[{"index":1,"relevance_score":0.9}, ...]}</code>, best first.</p>
+<pre><code>fn scores_in_input_order(body: &amp;[u8], count: usize) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+    // your code
+}</code></pre>
+<ul>
+  <li><code>serde_json::from_slice(body)</code> parses bytes into the type you ask for, as it does for Titan's answer further up the file.</li>
+  <li>Start from <code>vec![0.0; count]</code>, a <code>Vec</code> of zeros.</li>
+  <li><code>scores[i] = x</code> panics if <code>i</code> is out of range, and a panic in a handler is a dropped connection. <code>scores.get_mut(i)</code> returns an <code>Option</code> instead, and <code>.ok_or("some message")?</code> turns a <code>None</code> into an early <code>Err</code>. The <code>?</code> converts the <code>&amp;str</code> into the <code>String</code> the function promises, through <code>From</code>, exactly as section 2 described.</li>
+</ul>
+<p>Because the function touches no network, you can test it. Add this at the very end of the file and run <code>cargo test</code>.</p>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::scores_in_input_order;
+
+    #[test]
+    fn scores_go_back_to_the_order_the_documents_were_sent_in() {
+        let body = br#"{"results":[{"index":1,"relevance_score":0.9},{"index":2,"relevance_score":0.2},{"index":0,"relevance_score":0.1}]}"#;
+        assert_eq!(scores_in_input_order(body, 3).unwrap(), vec![0.1, 0.9, 0.2]);
+    }
+
+    #[test]
+    fn an_index_we_did_not_send_is_an_error_not_a_panic() {
+        let body = br#"{"results":[{"index":5,"relevance_score":0.9}]}"#;
+        assert!(scores_in_input_order(body, 2).is_err());
     }
 }</code></pre>
-<p>I compiled this against the SDK but could not see a real response. If your scores come back in a strange order, this is the function to suspect.</p>
+<span class="cap">Expected, among the other lines</span>
+<pre class="out"><code>running 2 tests
+test bedrock::tests::an_index_we_did_not_send_is_an_error_not_a_panic ... ok
+test bedrock::tests::scores_go_back_to_the_order_the_documents_were_sent_in ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out</code></pre>
+<details><summary>Compare with my version</summary>
+<pre><code>/// Reads the model's answer and returns one score per document, in input order.
+fn scores_in_input_order(body: &amp;[u8], count: usize) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+    let parsed: RerankOutput = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    // The model returns results sorted best first. Our contract is input order.
+    let mut scores = vec![0.0; count];
+    for result in parsed.results {
+        let slot = scores.get_mut(result.index).ok_or("the model named a document we did not send")?;
+        *slot = result.relevance_score;
+    }
+    Ok(scores)
+}</code></pre>
+<p>The request body and the shape of the answer were confirmed with a real call to this model on 23 December 2026. If your scores come back in a strange order, this is the function to suspect, and the test is where to reproduce it.</p>
 </details>
 </li>
 
@@ -322,20 +330,20 @@ async fn rerank(
         .with_state(state)
 }
 
-async fn load_state() -&gt; Result&lt;AppState, String&gt; {
+async fn load_state() -&gt; AppState {
     if std::env::var("FASTPATH_FAKE").is_ok() {
         println!("using the fake models");
-        return Ok(AppState { embedder: Arc::new(FakeEmbedder), reranker: Arc::new(FakeReranker) });
+        return AppState { embedder: Arc::new(FakeEmbedder), reranker: Arc::new(FakeReranker) };
     }
-    Ok(AppState {
+    AppState {
         embedder: Arc::new(bedrock::BedrockEmbedder::connect().await),
-        reranker: Arc::new(bedrock::BedrockReranker::connect().await?),
-    })
+        reranker: Arc::new(bedrock::BedrockReranker::connect().await),
+    }
 }
 
 #[tokio::main]
 async fn main() {
-    let state = load_state().await.expect("could not set up the AWS clients");
+    let state = load_state().await;
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8001").await.expect("port 8001 is taken");
     println!("fastpath listening on http://localhost:8001");
     axum::serve(listener, app(state)).await.expect("server stopped");
@@ -479,7 +487,7 @@ print(len(vectors), len(vectors[0]))"</code></pre>
 <h2>Now build the rest of today</h2>
 
 <ul>
-  <li><strong>Rerank switch.</strong> In <code>ragdocs/rerank.py</code>, add <code>_rerank_remote(base_url: str, query: str, documents: list[str]) -> list[float]</code>: POST to <code>/rerank</code>, raise on a non-2xx status, and raise <code>ValueError</code> if the number of scores differs from the number of documents. At the top of <code>rerank()</code>, call it when <code>RERANK_URL</code> is set. My version is below; I ran it against the fake service.
+  <li><strong>Rerank switch.</strong> In <code>ragdocs/rerank.py</code>, add <code>_rerank_remote(base_url: str, query: str, documents: list[str]) -> list[float]</code>: POST to <code>/rerank</code>, raise on a non-2xx status, and raise <code>ValueError</code> if the number of scores differs from the number of documents. Move your lesson 15 call into <code>_rerank_local</code>, add <code>import os</code> and <code>import httpx</code> at the top, and in <code>rerank()</code> call the remote version when <code>RERANK_URL</code> is set. My version is below; I ran it against the fake service.
   <details><summary>Compare with my version</summary>
 <pre><code>def _rerank_remote(base_url: str, query: str, documents: list[str]) -&gt; list[float]:
     """Scores from the Rust service, one per document, in the order given."""

@@ -36,11 +36,13 @@
 
 <p>A <em>cross-encoder</em> takes the pair as one input and outputs one relevance score. It can match "how long do I have to complain" against "within 30 days" because it sees both at once. The price is that nothing can be computed ahead: one model run per pair, at query time. The Sentence-BERT paper gives the scale of that cost when you compare everything with everything: "Finding the most similar pair in a collection of 10,000 sentences requires about 50 million inference computations" (<a href="https://arxiv.org/abs/1908.10084">Reimers and Gurevych, 2019</a>). So you never run it over the corpus, only over the 20 candidates.</p>
 
-<p>The model here is Cohere Rerank 3.5, served by Amazon Bedrock. You do not load it: you send the question and the candidates, and get a relevance score for each (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/rerank.html">Bedrock: Rerank</a>). Treat a score as meaningful only against the other candidates of the same question. Only the order matters to you.</p>
+<p>The model here is Amazon Rerank 1.0, served by Amazon Bedrock. You do not load it: you send the question and the candidates, and get a relevance score for each (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/rerank.html">Bedrock: Rerank</a>). Treat a score as meaningful only against the other candidates of the same question. Only the order matters to you.</p>
 
-<p class="note"><strong>Cost:</strong> reranking is billed per query, not per token: 2 US dollars per 1,000 queries when I checked, where one query covers up to 100 candidates (<a href="https://aws.amazon.com/bedrock/pricing/">Bedrock pricing</a>). One eval run over 50 golden questions is 50 queries, about ten cents. It is the first per-request price in your pipeline large enough to show up in a cost table, which is the point of measuring it.</p>
+<p>One thing is new. Every model so far answered in us-east-1, and Bedrock does not offer this one there. When I checked, the documentation listed it in us-west-2 (Oregon), Tokyo, Frankfurt and Canada. So the reranker gets a client of its own that names us-west-2, while the rest of ragdocs stays where it is. Your sign-in works in every Region, so nothing else changes in the code. What does change is where your text travels: the question and the 20 candidate chunks go to Oregon for this one call. For public bank leaflets that is fine. For customer data, where it may be processed is a requirement you check before you pick a Region, and it is a question the exams like.</p>
 
-<p class="note udemy"><strong>Udemy:</strong> rerankers appear in your AI Practitioner course in the section on RAG and Amazon Bedrock Knowledge Bases, where the same model is a tick-box. Here you call it yourself.</p>
+<p class="note"><strong>Cost:</strong> reranking is billed per query, not per token, where one query covers up to 100 candidates (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-pricing.html">Bedrock: rerank pricing</a>). The price list showed 2 US dollars per 1,000 queries for the other reranker on Bedrock, Cohere Rerank 3.5, when I checked, and I could not find a line for Amazon Rerank 1.0 on it, so take your number from the <a href="https://aws.amazon.com/bedrock/pricing/">pricing page</a> or from your own bill after the first eval run. One eval run over 50 golden questions is 50 queries: ten cents at Cohere's price. It is the first per-request price in your pipeline large enough to show up in a cost table, which is the point of measuring it.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> rerankers appear in your AI Practitioner course in the section on RAG and Amazon Bedrock Knowledge Bases, where a reranker is a tick-box. Here you call it yourself.</p>
 
 <h2>2. One function, same order out as in</h2>
 
@@ -48,7 +50,7 @@
 
 <pre><code>rerank(query: str, documents: list[str]) -&gt; list[float]</code></pre>
 
-<p>It returns one score per document <strong>in the order the documents came in</strong>. Sorting is the caller's job. That detail is a contract: in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service will implement the same function over HTTP, and Python will not need to change. Bedrock itself returns the results sorted best first, each with the index of the input it refers to, so the function has to put them back.</p>
+<p>It returns one score per document <strong>in the order the documents came in</strong>. Sorting is the caller's job. That detail is a contract: in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service will implement the same function over HTTP, and Python will not need to change. The model itself returns the results sorted best first, each with the index of the input it refers to, so the function has to put them back.</p>
 
 <p>Sorting one list by the values of another is a zip and a key function.</p>
 
@@ -67,58 +69,45 @@
 
 <h2>Build it</h2>
 
-<p>The pipeline code and tests were run with a fake reranker. The real call to Bedrock was checked against the SDK's description of the request and response, and then run once against a real account on 23 December 2026, with three documents instead of step 1's two: <code>rerank.py</code> unchanged returned <code>[0.0144, 0.5349, 0.0123]</code> in 2.3 seconds, one score per document in the order sent, with the ombudsman sentence far ahead.</p>
+<p>The pipeline code and tests were run with a fake reranker. <code>rerank.py</code> was tested against a recorded response, and the request body and the shape of the answer were confirmed with a real call to the model in us-west-2 on 23 December 2026.</p>
 
 <ol class="steps">
 
 <li>
-<p>Create <code>ragdocs/rerank.py</code>. <code>boto3</code> is already installed. The Rerank call lives on a third Bedrock client, <code>bedrock-agent-runtime</code>, and names the model by its full ARN, the address format AWS uses for every resource.</p>
-<pre><code>import os
+<p>Create <code>ragdocs/rerank.py</code>. <code>boto3</code> is already installed. The call is the one your embedder makes in <a href="0002-embed-a-hundred-sentences.html">lesson 2</a>: <code>invoke_model</code> on the <code>bedrock-runtime</code> client, with a JSON body whose fields the model defines. Two things differ: the body, and the Region of the client.</p>
+<pre><code>import json
 from functools import lru_cache
 
 import boto3
 
-RERANK_MODEL = "cohere.rerank-v3-5:0"
+RERANK_MODEL = "amazon.rerank-v1:0"
+RERANK_REGION = "us-west-2"  # Bedrock does not offer this model in us-east-1
 
 
 @lru_cache(maxsize=1)
 def _client():
-    return boto3.client("bedrock-agent-runtime", region_name=os.environ["AWS_REGION"])
-
-
-def _model_arn() -&gt; str:
-    return f"arn:aws:bedrock:{os.environ['AWS_REGION']}::foundation-model/{RERANK_MODEL}"
+    return boto3.client("bedrock-runtime", region_name=RERANK_REGION)
 
 
 def rerank(query: str, documents: list[str]) -&gt; list[float]:
     """One relevance score per document, in the same order as the input."""
     if not documents:
         return []
-    response = _client().rerank(
-        queries=[{"type": "TEXT", "textQuery": {"text": query}}],
-        sources=[
-            {"type": "INLINE", "inlineDocumentSource": {"type": "TEXT", "textDocument": {"text": text}}}
-            for text in documents
-        ],
-        rerankingConfiguration={
-            "type": "BEDROCK_RERANKING_MODEL",
-            "bedrockRerankingConfiguration": {
-                "numberOfResults": len(documents),
-                "modelConfiguration": {"modelArn": _model_arn()},
-            },
-        },
-    )
+    body = json.dumps({"query": query, "documents": documents, "top_n": len(documents)})
+    response = _client().invoke_model(modelId=RERANK_MODEL, body=body)
+    results = json.loads(response["body"].read())["results"]
     scores = [0.0] * len(documents)
-    for result in response["results"]:
-        scores[result["index"]] = result["relevanceScore"]
+    for result in results:
+        scores[result["index"]] = result["relevance_score"]
     return scores</code></pre>
-<p>The request is wordy because the API is general: it can take several kinds of query and document. Read it once, then look at the last four lines, which are the part that is yours. Each result carries <code>index</code>, the position of that document in what you sent. Writing each score into <code>scores[index]</code> restores the input order whatever order the results arrive in.</p>
+<p>The body has three fields. <code>top_n</code> is how many results you want back, and you ask for all of them, because the pipeline needs a score for every candidate. The answer is a list under <code>results</code>, best first, and each entry looks like <code>{"index": 1, "relevance_score": 0.0277}</code>. <code>index</code> is the position of that document in what you sent. Writing each score into <code>scores[index]</code> restores the input order whatever order the results arrive in.</p>
 <p>Try it:</p>
 <pre><code>uv run python -c '
 from ragdocs.rerank import rerank
 print(rerank("when can I go to the ombudsman",
              ["Lockers are rented yearly.", "Escalate to the ombudsman after 30 days."]))'</code></pre>
-<p>Run it with <code>uv run --env-file .env</code>. You should get a list of two floats with the second clearly higher than the first. Cohere's models are sold through AWS Marketplace, and your first call is what starts the subscription. Two things can go wrong there. An <code>AccessDeniedException</code> on the first call usually means the subscription is still being set up; wait a minute and retry, as in <a href="0001-set-up-the-toolbox.html">lesson 1</a>. The other one I met for real: the first call worked, and every later call failed with a <code>ValidationException</code> saying <code>Model access is denied due to INVALID_PAYMENT_INSTRUMENT</code>. Waiting does not fix that. Marketplace needs a valid payment method on the account that pays the bill, so add a card in Billing, wait five minutes as the message asks, and try again.</p>
+<p>You should get a list of two floats with the second clearly higher than the first. Do not expect a number near 1. When I sent this model three documents, the best one scored 0.0277 and the other two below 0.000001. The gap is the signal, not the size, which is one more reason never to filter on a fixed threshold.</p>
+<p class="note"><strong>The other reranker.</strong> Bedrock also serves Cohere Rerank 3.5 (<code>cohere.rerank-v3-5:0</code>), and that one is in us-east-1. You reach it through a different door: the Rerank API on the <code>bedrock-agent-runtime</code> client, one request shape for either model, which needs the IAM action <code>bedrock:Rerank</code> on top of <code>bedrock:InvokeModel</code>. An earlier draft of this lesson used it, and one real call returned <code>[0.0144, 0.5349, 0.0123]</code> for three documents. I moved away for a reason that has nothing to do with quality. Cohere's models are sold through AWS Marketplace, and on the test account every call after the first failed with a <code>ValidationException</code> saying <code>Model access is denied due to INVALID_PAYMENT_INSTRUMENT</code>, also after a card was added. Marketplace has its own rules about payment methods, and accounts billed in India are one place where a card may not be enough. Amazon's own model is billed like Titan and Nova, with no subscription. If your account can buy from Marketplace, the swap is this one function, and your eval table will tell you which model ranks your documents better.</p>
 </li>
 
 <li>

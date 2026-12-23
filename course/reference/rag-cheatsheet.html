@@ -178,7 +178,7 @@ def build_user_prompt(question: str, chunks: list[Chunk]) -&gt; str:
 <tr><th>Mode</th><th>Steps</th></tr>
 <tr><td><code>vector</code></td><td>embed the query; top <code>k</code> by cosine from S3 Vectors</td></tr>
 <tr><td><code>hybrid</code></td><td>top 20 by cosine and top 20 by BM25; fuse with RRF; top <code>k</code></td></tr>
-<tr><td><code>hybrid_rerank</code></td><td>as hybrid; a rerank model on Bedrock (<code>cohere.rerank-v3-5:0</code>) scores the first 20 fused results; sort by that score; top <code>k</code></td></tr>
+<tr><td><code>hybrid_rerank</code></td><td>as hybrid; a rerank model on Bedrock (<code>amazon.rerank-v1:0</code>, called in us-west-2) scores the first 20 fused results; sort by that score; top <code>k</code></td></tr>
 </table>
 <pre><code>BM25:  score = sum over query terms t of
                idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avg_len))
