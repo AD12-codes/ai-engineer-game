@@ -79,6 +79,7 @@
 from functools import lru_cache
 
 import boto3
+from botocore.config import Config
 
 RERANK_MODEL = "amazon.rerank-v1:0"
 RERANK_REGION = "us-west-2"  # Bedrock does not offer this model in us-east-1
@@ -86,7 +87,9 @@ RERANK_REGION = "us-west-2"  # Bedrock does not offer this model in us-east-1
 
 @lru_cache(maxsize=1)
 def _client():
-    return boto3.client("bedrock-runtime", region_name=RERANK_REGION)
+    # Patient retries: a new account may make very few rerank calls a minute, see below.
+    retries = Config(retries={"mode": "adaptive", "max_attempts": 8})
+    return boto3.client("bedrock-runtime", region_name=RERANK_REGION, config=retries)
 
 
 def rerank(query: str, documents: list[str]) -&gt; list[float]:
@@ -109,6 +112,22 @@ print(rerank("when can I go to the ombudsman",
 <span class="cap">Real output</span>
 <pre class="out"><code>[3.412585822685282e-07, 0.027690258369501623]</code></pre>
 <p>Two floats, the second far higher than the first. The call took about a second the first time and half a second when repeated in the same process. Do not expect a number near 1: the winner here scored 0.03 and the loser 0.0000003. The gap is the signal, not the size, which is one more reason never to filter on a fixed threshold.</p>
+<p><strong>Now check your quota, because it decides how the rest of today feels.</strong> Every Bedrock model has a limit on requests per minute for your account, and new accounts start far below the published default.</p>
+<pre><code>aws service-quotas list-service-quotas --service-code bedrock --region us-west-2 \
+  --query "Quotas[?contains(QuotaName, 'Rerank')].[QuotaName, Value, Adjustable]" --output table</code></pre>
+<p>On the account this lesson was tested with, a few days old, the line for Amazon Rerank 1.0 said 2 requests per minute, where the AWS default is 200, and <code>Adjustable</code> was <code>False</code>. That is two searches a minute. Here is what it looks like from your code, with six real calls made back to back:</p>
+<pre class="out"><code>call 1:   1.08s
+call 2:   0.68s
+call 3:  41.73s
+call 4:  26.42s
+call 5:  37.32s
+call 6:  15.69s</code></pre>
+<p>Two fast calls, then about half a minute each. Nothing failed, because of the <code>retries</code> line in <code>_client</code>: AWS answered the third call with a <code>ThrottlingException</code>, and boto3 waited and tried again by itself, which is what "adaptive" asks for. Without that line the third call raised <code>ThrottlingException: Too many requests, please wait before trying again</code> after four and a half seconds. If your quota is this low, three things follow:</p>
+<ul>
+  <li>An eval run in <code>hybrid_rerank</code> mode takes about half a minute per question, so 25 minutes for 50 questions. Start it and do something else.</li>
+  <li><code>/ask</code> and <code>/search</code> in that mode share the same two calls a minute. Keep <code>ASK_MODE</code> on <code>hybrid</code> for daily use until the quota is raised.</li>
+  <li><code>Adjustable: False</code> means the Service Quotas page will not take a request. The way to raise it is a case in the AWS Support Center asking for the default of 200 for Amazon Rerank 1.0 in us-west-2. Low starting quotas usually rise as an account ages and is used, but nobody promises when.</li>
+</ul>
 <p class="note"><strong>The other reranker.</strong> Bedrock also serves Cohere Rerank 3.5 (<code>cohere.rerank-v3-5:0</code>), and that one is in us-east-1. You reach it through a different door: the Rerank API on the <code>bedrock-agent-runtime</code> client, one request shape for either model, which needs the IAM action <code>bedrock:Rerank</code> on top of <code>bedrock:InvokeModel</code>. An earlier draft of this lesson used it, and one real call returned <code>[0.0144, 0.5349, 0.0123]</code> for three documents. Amazon Rerank gave the same three documents <code>[0.00000034, 0.0277, 0.00000046]</code>: the same winner on a completely different scale, which is why you never compare scores across models. I moved away for a reason that has nothing to do with quality. Cohere's models are sold through AWS Marketplace, and on the test account every call after the first failed with a <code>ValidationException</code> saying <code>Model access is denied due to INVALID_PAYMENT_INSTRUMENT</code>, also after a card was added. Marketplace has its own rules about payment methods, and accounts billed in India are one place where a card may not be enough. Amazon's own model is billed like Titan and Nova, with no subscription. If your account can buy from Marketplace, the swap is this one function, and your eval table will tell you which model ranks your documents better.</p>
 </li>
 
@@ -166,7 +185,7 @@ print(rerank("when can I go to the ombudsman",
 <li>
 <p>Measure the third mode on your corpus and compare it with the two rows you have:</p>
 <pre><code>uv run python -m eval.run_eval --mode hybrid_rerank --k 5</code></pre>
-<p>Watch MRR more than recall@5 here. A reranker cannot find evidence that is not among the 20 candidates, but it should move evidence it does receive towards rank 1.</p>
+<p>With a low rerank quota this is the run that takes 25 minutes. Watch MRR more than recall@5 here. A reranker cannot find evidence that is not among the 20 candidates, but it should move evidence it does receive towards rank 1.</p>
 <p>To see what changes between the modes, here is one real question, "When can I escalate a complaint to the ombudsman?", against a toy index of three chunks:</p>
 <table>
 <tr><th>mode</th><th>order and <code>score</code></th></tr>
@@ -254,8 +273,8 @@ TypeError: '&lt;' not supported between instances of 'SearchResult' and 'SearchR
 
 <ul>
   <li>Save the report as <code>eval/results/hybrid_rerank.json</code> and add the third row to the README table.</li>
-  <li>Measure latency per mode. Write <code>scripts/time_modes.py</code>: for 20 golden questions and each mode, time <code>pipeline.search</code> with <code>time.perf_counter</code> and print the median in milliseconds. Add a latency column to the table. Skip the first call of each mode, which opens connections and builds the BM25 index.</li>
-  <li>Try <code>candidates</code> at 10, 20 and 50 for <code>hybrid_rerank</code> and record MRR and median latency for each. Pick the setting you can defend and write one sentence on why.</li>
+  <li>Measure latency per mode. Write <code>scripts/time_modes.py</code>: for 20 golden questions and each mode, time <code>pipeline.search</code> with <code>time.perf_counter</code> and print the median in milliseconds. Add a latency column to the table. Skip the first call of each mode, which opens connections and builds the BM25 index. If your rerank quota is low, most of a <code>hybrid_rerank</code> timing is waiting in the queue: put <code>time.sleep(31)</code> between questions for that mode, outside the timed part, so you measure the model.</li>
+  <li>Try <code>candidates</code> at 10, 20 and 50 for <code>hybrid_rerank</code> and record MRR and median latency for each. Pick the setting you can defend and write one sentence on why. With a low quota, use ten golden questions for this experiment and say so next to the numbers.</li>
   <li>Set <code>ASK_MODE</code> in <code>.env</code> to the mode with the best trade-off, restart the API, and ask three questions that used to fail.</li>
   <li>Note the median rerank time, and add a cost column to the table: dollars per 1,000 searches for each mode, from the embedding and rerank prices. In <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service makes the same call, and you will see how little of that time is yours to save.</li>
   <li><strong>Done when:</strong> the README table has three rows with recall@5, MRR and median latency, all from the same golden set, and <code>/ask</code> runs in the mode you chose.</li>
