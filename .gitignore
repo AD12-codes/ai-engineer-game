@@ -3,3 +3,4 @@ workspace/
 .ga-tmp/
 node_modules/
 .env
+__pycache__/
