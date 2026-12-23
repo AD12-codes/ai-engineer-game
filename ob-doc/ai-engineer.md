@@ -7,6 +7,8 @@ Hub for every question asked during the AI engineer course.
 
 ## Topics
 - [[python]]
+- [[ai]]
+- [[aws]]
 
 ## Vault conventions
 - Only questions actually asked get logged. Nothing is pre-filled.
