@@ -42,9 +42,9 @@ def test_summarise_counts_records_and_dimensions():
 
 
 def test_summarise_real_size():
-    """Ten records of 384 floats give (10, 384), like the real model's file."""
-    got = summarise(records_json([[0.5] * 384 for _ in range(10)]))
-    assert got == (10, 384), f"expected (10, 384), got {got!r}"
+    """Ten records of 256 floats give (10, 256), like the real model's file."""
+    got = summarise(records_json([[0.5] * 256 for _ in range(10)]))
+    assert got == (10, 256), f"expected (10, 256), got {got!r}"
 
 
 def test_empty_file_is_an_error():

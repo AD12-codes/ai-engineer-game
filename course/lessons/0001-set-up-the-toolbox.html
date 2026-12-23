@@ -172,9 +172,9 @@ One sentence: what it does and for whom.
 
 <h2>Predict, then run</h2>
 
-<p>Later this week you will add the <code>fastembed</code> package to one project. Suppose that is done. From some <em>other</em> folder you run:</p>
+<p>Later this week you will add the <code>boto3</code> package to one project. Suppose that is done. From some <em>other</em> folder you run:</p>
 
-<pre><code>uv run --no-project python -c "import fastembed"</code></pre>
+<pre><code>uv run --no-project python -c "import boto3"</code></pre>
 
 <p><strong>Before you run it:</strong> does the import work, the way a globally installed npm package would?</p>
 
@@ -182,8 +182,8 @@ One sentence: what it does and for whom.
 <summary>Run it now and compare (the answer is the same today)</summary>
 <pre class="err"><code>Traceback (most recent call last):
   File "&lt;string&gt;", line 1, in &lt;module&gt;
-    import fastembed
-ModuleNotFoundError: No module named 'fastembed'</code></pre>
+    import boto3
+ModuleNotFoundError: No module named 'boto3'</code></pre>
 <p>Packages added with <code>uv add</code> live in that project's <code>.venv</code> and nowhere else. It is <code>require("express")</code> outside the project that installed it. When Python cannot find a module you know you added, the first question is always: which environment am I in?</p>
 </details>
 

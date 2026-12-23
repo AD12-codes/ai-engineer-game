@@ -72,7 +72,7 @@ let scaled: Vec&lt;f32&gt; = v.iter().map(|x| x * scale).collect();</code></pre>
 
 <h2>4. A lifetime says where a returned reference points</h2>
 
-<p><code>top_k</code> returns references to records. Copying a 384-float vector for each hit would be waste. But it takes two borrowed inputs, the query and the records, and a returned reference must not outlive the thing it points into. The compiler will not guess which input that is, so you name it once:</p>
+<p><code>top_k</code> returns references to records. Copying a 256-float vector for each hit would be waste. But it takes two borrowed inputs, the query and the records, and a returned reference must not outlive the thing it points into. The compiler will not guess which input that is, so you name it once:</p>
 
 <pre><code>fn top_k&lt;'a&gt;(query: &amp;[f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt;</code></pre>
 

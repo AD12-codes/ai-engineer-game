@@ -27,11 +27,11 @@
   <span>CLI</span>
 </div>
 
-<p>An <em>embedding</em> is a list of numbers that stands for the meaning of a piece of text: sentences about the same thing get lists that point in nearly the same direction. Every retrieval system you build in this course starts by making these. Today a small model does it on your laptop, and you write the plumbing around it.</p>
+<p>An <em>embedding</em> is a list of numbers that stands for the meaning of a piece of text: sentences about the same thing get lists that point in nearly the same direction. Every retrieval system you build in this course starts by making these. Today a model on Amazon Bedrock makes them, and you write the plumbing around it. This is the first time your own code calls AWS.</p>
 
-<p><strong>Your win today:</strong> <code>uv run embed.py</code> prints <code>wrote 10 records, 384 dimensions each</code> and leaves an <code>embeddings.json</code> on disk. By tonight the 10 is 100.</p>
+<p><strong>Your win today:</strong> <code>uv run embed.py</code> prints <code>wrote 10 records, 256 dimensions each</code> and leaves an <code>embeddings.json</code> on disk. By tonight the 10 is 100.</p>
 
-<p>You have written small Python scripts. Four things are new: a <code>uv</code> project, type hints, list comprehensions, and the <code>json</code> module.</p>
+<p>You have written small Python scripts. Five things are new: a <code>uv</code> project, type hints, list comprehensions, the <code>json</code> module, and <code>boto3</code>, the AWS SDK for Python.</p>
 
 <h2>1. A uv project is a package.json project</h2>
 
@@ -41,7 +41,7 @@
 <tr><td><code>package.json</code></td><td><code>pyproject.toml</code></td></tr>
 <tr><td><code>package-lock.json</code></td><td><code>uv.lock</code></td></tr>
 <tr><td><code>node_modules/</code></td><td><code>.venv/</code></td></tr>
-<tr><td><code>npm install express</code></td><td><code>uv add fastembed</code></td></tr>
+<tr><td><code>npm install express</code></td><td><code>uv add boto3</code></td></tr>
 <tr><td><code>node script.js</code></td><td><code>uv run script.py</code></td></tr>
 </table>
 
@@ -150,7 +150,7 @@ The opener hit the first ball for six.</code></pre>
 </li>
 
 <li>
-<p>Your turn. Before the real model, write a stand-in so you can test everything else without a download. Requirements:</p>
+<p>Your turn. Before the real model, write a stand-in so you can test everything else without a network call, an AWS session or a bill. Requirements:</p>
 <pre><code>def fake_embed(texts: list[str]) -&gt; list[list[float]]:
     ...</code></pre>
 <ul>
@@ -191,25 +191,47 @@ if __name__ == "__main__":
 </li>
 
 <li>
-<p>Now the real model. Add the package (I used <code>fastembed</code> 0.9.1):</p>
-<pre><code>uv add fastembed</code></pre>
-<p>Add the import and a constant below the other imports, and the function next to <code>fake_embed</code>:</p>
-<pre><code>from fastembed import TextEmbedding
+<p>Now the real model: Amazon Titan Text Embeddings V2, called through Amazon Bedrock. Nothing is downloaded. Your script sends each sentence to AWS and gets a vector back. Add the SDK (the <code>crt</code> extra is what lets <code>boto3</code> use the session that <code>aws login</code> made in <a href="0001-set-up-the-toolbox.html">lesson 1</a>):</p>
+<pre><code>uv add "boto3[crt]"</code></pre>
+<p>Add the import and two constants below the other imports, and the function next to <code>fake_embed</code>:</p>
+<pre><code>import boto3
 
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
+MODEL_ID = "amazon.titan-embed-text-v2:0"
+DIMENSIONS = 256
 
 
 def embed(texts: list[str]) -&gt; list[list[float]]:
-    model = TextEmbedding(model_name=MODEL_NAME)
-    return [vector.tolist() for vector in model.embed(texts)]</code></pre>
-<p>In <code>main</code>, change <code>fake_embed(texts)</code> to <code>embed(texts)</code> and run. <code>model.embed</code> yields one NumPy array per text; <code>.tolist()</code> turns each into a plain list of floats that <code>json</code> can write (<a href="https://qdrant.github.io/fastembed/">FastEmbed docs</a>).</p>
-<p>I could not run this step for real: the machine these lessons were tested on cannot reach Hugging Face, where the model lives. I tested <code>embed</code> with a stand-in model class instead. On your machine the first run downloads the model (fastembed lists it at about 67 MB) and takes a little while; later runs start in a second or two. The last line should read <code>wrote 10 records, 384 dimensions each</code>, because this model always produces 384 numbers per text (<a href="https://huggingface.co/BAAI/bge-small-en-v1.5">model card</a>).</p>
+    client = boto3.client("bedrock-runtime")
+    vectors = []
+    for text in texts:
+        body = json.dumps({"inputText": text, "dimensions": DIMENSIONS, "normalize": True})
+        response = client.invoke_model(modelId=MODEL_ID, body=body)
+        result = json.loads(response["body"].read())
+        vectors.append(result["embedding"])
+    return vectors</code></pre>
+<p>Read it line by line, because every AWS call you make this year has this shape.</p>
+<ul>
+  <li><code>boto3.client("bedrock-runtime")</code> makes a client for one AWS service. It finds your credentials and region the same way the CLI does, so if <code>aws sts get-caller-identity</code> works in this terminal, this works. <code>bedrock-runtime</code> is the service that <em>runs</em> models; plain <code>bedrock</code> is the one that lists and manages them.</li>
+  <li><code>invoke_model</code> sends one JSON request to one model. The body is a string, so you build a <code>dict</code> and <code>json.dumps</code> it. Each model family has its own body; this is Titan's (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/titan-embedding-models.html">Bedrock: Titan Text Embeddings</a>).</li>
+  <li><code>dimensions</code> is how long each vector is. This model offers 256, 512 or 1024. You take 256: the file stays small and it is plenty for a hundred sentences. <code>normalize: True</code> asks for vectors of length 1, which matters in lesson 4.</li>
+  <li><code>response["body"]</code> is a stream, like a Node <code>Readable</code>. <code>.read()</code> gives its bytes, and <code>json.loads</code> turns them into a <code>dict</code> with an <code>embedding</code> key.</li>
+  <li>This model takes one text per request, so it is a loop and not a comprehension: one hundred sentences are one hundred small HTTPS calls.</li>
+</ul>
+<p>In <code>main</code>, change <code>fake_embed(texts)</code> to <code>embed(texts)</code> and run.</p>
+<p>I could not run this step for real: the machine these lessons were tested on has no AWS account. I tested <code>embed</code> with a stand-in client instead. On yours it should take a few seconds and the last line should read <code>wrote 10 records, 256 dimensions each</code>. Three things can go wrong, and each has a readable error:</p>
+<ul>
+  <li><strong>Expired or missing credentials:</strong> run <code>aws login</code> again and retry.</li>
+  <li><strong>No region:</strong> <code>NoRegionError</code> means the SDK could not tell where to send the call. Run with <code>AWS_REGION=us-east-1 uv run embed.py</code>.</li>
+  <li><strong><code>AccessDeniedException</code>:</strong> your IAM user may not call this model. Paste me the full message.</li>
+</ul>
+<p class="note"><strong>Cost:</strong> embedding models are billed per input token, and a hundred short sentences are a couple of thousand tokens. That is a small fraction of a cent, and nothing is charged while you are not calling it. Look the current rate up on the <a href="https://aws.amazon.com/bedrock/pricing/">Bedrock pricing page</a> and write it in <code>toolbox.md</code>; in lesson 22 you turn rates like this into a cost per thousand queries.</p>
+<p class="note udemy"><strong>Udemy:</strong> what an embedding model is, and where Titan sits among the Bedrock models, is in the sections on foundation model basics and Amazon Bedrock in your AI Practitioner course.</p>
 </li>
 
 <li>
 <p>Check the file from outside the script, the way the Rust program will see it.</p>
 <pre><code>uv run python -c "import json; d = json.load(open('embeddings.json')); print(len(d), len(d[0]['vector']))"</code></pre>
-<p>With the fake embedder this printed <code>10 3</code> for me. With the real one you should see <code>10 384</code>. Paste me what you get.</p>
+<p>With the fake embedder this printed <code>10 3</code> for me. With the real one you should see <code>10 256</code>. Paste me what you get.</p>
 </li>
 
 </ol>
@@ -294,13 +316,14 @@ AttributeError: 'str' object has no attribute 'read_text'</code></pre>
 
 <ul>
   <li>Grow <code>sentences.txt</code> to exactly 100 lines: ten topics, ten sentences each, in blocks. Write them yourself, in your own words, about things you know (cricket, cooking, trains, your old job, Rust). Blocks matter: in lesson 5 you will ask for the neighbours of sentence 17 and want to see its own block come back.</li>
-  <li>Run <code>embed.py</code> again and confirm <code>wrote 100 records, 384 dimensions each</code>. Check the size of <code>embeddings.json</code>; expect roughly a megabyte.</li>
+  <li>Run <code>embed.py</code> again and confirm <code>wrote 100 records, 256 dimensions each</code>. Check the size of <code>embeddings.json</code>; expect roughly half a megabyte.</li>
   <li>Add a <code>dimensions</code> check of your own: after embedding, <code>assert</code> that every vector has the same length as the first, using <code>all(...)</code> with a comprehension inside.</li>
   <li>Read chapters 1 to 4 of the <a href="https://doc.rust-lang.org/book/">Rust Book</a>. Chapters 1 to 3 are revision for you. Read chapter 4 slowly, then do <a href="0003-borrow-dont-take.html">lesson 3</a>, which is today's second lesson and the one to give your best hour to.</li>
+  <li>Open the AWS console, go to <em>Billing and Cost Management</em>, and find today's Bedrock usage (it can take some hours to appear). Knowing where to look is half of cost control.</li>
   <li>Commit: <code>embed/pyproject.toml</code>, <code>embed/uv.lock</code>, <code>embed.py</code>, <code>sentences.txt</code> and <code>embeddings.json</code> (keeping the JSON in the repository lets someone try the Rust tool without installing Python).</li>
 </ul>
 
-<p><strong>Done when:</strong> <code>embeddings.json</code> holds 100 records of 384 floats each, and the check command in step 6 prints <code>100 384</code>.</p>
+<p><strong>Done when:</strong> <code>embeddings.json</code> holds 100 records of 256 floats each, and the check command in step 6 prints <code>100 256</code>.</p>
 
 <h2>Read next</h2>
 
@@ -309,7 +332,7 @@ AttributeError: 'str' object has no attribute 'read_text'</code></pre>
 <p>Keep <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> open while you code.</p>
 
 <footer class="lesson-foot">
-  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the model download fails, a traceback makes no sense, or you want to know why Python does something differently from TypeScript, ask in the chat. When your file has 100 records, tell me the size of the file and what your prediction was, then go on to <a href="0003-borrow-dont-take.html">lesson 3: borrow, don't take</a>.</p>
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the Bedrock call fails, a traceback makes no sense, or you want to know why Python does something differently from TypeScript, ask in the chat. When your file has 100 records, tell me the size of the file and what your prediction was, then go on to <a href="0003-borrow-dont-take.html">lesson 3: borrow, don't take</a>.</p>
   <p><button class="mark-done" data-lesson="0002">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
 </footer>
 
