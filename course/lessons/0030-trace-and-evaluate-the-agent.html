@@ -342,7 +342,11 @@ print(turn.answer)</code></pre>
 <li>
 <p>Send them to CloudWatch. Three things, once:</p>
 <ol>
-<li>Turn on Transaction Search, which is what stores spans and lets you search them. The guide's steps: open the CloudWatch console, "from the navigation pane, under <strong>Application Signals</strong>, choose <strong>Transaction Search</strong>", choose <strong>Enable Transaction Search</strong>, then "select the box to ingest spans as structured logs, and enter a percentage of spans to be indexed" (<a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Enable-TransactionSearch.html">Enable transaction search</a>). The same page says 1% is indexed for free by default and that "it can take 10 minutes for spans to become available".</li>
+<li>Turn on Transaction Search, which is what stores spans and lets you search them. The guide's steps: open the CloudWatch console, "from the navigation pane, under <strong>Application Signals</strong>, choose <strong>Transaction Search</strong>", choose <strong>Enable Transaction Search</strong>, then "select the box to ingest spans as structured logs, and enter a percentage of spans to be indexed" (<a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Enable-TransactionSearch.html">Enable transaction search</a>). The same page says 1% is indexed for free by default and that "it can take 10 minutes for spans to become available". The same switch from the terminal, which is what was run for real on 23 December 2026:
+<pre><code>aws xray update-trace-segment-destination --destination CloudWatchLogs
+aws xray update-indexing-rule --name Default --rule '{"Probabilistic":{"DesiredSamplingPercentage":1}}'
+aws xray get-trace-segment-destination     # wait until Status is ACTIVE</code></pre>
+The first command answered <code>{"Destination":"CloudWatchLogs","Status":"PENDING"}</code> and stayed pending for about six minutes. Wait for <code>ACTIVE</code> before you send anything. To switch it back later: the first command with <code>--destination XRay</code>.</li>
 <li>Give your identity the managed policy <code>AWSXrayWriteOnlyPolicy</code>, which is what the guide names for sending traces. The action the export needs is <code>xray:PutTraceSegments</code>.</li>
 <li>Add these lines to <code>.env</code>. They are the ones from <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLP-UsingADOT.html">AWS's guide to sending traces without a collector</a>, with logs switched off because you are only sending traces:</li>
 </ol>
@@ -357,8 +361,24 @@ OTEL_RESOURCE_ATTRIBUTES=service.name=nod</code></pre>
 <pre><code>uv run --env-file .env opentelemetry-instrument python -m scripts.try_trace
 uv run --env-file .env opentelemetry-instrument uvicorn nod.server:app --port 8010</code></pre>
 <p>The first command sends one fake turn, which costs nothing on Bedrock. Wait a few minutes, then look for a trace from the service <code>nod</code> in the CloudWatch console under Application Signals. Then run the server, speak a turn and find it.</p>
-<p>What I verified: I have no screenshot of a trace in CloudWatch. On 23 December 2026 the export was tried from a real <code>aws login</code> session, in an account whose organization does not allow X-Ray: the answer was 403, and behind it <code>AccessDeniedException</code> for <code>xray:PutTraceSegments</code> "with an explicit deny in a service control policy". That kind of refusal is lifted in the organization's management account, not with a policy on your user. Before that, with these variables and invalid credentials, the exporter found the credentials through botocore (so your <code>aws login</code> session is what it will use), signed a request to <code>xray.us-east-1.amazonaws.com/v1/traces</code>, and CloudWatch answered 403. So the spans leave your machine in the right format for the right address; what the console shows is yours to check. One trap I met: a failed export is silent unless logging is on. If no trace appears after ten minutes, add <code>import logging; logging.basicConfig(level=logging.INFO)</code> at the top of <code>try_trace.py</code> and read the error. A <code>400 Bad Request</code> means Transaction Search is not on yet: the service refuses spans until traces are stored in CloudWatch Logs, which is the first of the three things above. A 403 is a permission.</p>
-<p>The same wrapper also instruments libraries it recognises, botocore among them, so under each <code>llm</code> span you should see a span for the Bedrock call itself. I could not confirm that without a real call.</p>
+<p>What I verified, on 23 December 2026 from a real <code>aws login</code> session: the fake turn was exported with no error, and its spans could be read from the log group <code>aws/spans</code> about 40 seconds later, one JSON event per span. The trace had the eight spans you expect, nested like this:</p>
+<pre class="out"><code>- voice_turn
+  - stt
+  - agent
+    - llm
+    - sql_query
+    - llm
+  - tts
+  - tts</code></pre>
+<p>I read the log group, not the console page, so what the console draws is yours to look at. Three traps I met on the way. The first try, in an account whose organization did not allow X-Ray, got a 403, and behind it <code>AccessDeniedException</code> for <code>xray:PutTraceSegments</code> "with an explicit deny in a service control policy"; that kind of refusal is lifted in the organization's management account, not with a policy on your user. Second: a failed export is silent unless logging is on. If no trace appears after ten minutes, add <code>import logging; logging.basicConfig(level=logging.INFO)</code> at the top of <code>try_trace.py</code> and read the error. A <code>400 Bad Request</code> means Transaction Search is not on yet: the service refuses spans until traces are stored in CloudWatch Logs, which is the first of the three things above. A 403 is a permission.</p>
+<p>The same wrapper also instruments libraries it recognises, botocore among them, so under each <code>llm</code> span there is a span for the Bedrock call itself. A real turn with Amazon Nova Micro and one tool call was stored like this:</p>
+<pre class="out"><code>- agent                                   2214 ms
+  - llm                                   1425 ms
+    - chat us.amazon.nova-micro-v1:0      1379 ms
+  - count_open_tasks                         0 ms
+  - llm                                    787 ms
+    - chat us.amazon.nova-micro-v1:0       787 ms</code></pre>
+<p>The automatic span is named <code>chat</code> and the model id, and it already carries <code>gen_ai.request.model</code>, <code>gen_ai.usage.input_tokens</code> (555 here), <code>gen_ai.usage.output_tokens</code> (54) and <code>gen_ai.response.finish_reasons</code>. So your own <code>llm</code> span repeats what the library records for free; what yours adds is the place in <em>your</em> program. One more thing to know before you share a trace: the AWS distro also writes <code>aws.auth.account.access_key</code> on every Bedrock span. That is the access key id of your session, not the secret, but it is still not something to paste into a public issue.</p>
 </li>
 
 <li>

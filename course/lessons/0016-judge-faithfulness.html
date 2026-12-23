@@ -76,7 +76,7 @@ Relevance.model_validate_json(text)</code></pre></div>
 
 <h2>Build it</h2>
 
-<p>All code and tests below were run with fake judges. A real judged run calls Bedrock for every answer and twice more for each judged answer, which I could not do, so step 5 shows the report shape from a fake run.</p>
+<p>All code and tests below were run with fake judges. A real judged run calls Bedrock for every answer and twice more for each judged answer, and step 5 shows the report shape from a fake run. The judge itself was then run against Bedrock on 23 December 2026, with <code>eval/judge.py</code> unchanged and two different judge models, Amazon Nova Micro and Amazon Nova Pro. Both gave a supported one-claim answer a score of 1.0, and both gave "900000 rupees, and transfers are free on Sundays" a score of 0.0 with two claims, both unsupported. Both replied with bare JSON, about one second per call.</p>
 
 <ol class="steps">
 
