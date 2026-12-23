@@ -102,3 +102,42 @@ Key points:
 - `zip` stops at the shorter list, so a length mismatch silently drops items. `zip(texts, vectors, strict=True)` raises an error instead.
 
 Example: `build_records(["hi", "yo"], [[0.1, 0.2], [0.3, 0.4]])` returns `[{"id": 0, "text": "hi", "vector": [0.1, 0.2]}, {"id": 1, "text": "yo", "vector": [0.3, 0.4]}]`.
+
+## What does `if __name__ == "__main__":` mean?
+
+*Asked: 2026-12-23*
+
+```python
+if __name__ == "__main__":
+    main()
+```
+
+It means "only call `main()` when this file is run directly, not when it is imported".
+
+Python sets a variable called `__name__` in every file:
+
+| How the file is used | Value of `__name__` |
+| --- | --- |
+| Run directly: `python app.py` | `"__main__"` |
+| Imported: `import app` | `"app"` (the module name) |
+
+Example, in `app.py`:
+
+```python
+def greet():
+    return "hello"
+
+def main():
+    print(greet())
+
+if __name__ == "__main__":
+    main()
+```
+
+- `python app.py` prints `hello`.
+- `from app import greet` in another file (or a test) gives access to `greet` without printing anything.
+
+Key points:
+- Importing a file runs all of its top-level code, so without the guard `main()` would run on every import.
+- It is a convention, not a keyword. `main` is just an ordinary function name.
+- Rough equivalent of `fn main()` in Rust, except Python needs the guard because any file can be both a script and a module.
