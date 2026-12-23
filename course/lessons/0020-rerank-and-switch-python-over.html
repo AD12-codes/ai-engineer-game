@@ -71,7 +71,7 @@ fn status(e: &amp;ApiError) -> u16 {
 
 <p><strong>Order.</strong> <code>rerank(query, documents)</code> returns one score per document, in input order, and the caller sorts. The rerank model returns its results already sorted best first, each carrying the <code>index</code> of its document, so the service has to put the scores back in input order, as your Python did in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>.</p>
 
-<p><strong>Same model on both sides.</strong> Python and Rust now ask the same two Bedrock models, with the same request, so the vectors and scores should agree to the last digit you can see. That is a property you check, not one you assume: a different <code>dimensions</code> value or a forgotten <code>normalize</code> on one side would give vectors that look fine and search badly. One rule follows, and it holds for every vector store you will ever use:</p>
+<p><strong>Same model on both sides.</strong> Python and Rust now ask the same two Bedrock models, with the same request, so the vectors and scores should agree to the seven or so digits a 32-bit float carries. That is a property you check, not one you assume: a different <code>dimensions</code> value or a forgotten <code>normalize</code> on one side would give vectors that look fine and search badly. One rule follows, and it holds for every vector store you will ever use:</p>
 <ul>
   <li>Never mix vectors from two different embedders, or two settings of one embedder, in one index. If they differ, re-index.</li>
 </ul>
@@ -80,7 +80,7 @@ fn status(e: &amp;ApiError) -> u16 {
 
 <h2>Build it</h2>
 
-<p>Same versions as lesson 19, and httpx 0.29 on the Python side. Rust steps are in <code>ragdocs/rust/fastpath/</code>. As in lesson 19, the Rust code was compiled and run with the fakes, and against AWS only as far as its refusal for lack of credentials.</p>
+<p>Same versions as lesson 19, and httpx 0.29 on the Python side. Rust steps are in <code>ragdocs/rust/fastpath/</code>. The Rust code was compiled and run with the fakes, and then the whole lesson was run against a real account on 23 December 2026; the outputs marked as real come from that run.</p>
 
 <ol class="steps">
 
@@ -257,7 +257,7 @@ fn scores_in_input_order(body: &amp;[u8], count: usize) -&gt; Result&lt;Vec&lt;f
     }
     Ok(scores)
 }</code></pre>
-<p>The request body and the shape of the answer were confirmed with a real call to this model on 23 December 2026. If your scores come back in a strange order, this is the function to suspect, and the test is where to reproduce it.</p>
+<p>This ran against the real model unchanged. If your scores ever come back in a strange order, this is the function to suspect, and the test is where to reproduce it.</p>
 </details>
 </li>
 
@@ -364,6 +364,8 @@ content-length: 35
 
 {"error":"query must not be empty"}</code></pre>
 <p>Three scores, in the order the documents were sent, the middle one highest. And the error is JSON with a 400 now, not a 500 with plain text.</p>
+<p>Without <code>FASTPATH_FAKE</code>, the first command asks the real model, in us-west-2, while <code>/embed</code> in the same process keeps asking us-east-1. The real answer, after about a second:</p>
+<pre class="out"><code>{"scores":[0.000005093705,0.37639388,0.001810211]}</code></pre>
 </li>
 
 <li>
@@ -511,9 +513,9 @@ def rerank(query: str, documents: list[str]) -&gt; list[float]:
         return _rerank_remote(base_url, query, documents)
     return _rerank_local(query, documents)  # your lesson 15 code, moved into its own function</code></pre>
   </details></li>
-  <li><strong>Check the two sides agree.</strong> Write <code>scripts/compare_embedders.py</code>: embed 20 of your chunks with <code>_embed_local</code> and with <code>_embed_remote</code>, and print the lowest cosine similarity between the pairs. It should be 1.0 to several decimal places. Do the same for one rerank call. If either differs, find out why before going on.</li>
+  <li><strong>Check the two sides agree.</strong> Write <code>scripts/compare_embedders.py</code>: embed 20 of your chunks with <code>_embed_local</code> and with <code>_embed_remote</code>, and print the lowest cosine similarity between the pairs. It should be 1.0 to several decimal places. Do the same for one rerank call. In the real run Python printed <code>[5.093705003229987e-06, 0.3763938777322063, 0.0018102110262026483]</code> when it called the model itself and <code>[5.093705e-06, 0.37639388, 0.001810211]</code> through Rust: the same numbers, cut to the eight digits of the <code>f32</code> that the Rust service returns. If yours differ by more than that, find out why before going on.</li>
   <li><strong>Switch over.</strong> Start the real service (<code>AWS_REGION=us-east-1 cargo run --release</code>), put <code>EMBED_URL</code> and <code>RERANK_URL</code> in <code>.env</code>, re-run <code>uv run --env-file .env python -m ragdocs.store</code> (note chunks per second next to your lesson 10 number), restart the API so its BM25 index is rebuilt, and re-run all three eval modes.</li>
-  <li><strong>Try the timeout.</strong> Set <code>UPSTREAM_LIMIT</code> to 50 milliseconds, rebuild, and send one <code>/embed</code> request with 64 texts. Read the status code and body the caller gets, and the line in the server's terminal. Put the limit back.</li>
+  <li><strong>Try the timeout.</strong> Set <code>UPSTREAM_LIMIT</code> to 50 milliseconds, rebuild, and send one <code>/embed</code> request with 64 texts. Read the status code and body the caller gets, and the line in the server's terminal. In the real run the caller got <code>HTTP/1.1 504 Gateway Timeout</code> with the body <code>{"error":"model timed out"}</code> after 54 milliseconds, and the server printed <code>timeout: deadline has elapsed</code>. Put the limit back.</li>
   <li><strong>Done when:</strong> <code>eval/results/</code> holds a set of results produced through the Rust service, recall@5 and MRR equal the Python run, and you can say in one sentence what the Rust service is for now that the models live on AWS.</li>
 </ul>
 

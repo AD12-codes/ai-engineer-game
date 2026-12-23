@@ -69,7 +69,7 @@
 
 <h2>Build it</h2>
 
-<p>The pipeline code and tests were run with a fake reranker. <code>rerank.py</code> was tested against a recorded response, and the request body and the shape of the answer were confirmed with a real call to the model in us-west-2 on 23 December 2026.</p>
+<p>The pipeline code and tests were run with a fake reranker, and then the whole lesson was run against a real account on 23 December 2026: <code>rerank.py</code> as written here, and <code>/search</code> in all three modes. The outputs marked as real come from that run.</p>
 
 <ol class="steps">
 
@@ -106,8 +106,10 @@ def rerank(query: str, documents: list[str]) -&gt; list[float]:
 from ragdocs.rerank import rerank
 print(rerank("when can I go to the ombudsman",
              ["Lockers are rented yearly.", "Escalate to the ombudsman after 30 days."]))'</code></pre>
-<p>You should get a list of two floats with the second clearly higher than the first. Do not expect a number near 1. When I sent this model three documents, the best one scored 0.0277 and the other two below 0.000001. The gap is the signal, not the size, which is one more reason never to filter on a fixed threshold.</p>
-<p class="note"><strong>The other reranker.</strong> Bedrock also serves Cohere Rerank 3.5 (<code>cohere.rerank-v3-5:0</code>), and that one is in us-east-1. You reach it through a different door: the Rerank API on the <code>bedrock-agent-runtime</code> client, one request shape for either model, which needs the IAM action <code>bedrock:Rerank</code> on top of <code>bedrock:InvokeModel</code>. An earlier draft of this lesson used it, and one real call returned <code>[0.0144, 0.5349, 0.0123]</code> for three documents. I moved away for a reason that has nothing to do with quality. Cohere's models are sold through AWS Marketplace, and on the test account every call after the first failed with a <code>ValidationException</code> saying <code>Model access is denied due to INVALID_PAYMENT_INSTRUMENT</code>, also after a card was added. Marketplace has its own rules about payment methods, and accounts billed in India are one place where a card may not be enough. Amazon's own model is billed like Titan and Nova, with no subscription. If your account can buy from Marketplace, the swap is this one function, and your eval table will tell you which model ranks your documents better.</p>
+<span class="cap">Real output</span>
+<pre class="out"><code>[3.412585822685282e-07, 0.027690258369501623]</code></pre>
+<p>Two floats, the second far higher than the first. The call took about a second the first time and half a second when repeated in the same process. Do not expect a number near 1: the winner here scored 0.03 and the loser 0.0000003. The gap is the signal, not the size, which is one more reason never to filter on a fixed threshold.</p>
+<p class="note"><strong>The other reranker.</strong> Bedrock also serves Cohere Rerank 3.5 (<code>cohere.rerank-v3-5:0</code>), and that one is in us-east-1. You reach it through a different door: the Rerank API on the <code>bedrock-agent-runtime</code> client, one request shape for either model, which needs the IAM action <code>bedrock:Rerank</code> on top of <code>bedrock:InvokeModel</code>. An earlier draft of this lesson used it, and one real call returned <code>[0.0144, 0.5349, 0.0123]</code> for three documents. Amazon Rerank gave the same three documents <code>[0.00000034, 0.0277, 0.00000046]</code>: the same winner on a completely different scale, which is why you never compare scores across models. I moved away for a reason that has nothing to do with quality. Cohere's models are sold through AWS Marketplace, and on the test account every call after the first failed with a <code>ValidationException</code> saying <code>Model access is denied due to INVALID_PAYMENT_INSTRUMENT</code>, also after a card was added. Marketplace has its own rules about payment methods, and accounts billed in India are one place where a card may not be enough. Amazon's own model is billed like Titan and Nova, with no subscription. If your account can buy from Marketplace, the swap is this one function, and your eval table will tell you which model ranks your documents better.</p>
 </li>
 
 <li>
@@ -165,6 +167,14 @@ print(rerank("when can I go to the ombudsman",
 <p>Measure the third mode on your corpus and compare it with the two rows you have:</p>
 <pre><code>uv run python -m eval.run_eval --mode hybrid_rerank --k 5</code></pre>
 <p>Watch MRR more than recall@5 here. A reranker cannot find evidence that is not among the 20 candidates, but it should move evidence it does receive towards rank 1.</p>
+<p>To see what changes between the modes, here is one real question, "When can I escalate a complaint to the ombudsman?", against a toy index of three chunks:</p>
+<table>
+<tr><th>mode</th><th>order and <code>score</code></th></tr>
+<tr><td><code>vector</code></td><td>complaints 0.5137, transfers 0.1537, lockers 0.1018</td></tr>
+<tr><td><code>hybrid</code></td><td>complaints 0.0328, transfers 0.0323, lockers 0.0317</td></tr>
+<tr><td><code>hybrid_rerank</code></td><td>complaints 0.1432, lockers 0.000004, transfers 0.0000001</td></tr>
+</table>
+<p>Three different scales for the same three chunks: cosine similarity, the RRF sum from <a href="0014-bm25-and-rank-fusion.html">lesson 14</a>, and the reranker's relevance. The reranker also swapped the two chunks that do not answer the question. With three chunks this shows the mechanics only; whether reranking helps is what your golden set is for.</p>
 </li>
 
 </ol>
