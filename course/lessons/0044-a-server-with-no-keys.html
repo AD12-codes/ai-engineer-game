@@ -66,7 +66,7 @@
 
 <p>AWS publishes a small program, <code>aws_signing_helper</code>, that does the exchange: given the certificate, the key and the three ARNs, it prints temporary credentials as JSON. Both SDKs you use know a setting called <code>credential_process</code>: a command to run whenever they need credentials. They call it again by themselves shortly before the credentials expire. So nothing in your code changes. The containers get a config file, the helper and the certificate, and <code>boto3</code> and the Rust SDK do the rest.</p>
 
-<p>I checked that wiring here with a stand-in for the helper that prints made-up credentials: both <code>boto3</code> and your Rust service ran the command, signed a request with what it printed, and were refused by Bedrock with "The security token included in the request is invalid", which is the right answer to made-up credentials. What I could not check is the real exchange, which needs your account.</p>
+<p>I checked that wiring here with a stand-in for the helper that prints made-up credentials: both <code>boto3</code> and your Rust service ran the command, signed a request with what it printed, and were refused by Bedrock with "The security token included in the request is invalid", which is the right answer to made-up credentials. The real exchange was then run against a real account on 23 December 2026, with the certificates, the script and the policy from this lesson unchanged, and the outputs marked as real below come from that run. In that run a short script made the exchange in place of <code>aws_signing_helper</code>, so the helper itself, the <code>credential_process</code> line and the steps on the server are the parts still unchecked.</p>
 
 <h2>Build it</h2>
 
@@ -105,7 +105,7 @@ openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
 
 openssl verify -CAfile ca.pem server.pem
 openssl x509 -in server.pem -noout -subject -issuer -ext basicConstraints,keyUsage</code></pre>
-<span class="cap">Expected, from the last two commands (OpenSSL 3.0)</span>
+<span class="cap">Expected, from the last two commands (OpenSSL 3.0; newer versions print <code>subject=CN=ragdocs-vps</code> without the spaces)</span>
 <pre class="out"><code>server.pem: OK
 subject=CN = ragdocs-vps
 issuer=CN = ragdocs-ca
@@ -327,7 +327,11 @@ def test_main_makes_the_four_calls_in_order(monkeypatch, capsys):
 <li>
 <p>Run it for real, once:</p>
 <pre><code>uv run --env-file .env python scripts/make_server_role.py pki/ca.pem</code></pre>
-<p>I could not run this. It should print three lines, <code>TRUST_ANCHOR_ARN=</code>, <code>PROFILE_ARN=</code> and <code>ROLE_ARN=</code>. Keep them. If it stops halfway, delete what it made in the console (IAM, <em>Roles</em>; IAM, <em>Roles Anywhere</em>) before running it again, because the names must be unique.</p>
+<span class="cap">Real output, with the account number and ids replaced</span>
+<pre class="out"><code>TRUST_ANCHOR_ARN=arn:aws:rolesanywhere:us-east-1:111122223333:trust-anchor/11111111-2222-3333-4444-555555555555
+PROFILE_ARN=arn:aws:rolesanywhere:us-east-1:111122223333:profile/66666666-7777-8888-9999-000000000000
+ROLE_ARN=arn:aws:iam::111122223333:role/ragdocs-server</code></pre>
+<p>Keep the three lines. Two warnings from the real run. If you have a guardrail from <a href="0043-guardrails-on-the-answer.html">lesson 43</a>, <code>GUARDRAIL_ID</code> must be in <code>.env</code> when you run the script, or the role will be refused on <code>bedrock:ApplyGuardrail</code>. And run it once. Role names are unique but trust anchor names are not: a second run quietly creates a second trust anchor with the same name and then stops with <code>EntityAlreadyExistsException: Role with name ragdocs-server already exists</code>. If that happens, delete the extra anchor in the console (IAM, <em>Roles Anywhere</em>), and if you want to start over, delete the role (IAM, <em>Roles</em>), the profile and the anchor before running it again.</p>
 </li>
 
 <li>
@@ -339,7 +343,7 @@ region = us-east-1</code></pre>
 AWS_PROFILE=ragdocs-server uv run --env-file .env python -c '
 from ragdocs.embedder import embed
 print(len(embed(["hello"])[0]))'</code></pre>
-<p>Not run here. The first command should print an <code>Arn</code> that contains <code>assumed-role/ragdocs-server/</code>, not your user. The second should print <code>256</code>. If the second fails with <code>AccessDenied</code>, read the message: it names an action and a resource. Add exactly that to <code>server_policy</code>, update the role with <code>aws iam put-role-policy</code> or the console, and try again. Expect to do this once or twice; I wrote the resource names from the documentation and could not test them, and tell me which lines you had to change.</p>
+<p>The helper and this config line are the part that was not run. The exchange behind them was: the first command should print an <code>Arn</code> that contains <code>assumed-role/ragdocs-server/</code>, not your user, and ends in a long hexadecimal number, which is the serial number of your certificate. The second should print <code>256</code>. In the real run the role could also call Converse and ConverseStream on the answer model, query the <code>chunks</code> index and pull from ECR, with no line of <code>server_policy</code> changed. It was refused, as intended, on <code>s3vectors:PutVectors</code>, on listing the raw documents bucket, and on a model that is not in the list. If a call of yours fails with <code>AccessDenied</code>, read the message: it names an action and a resource. Add exactly that to <code>server_policy</code> and update the role with <code>aws iam put-role-policy</code> or the console.</p>
 </li>
 
 <li>
@@ -414,7 +418,7 @@ openssl verify -CAfile ca.pem forged.pem</code></pre>
 <pre class="out"><code>CN = ragdocs-vps
 error 20 at 0 depth lookup: unable to get local issuer certificate
 error forged.pem: verification failed</code></pre>
-<p>The forged certificate carries the right name and is rejected, because its signature was not made with <em>your</em> CA's private key. Everything rests on <code>ca.key</code> staying secret. That is why it never leaves your laptop, and why the server holds only a key that can be replaced: if the server is ever compromised, you delete the profile or disable the trust anchor, issue a new certificate, and the old one is worthless. Delete <code>other.*</code> and <code>forged.pem</code>.</p>
+<p>The forged certificate carries the right name and is rejected, because its signature was not made with <em>your</em> CA's private key. AWS says the same when you offer it: the real answer was <code>403 {"message":"Untrusted signing certificate"}</code>. The name is checked too. A certificate signed by the right CA but named <code>some-other-box</code> got <code>403 {"message":"Unable to assume role for arn:aws:iam::111122223333:role/ragdocs-server."}</code>, which is the condition in <code>trust_policy</code> doing its work. Everything rests on <code>ca.key</code> staying secret. That is why it never leaves your laptop, and why the server holds only a key that can be replaced: if the server is ever compromised, you delete the profile or disable the trust anchor, issue a new certificate, and the old one is worthless. Delete <code>other.*</code> and <code>forged.pem</code>.</p>
 </details>
 
 <h2>Predict, then run</h2>
@@ -423,7 +427,7 @@ error forged.pem: verification failed</code></pre>
 
 <details>
 <summary>Compare</summary>
-<p><code>/ask</code> keeps working: it calls Converse, which needs <code>bedrock:InvokeModel</code>, and that is still allowed. <code>/ask/stream</code> fails with an <code>AccessDeniedException</code> that names <code>bedrock:InvokeModelWithResponseStream</code>, as <a href="0047-stream-the-answer.html">lesson 47</a> said it would: nothing matches, so rule three of the evaluation applies. I could not run this; tell me the exact message you get. Put the action back.</p>
+<p><code>/ask</code> keeps working: it calls Converse, which needs <code>bedrock:InvokeModel</code>, and that is still allowed. <code>/ask/stream</code> fails with an <code>AccessDeniedException</code> that names <code>bedrock:InvokeModelWithResponseStream</code>, as <a href="0047-stream-the-answer.html">lesson 47</a> said it would: nothing matches, so rule three of the evaluation applies. In the real run the change took effect within 15 seconds, and the message ended with <code>is not authorized to perform: bedrock:InvokeModelWithResponseStream on resource: arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.amazon.nova-micro-v1:0 because no identity-based policy allows the bedrock:InvokeModelWithResponseStream action</code>. Put the action back.</p>
 </details>
 
 <h2>Check yourself</h2>
