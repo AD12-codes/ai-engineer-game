@@ -48,7 +48,7 @@
         },
         {
           "tool": "docker",
-          "doc": "Docker runs Qdrant in week 2 and ships your services in week 5.",
+          "doc": "Docker ships your services in week 5, as images pushed to Amazon ECR.",
           "fix": "Lesson 1, step 3: install Docker Desktop, start it, then run `docker --version` and `docker run --rm hello-world`.",
           "optional": true
         },

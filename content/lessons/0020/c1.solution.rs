@@ -1,28 +1,37 @@
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
-/// Stands in for tokio::task::JoinError: the blocking task panicked.
+/// How long one request may wait for the model before we give up.
+const UPSTREAM_LIMIT: Duration = Duration::from_millis(200);
+
+/// Stands in for tokio::time::error::Elapsed: the wait ran out.
 #[derive(Debug, PartialEq)]
-pub struct JoinError(pub String);
+pub struct Elapsed;
 
-/// Stands in for `tokio::task::spawn_blocking(f).await`: runs `f` on another
-/// thread and waits for it. Err means the task panicked.
-fn run_blocking<T, F>(f: F) -> Result<T, JoinError>
+/// Stands in for `tokio::time::timeout(limit, future).await`: runs `f` on another
+/// thread and waits for it, but no longer than `limit`. Err means the time ran out.
+fn with_limit<T, F>(limit: Duration, f: F) -> Result<T, Elapsed>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    thread::spawn(f).join().map_err(|_| JoinError("task panicked".to_string()))
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(f());
+    });
+    receiver.recv_timeout(limit).map_err(|_| Elapsed)
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
     /// The caller sent something we refuse. Their fault: 400.
     BadRequest(String),
-    /// The model failed. Our fault: 500.
+    /// Bedrock answered with an error. Our side: 500.
     Model(String),
-    /// The blocking task panicked. Our fault: 500.
-    Task(JoinError),
+    /// Bedrock did not answer in time. Our side: 504.
+    Timeout(Elapsed),
 }
 
 impl ApiError {
@@ -35,18 +44,18 @@ impl ApiError {
                 eprintln!("model error: {msg}");
                 (500, "model failed".to_string())
             }
-            ApiError::Task(err) => {
-                eprintln!("task error: {err:?}");
-                (500, "internal error".to_string())
+            ApiError::Timeout(err) => {
+                eprintln!("timeout: {err:?}");
+                (504, "model timed out".to_string())
             }
         }
     }
 }
 
-/// Lets `?` turn a JoinError into an ApiError without a map_err.
-impl From<JoinError> for ApiError {
-    fn from(err: JoinError) -> Self {
-        ApiError::Task(err)
+/// Lets `?` turn a timeout into an ApiError without a map_err.
+impl From<Elapsed> for ApiError {
+    fn from(err: Elapsed) -> Self {
+        ApiError::Timeout(err)
     }
 }
 
@@ -100,7 +109,7 @@ fn rerank(state: AppState, req: RerankRequest) -> Result<RerankResponse, ApiErro
         return Ok(RerankResponse { scores: vec![] });
     }
     let reranker = state.reranker.clone();
-    let scores = run_blocking(move || reranker.rerank(&req.query, req.documents))? // JoinError -> ApiError::Task, through the From impl
+    let scores = with_limit(UPSTREAM_LIMIT, move || reranker.rerank(&req.query, req.documents))? // Elapsed -> ApiError::Timeout, through the From impl
         .map_err(ApiError::Model)?;
     Ok(RerankResponse { scores })
 }

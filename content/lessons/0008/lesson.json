@@ -103,10 +103,10 @@
         "`model_dump_json` cannot escape a text that has no line breaks",
         "The embedding model treats a blank line as an end-of-input marker",
         "A blank line is the chunker's first choice of cut point, so chunks end between ideas",
-        "Qdrant stores each paragraph as a separate payload field"
+        "S3 Vectors stores each paragraph as a separate metadata field"
       ],
       "answer": 2,
-      "explain": "The chunker in lesson 9 tries separators in order and starts with the blank line. If ingest flattened the text, the only cut points left would be sentence ends and spaces, and chunks would start and stop in the middle of a topic. JSON has no trouble with long strings, the embedding model gets one chunk at a time, and Qdrant stores whatever payload you give it."
+      "explain": "The chunker in lesson 9 tries separators in order and starts with the blank line. If ingest flattened the text, the only cut points left would be sentence ends and spaces, and chunks would start and stop in the middle of a topic. JSON has no trouble with long strings, the embedding model gets one chunk at a time, and the vector index stores the metadata you give it."
     }
   ]
 }

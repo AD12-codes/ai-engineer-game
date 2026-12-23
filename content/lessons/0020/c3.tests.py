@@ -27,7 +27,7 @@ def local_model(texts):
 
 
 def refuse_local(texts):
-    raise AssertionError("the local model was called")
+    raise AssertionError("the direct path was called")
 
 
 def refuse_post(url, payload):
@@ -101,15 +101,15 @@ def test_rerank_remote_checks_the_number_of_scores():
 
 
 def test_embed_uses_local_without_embed_url():
-    """With no EMBED_URL (or an empty one) the local model is used and no request is made."""
+    """With no EMBED_URL (or an empty one) the direct path is used and no request is made."""
     got = embed(["a", "b"], {}, refuse_post, local_model)
-    assert got == [[-1.0, -1.0], [-1.0, -1.0]], f"expected the local model's vectors, got {got!r}"
+    assert got == [[-1.0, -1.0], [-1.0, -1.0]], f"expected the direct path's vectors, got {got!r}"
     got = embed(["a"], {"EMBED_URL": ""}, refuse_post, local_model)
     assert got == [[-1.0, -1.0]], f"an empty EMBED_URL means 'not set'; expected local vectors, got {got!r}"
 
 
 def test_embed_uses_the_service_with_embed_url():
-    """With EMBED_URL set the vectors come from the service and the local model is never loaded."""
+    """With EMBED_URL set the vectors come from the service and the direct path is never called."""
     service = FakeService()
     got = embed(["abc"], {"EMBED_URL": URL}, service, refuse_local)
     assert got == [[3.0, 1.0]], f"expected the service's vector [[3.0, 1.0]], got {got!r}"
@@ -117,13 +117,13 @@ def test_embed_uses_the_service_with_embed_url():
 
 
 def test_embed_of_nothing_touches_nothing():
-    """An empty list returns [] without calling the service or the local model."""
+    """An empty list returns [] without calling the service or the direct path."""
     got = embed([], {"EMBED_URL": URL}, refuse_post, refuse_local)
     assert got == [], f"expected [], got {got!r}"
 
 
 def test_embed_fails_loudly_when_the_service_is_down():
-    """If the request fails, the error reaches the caller. There is no quiet fall-back to the local model."""
+    """If the request fails, the error reaches the caller. There is no quiet fall-back to the direct path."""
     def down(url, payload):
         raise ConnectionError("[Errno 111] Connection refused")
 
@@ -133,6 +133,6 @@ def test_embed_fails_loudly_when_the_service_is_down():
         return
     except AssertionError:
         raise AssertionError(
-            "the local model was used after the service failed. That mixes vectors from two models in one index; let the error through."
+            "the direct path was used after the service failed. That hides the outage; let the error through."
         )
     raise AssertionError(f"expected the ConnectionError to propagate, but embed returned {got!r}")

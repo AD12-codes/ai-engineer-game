@@ -30,7 +30,7 @@
       "q": "Passage embeddings are computed once, at indexing time. Why can the cross-encoder's scores not be computed ahead in the same way?",
       "options": [
         "Each score depends on the question and the passage together, and the question only exists at query time",
-        "Qdrant can store vectors but has no field type for a single float score",
+        "S3 Vectors can store vectors but has no field type for a single float score",
         "Cross-encoder scores change every time the model is loaded, so caching is unsafe",
         "The model is too large to run during ingestion, so it is deferred to query time"
       ],
@@ -60,15 +60,15 @@
       "explain": "`zip` pairs by **position**: the first score goes with the first result, whatever document it was computed for. If the scores arrive already sorted, the highest score is glued to pool item 0, the next to item 1, and the sort then leaves the pool in its original fused order. Nothing crashes, and the reranker silently does no work. This is why \"one score per document, in the order the documents came in\" is a contract, and why the Rust `/rerank` endpoint in lesson 20 must keep it."
     },
     {
-      "q": "After reranking, the best result for a question has `score` -1.3. A teammate wants to drop every result with a score below 0 as 'irrelevant'. What is the right response?",
+      "q": "After reranking, the best result for a question has `score` 0.21. A teammate wants to drop every result with a score below 0.5 as 'irrelevant'. What is the right response?",
       "options": [
-        "Agree: a negative score means the model judged the passage to be off-topic",
-        "Disagree: the scores are raw model outputs with no fixed range, so only their order carries meaning",
+        "Agree: a score under 0.5 means the model judged the passage to be off-topic",
+        "Disagree: a score means something only next to the other candidates of that question, so 0.5 is a guess",
         "Agree, but only after adding 60 to each score, as reciprocal rank fusion does",
-        "Disagree: negative scores show the model failed to load, so the run should be repeated"
+        "Disagree: a low top score shows the model call failed, so the run should be repeated"
       ],
       "answer": 1,
-      "explain": "The lesson is explicit that this cross-encoder's scores can be negative and have no fixed range. A top score of -1.3 can still mark the best passage, and filtering at 0 could empty the result list for a perfectly answerable question. The 60 in RRF is added to a **rank**, not to a score, and has nothing to do with the reranker. If you want a cut-off you have to measure one on your own golden set, not assume zero."
+      "explain": "The lesson's rule is to treat a score as meaningful only against the other candidates of the same question. A top score of 0.21 can still mark the best passage, and filtering at 0.5 could empty the result list for a perfectly answerable question. The 60 in RRF is added to a **rank**, not to a score, and has nothing to do with the reranker. If you want a cut-off you have to measure one on your own golden set, not assume a round number."
     },
     {
       "q": "You raise `candidates` from 20 to 50 for `hybrid_rerank`. Which pair of effects should you expect and measure?",

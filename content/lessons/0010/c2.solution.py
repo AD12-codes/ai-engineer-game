@@ -4,7 +4,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
-DIM = 384
+DIM = 256
 
 EmbedFn = Callable[[list[str]], list[list[float]]]
 
@@ -27,7 +27,7 @@ class Store:
 
 def real_embed(texts: list[str]) -> list[list[float]]:
     """Stands for embedder.embed, which loads BAAI/bge-small-en-v1.5. Not available here."""
-    raise RuntimeError("the real model is not available in tests: pass embed=fake_embed")
+    raise RuntimeError("Bedrock is not available in tests: pass embed=fake_embed")
 
 
 def _bucket(token: str) -> int:

@@ -1,11 +1,9 @@
 RAGDOCS = {
-    "qdrant": {"image": "qdrant/qdrant", "ports": ["6333:6333"]},
     "fastpath": {"build": "./rust/fastpath", "ports": ["8001:8001"]},
     "api": {
         "build": ".",
         "ports": ["8000:8000"],
         "depends_on": {
-            "qdrant": {"condition": "service_started"},
             "fastpath": {"condition": "service_healthy"},
         },
     },

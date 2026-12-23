@@ -1,45 +1,54 @@
-// Lesson 20, challenge 1: one error type for every handler, and the /rerank handler.
+// Lesson 20, challenge 1: one error type, one place that maps it to HTTP, and `?` with From.
 // Replace the three todo!() bodies. Everything else is given.
 
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
-/// Stands in for tokio::task::JoinError: the blocking task panicked.
+/// How long one request may wait for the model before we give up.
+const UPSTREAM_LIMIT: Duration = Duration::from_millis(200);
+
+/// Stands in for tokio::time::error::Elapsed: the wait ran out.
 #[derive(Debug, PartialEq)]
-pub struct JoinError(pub String);
+pub struct Elapsed;
 
-/// Stands in for `tokio::task::spawn_blocking(f).await`: runs `f` on another
-/// thread and waits for it. Err means the task panicked.
-fn run_blocking<T, F>(f: F) -> Result<T, JoinError>
+/// Stands in for `tokio::time::timeout(limit, future).await`: runs `f` on another
+/// thread and waits for it, but no longer than `limit`. Err means the time ran out.
+fn with_limit<T, F>(limit: Duration, f: F) -> Result<T, Elapsed>
 where
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    thread::spawn(f).join().map_err(|_| JoinError("task panicked".to_string()))
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = sender.send(f());
+    });
+    receiver.recv_timeout(limit).map_err(|_| Elapsed)
 }
 
 #[derive(Debug, PartialEq)]
 pub enum ApiError {
     /// The caller sent something we refuse. Their fault: 400.
     BadRequest(String),
-    /// The model failed. Our fault: 500.
+    /// Bedrock answered with an error. Our side: 500.
     Model(String),
-    /// The blocking task panicked. Our fault: 500.
-    Task(JoinError),
+    /// Bedrock did not answer in time. Our side: 504.
+    Timeout(Elapsed),
 }
 
 impl ApiError {
     /// The one place that turns an error into HTTP: (status code, message for the
     /// `{"error": ...}` body). In the real service this is `impl IntoResponse`.
     fn into_response(self) -> (u16, String) {
-        todo!("match on self: 400 with the caller's message, or 500 with a fixed message")
+        todo!("match on self: 400 with the message, 500 \"model failed\", 504 \"model timed out\"")
     }
 }
 
-/// Lets `?` turn a JoinError into an ApiError without a map_err.
-impl From<JoinError> for ApiError {
-    fn from(err: JoinError) -> Self {
-        todo!("wrap the JoinError in the right variant")
+/// Lets `?` turn a timeout into an ApiError without a map_err.
+impl From<Elapsed> for ApiError {
+    fn from(err: Elapsed) -> Self {
+        todo!("wrap the Elapsed in ApiError::Timeout")
     }
 }
 
@@ -86,5 +95,5 @@ struct RerankResponse {
 
 /// The handler: a request in, a response or an ApiError out.
 fn rerank(state: AppState, req: RerankRequest) -> Result<RerankResponse, ApiError> {
-    todo!("check the query, short-cut empty documents, run the model with run_blocking, use ? twice")
+    todo!("refuse a blank query, answer an empty list without calling the model, then with_limit, `?`, map_err, `?`")
 }

@@ -1,5 +1,4 @@
 import math
-import uuid
 from dataclasses import asdict, dataclass
 
 
@@ -18,16 +17,17 @@ class SearchResult(Chunk):
 
 
 @dataclass
-class Point:
-    id: str
+class Record:
+    key: str
     vector: list[float]
-    payload: dict
+    metadata: dict
 
 
 @dataclass
 class Hit:
-    payload: dict
-    score: float
+    key: str
+    distance: float
+    metadata: dict
 
 
 def cosine(a: list[float], b: list[float]) -> float:
@@ -35,44 +35,42 @@ def cosine(a: list[float], b: list[float]) -> float:
     return dot / (math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b)))
 
 
-class Collection:
-    """A stand-in for one Qdrant collection with cosine distance."""
+class VectorIndex:
+    """A stand-in for one S3 Vectors index with the cosine distance metric."""
 
-    def __init__(self, dim: int) -> None:
-        self.dim = dim
-        self.points: dict[str, Point] = {}
+    def __init__(self, dimension: int) -> None:
+        self.dimension = dimension
+        self.records: dict[str, Record] = {}
 
     def count(self) -> int:
-        return len(self.points)
+        return len(self.records)
 
-    def upsert(self, points: list[Point]) -> None:
-        """Insert or overwrite by id. Reject vectors of the wrong size."""
-        for point in points:
-            if len(point.vector) != self.dim:
-                raise ValueError(f"Vector dimension error: expected dim: {self.dim}, got {len(point.vector)}")
-            self.points[point.id] = point
+    def put(self, records: list[Record]) -> None:
+        """Insert or overwrite by key. Reject vectors of the wrong size."""
+        for record in records:
+            if len(record.vector) != self.dimension:
+                raise ValueError(f"expected {self.dimension} numbers, got {len(record.vector)}")
+            self.records[record.key] = record
 
-    def query(self, vector: list[float], limit: int) -> list[Hit]:
-        """The `limit` most similar points, best first."""
-        hits = [Hit(payload=point.payload, score=cosine(vector, point.vector)) for point in self.points.values()]
-        hits.sort(key=lambda hit: hit.score, reverse=True)
-        return hits[:limit]
-
-
-def point_id(chunk_id: str) -> str:
-    """A deterministic UUID for a chunk id such as 'kyc-2016#3'."""
-    return str(uuid.uuid5(uuid.NAMESPACE_URL, chunk_id))
+    def query(self, vector: list[float], top_k: int) -> list[Hit]:
+        """The `top_k` nearest records, smallest distance first."""
+        hits = [
+            Hit(key=record.key, distance=1.0 - cosine(vector, record.vector), metadata=record.metadata)
+            for record in self.records.values()
+        ]
+        hits.sort(key=lambda hit: hit.distance)
+        return hits[:top_k]
 
 
-def upsert_chunks(collection: Collection, chunks: list[Chunk], vectors: list[list[float]]) -> None:
-    """Store each chunk as a point: deterministic id, its vector, the chunk as payload."""
-    points = [
-        Point(id=point_id(chunk.chunk_id), vector=vector, payload=asdict(chunk))
+def upsert_chunks(index: VectorIndex, chunks: list[Chunk], vectors: list[list[float]]) -> None:
+    """Store each chunk as a record: its chunk id as the key, its vector, the chunk as metadata."""
+    records = [
+        Record(key=chunk.chunk_id, vector=vector, metadata=asdict(chunk))
         for chunk, vector in zip(chunks, vectors, strict=True)
     ]
-    collection.upsert(points)
+    index.put(records)
 
 
-def search(collection: Collection, vector: list[float], k: int) -> list[SearchResult]:
-    """The k nearest chunks, each with its score."""
-    return [SearchResult(**hit.payload, score=hit.score) for hit in collection.query(vector, k)]
+def search(index: VectorIndex, vector: list[float], k: int) -> list[SearchResult]:
+    """The k nearest chunks, each with a score where higher is better."""
+    return [SearchResult(**hit.metadata, score=1.0 - hit.distance) for hit in index.query(vector, k)]
