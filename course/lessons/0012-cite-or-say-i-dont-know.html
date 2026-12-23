@@ -69,7 +69,7 @@ nums = [int(m) for m in
 
 <h2>Build it</h2>
 
-<p>Everything below was run with the fake model and in-memory Qdrant. The wording of real model answers will differ; the checks around them will not.</p>
+<p>Everything below was run with the fake model and the fake vector store. The wording of real model answers will differ; the checks around them will not.</p>
 
 <ol class="steps">
 
@@ -162,18 +162,19 @@ def get_pipeline() -&gt; Pipeline:
 
 <li>
 <p>See both outcomes. Save as <code>try_ask.py</code> and run <code>uv run python try_ask.py</code>:</p>
-<pre><code>from qdrant_client import QdrantClient
+<pre><code>import os
 
 from ragdocs import store
 from ragdocs.api import setup_logging
 from ragdocs.chunker import chunk_document
 from ragdocs.pipeline import Pipeline
 from tests.conftest import toy_documents
-from tests.fakes import FakeLLM, fake_embed
+from tests.fakes import FakeLLM, FakeVectors, fake_embed
 
 setup_logging()
-client = QdrantClient(":memory:")
-store.reset_collection(client)
+os.environ.setdefault("VECTOR_BUCKET", "local-test")
+client = FakeVectors()
+store.reset_index(client)
 chunks = [chunk for doc in toy_documents() for chunk in chunk_document(doc)]
 store.upsert_chunks(client, chunks, fake_embed([chunk.text for chunk in chunks]))
 

@@ -22,10 +22,10 @@
   <span>Ingest</span><i>→</i>
   <span class="now">Chunk</span><i>→</i>
   <span>Embed</span><i>→</i>
-  <span>Qdrant</span>
+  <span>S3 Vectors</span>
 </div>
 
-<p>You have clean documents in <code>data/clean/</code>. The embedding model you used in week 1 reads at most 512 tokens of input and returns one vector whatever the length (<a href="https://huggingface.co/BAAI/bge-small-en-v1.5">bge-small-en-v1.5 model card</a>). So the unit of search has to be smaller than a document: a chunk. This function is also the one you will port to Rust in <a href="0018-port-the-chunker-to-rust.html">lesson 18</a>, where the Rust version must return exactly the same list.</p>
+<p>You have clean documents in <code>data/clean/</code>. The embedding model you used in week 1 accepts up to 8,192 tokens and returns one vector whatever the length (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/titan-embedding-models.html">Bedrock: Titan Text Embeddings</a>). A whole circular would fit, and that is the trap: one vector for forty pages is an average of every topic in them, close to nothing in particular. The piece you find is also the piece you paste into the prompt and cite, and you pay for every token of it. So the unit of search has to be smaller than a document: a chunk. This function is also the one you will port to Rust in <a href="0018-port-the-chunker-to-rust.html">lesson 18</a>, where the Rust version must return exactly the same list.</p>
 
 <p><strong>Your win today:</strong> <code>chunk_text</code> passes six tests, and a small script shows you where it cuts and what it repeats.</p>
 
@@ -248,7 +248,7 @@ print(sum(len(c) for c in chunks))'</code></pre>
     <p>Why does <code>chunk_text</code> split pieces to <code>max_chars - overlap</code> instead of <code>max_chars</code>?</p>
     <button>Shorter pieces embed more accurately</button>
     <button>Separators need the extra space</button>
-    <button>Qdrant rejects chunks at maximum</button>
+    <button>The index rejects full-size chunks</button>
     <button>Overlap tail plus piece fits</button>
     <p class="explain">A new chunk starts with <code>overlap</code> characters from the previous one. A piece of at most <code>max_chars - overlap</code> always fits after that tail.</p>
   </div>
@@ -301,7 +301,7 @@ print(sum(len(c) for c in chunks))'</code></pre>
 <p>The chunker contract is on the <a href="../reference/rag-cheatsheet.html#chunking">RAG cheat sheet</a>. Slices and comprehensions are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
 
 <footer class="lesson-foot">
-  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the recursion does not click, paste a short text and I will trace it with you piece by piece. Next, later today, is <a href="0010-embed-and-store-in-s3-vectors.html">lesson 10: embed the chunks and store them in Qdrant</a>.</p>
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the recursion does not click, paste a short text and I will trace it with you piece by piece. Next, later today, is <a href="0010-embed-and-store-in-s3-vectors.html">lesson 10: embed the chunks and store them in S3 Vectors</a>.</p>
   <p><button class="mark-done" data-lesson="0009">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
 </footer>
 

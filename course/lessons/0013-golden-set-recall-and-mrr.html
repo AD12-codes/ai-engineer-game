@@ -73,7 +73,7 @@ recall = hits / len(ranks)</code></pre></div>
 
 <h2>Build it</h2>
 
-<p>The metric functions and tests below were run as shown. The full command in step 6 needs your Qdrant and the real embedding model, which I could not run, so its output is described and not pasted.</p>
+<p>The metric functions and tests below were run as shown. The full command in step 6 needs your vector index and the real embedding model on AWS, which I could not run, so its output is described and not pasted.</p>
 
 <ol class="steps">
 
@@ -221,8 +221,8 @@ def test_evaluate_on_the_toy_corpus(pipeline):
 </li>
 
 <li>
-<p>Run it on your corpus, with Qdrant up and the index loaded:</p>
-<pre><code>uv run python -m eval.run_eval --mode vector --k 5</code></pre>
+<p>Run it on your corpus, with the index loaded and your AWS session live:</p>
+<pre><code>uv run --env-file .env python -m eval.run_eval --mode vector --k 5</code></pre>
 <p>It prints a JSON report. This is the report from my run of the same command over the six-document toy corpus with the fake embedder and <code>--k 1</code>, to show the shape. Your numbers will be different and are the ones that matter.</p>
 <pre class="out"><code>{
   "mode": "vector",
@@ -260,7 +260,7 @@ print(recall_at_k(ranks, 5), round(mrr(ranks), 3))'</code></pre>
   <div class="q" data-answer="2">
     <p>Why does the golden set store an evidence quote instead of the id of the right chunk?</p>
     <button>Quotes are shorter than ids</button>
-    <button>Qdrant cannot filter by id</button>
+    <button>S3 Vectors cannot filter ids</button>
     <button>Chunk ids change on re-chunking</button>
     <button>Models read quotes more easily</button>
     <p class="explain">Chunk ids depend on the chunker settings. A quote can be found again in whatever chunks the next strategy produces.</p>

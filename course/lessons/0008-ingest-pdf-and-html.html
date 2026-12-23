@@ -22,7 +22,7 @@
   <span class="now">Ingest</span><i>→</i>
   <span>Chunk</span><i>→</i>
   <span>Embed</span><i>→</i>
-  <span>Qdrant</span>
+  <span>S3 Vectors</span>
 </div>
 
 <p>Everything downstream reads the text you produce here. If a navigation bar or a page footer leaks into it, that noise gets embedded, retrieved and handed to the model. No later step can repair it, so this unglamorous step sets the ceiling for the whole project.</p>
@@ -269,7 +269,7 @@ wrote 1 documents, skipped 1</code></pre>
   <div class="q" data-answer="2">
     <p>Why does ingest keep paragraph breaks as <code>\n\n</code> instead of flattening the text to one line?</p>
     <button>JSON cannot store long lines</button>
-    <button>Qdrant indexes text by paragraph</button>
+    <button>S3 Vectors indexes by paragraph</button>
     <button>The chunker cuts there first</button>
     <button>Embedding models need blank lines</button>
     <p class="explain">The chunker in lesson 9 tries separators in order, starting with the blank line, so paragraph breaks become the preferred cut points.</p>

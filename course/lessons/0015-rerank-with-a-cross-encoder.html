@@ -36,7 +36,11 @@
 
 <p>A <em>cross-encoder</em> takes the pair as one input and outputs one relevance score. It can match "how long do I have to complain" against "within 30 days" because it sees both at once. The price is that nothing can be computed ahead: one model run per pair, at query time. The Sentence-BERT paper gives the scale of that cost when you compare everything with everything: "Finding the most similar pair in a collection of 10,000 sentences requires about 50 million inference computations" (<a href="https://arxiv.org/abs/1908.10084">Reimers and Gurevych, 2019</a>). So you never run it over the corpus, only over the 20 candidates.</p>
 
-<p>The model here is a small MiniLM cross-encoder trained on the MS MARCO passage ranking task (<a href="https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2">model card</a>), which fastembed runs through ONNX, with no PyTorch install (<a href="https://github.com/qdrant/fastembed">fastembed README</a>). Its scores are raw model outputs: they can be negative and have no fixed range. Only their order means anything.</p>
+<p>The model here is Cohere Rerank 3.5, served by Amazon Bedrock. You do not load it: you send the question and the candidates, and get a relevance score for each (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/rerank.html">Bedrock: Rerank</a>). Treat a score as meaningful only against the other candidates of the same question. Only the order matters to you.</p>
+
+<p class="note"><strong>Cost:</strong> reranking is billed per query, not per token: 2 US dollars per 1,000 queries when I checked, where one query covers up to 100 candidates (<a href="https://aws.amazon.com/bedrock/pricing/">Bedrock pricing</a>). One eval run over 50 golden questions is 50 queries, about ten cents. It is the first per-request price in your pipeline large enough to show up in a cost table, which is the point of measuring it.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> rerankers appear in your AI Practitioner course in the section on RAG and Amazon Bedrock Knowledge Bases, where the same model is a tick-box. Here you call it yourself.</p>
 
 <h2>2. One function, same order out as in</h2>
 
@@ -44,7 +48,7 @@
 
 <pre><code>rerank(query: str, documents: list[str]) -&gt; list[float]</code></pre>
 
-<p>It returns one score per document <strong>in the order the documents came in</strong>. Sorting is the caller's job. That detail is a contract: in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service will implement the same function over HTTP, and Python will not need to change.</p>
+<p>It returns one score per document <strong>in the order the documents came in</strong>. Sorting is the caller's job. That detail is a contract: in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service will implement the same function over HTTP, and Python will not need to change. Bedrock itself returns the results sorted best first, each with the index of the input it refers to, so the function has to put them back.</p>
 
 <p>Sorting one list by the values of another is a zip and a key function.</p>
 
@@ -63,33 +67,58 @@
 
 <h2>Build it</h2>
 
-<p>The pipeline code and tests were run with a fake reranker. The real cross-encoder needs a model download from Hugging Face that I could not do, so step 1's command has no pasted output.</p>
+<p>The pipeline code and tests were run with a fake reranker. The real call to Bedrock was checked against the SDK's description of the request and response, but not run against an AWS account, so step 1's command has no pasted output.</p>
 
 <ol class="steps">
 
 <li>
-<p>Create <code>ragdocs/rerank.py</code>. fastembed is already installed.</p>
-<pre><code>from functools import lru_cache
+<p>Create <code>ragdocs/rerank.py</code>. <code>boto3</code> is already installed. The Rerank call lives on a third Bedrock client, <code>bedrock-agent-runtime</code>, and names the model by its full ARN, the address format AWS uses for every resource.</p>
+<pre><code>import os
+from functools import lru_cache
 
-RERANK_MODEL = "Xenova/ms-marco-MiniLM-L-6-v2"
+import boto3
+
+RERANK_MODEL = "cohere.rerank-v3-5:0"
 
 
 @lru_cache(maxsize=1)
-def _model():
-    from fastembed.rerank.cross_encoder import TextCrossEncoder
+def _client():
+    return boto3.client("bedrock-agent-runtime", region_name=os.environ["AWS_REGION"])
 
-    return TextCrossEncoder(RERANK_MODEL)
+
+def _model_arn() -&gt; str:
+    return f"arn:aws:bedrock:{os.environ['AWS_REGION']}::foundation-model/{RERANK_MODEL}"
 
 
 def rerank(query: str, documents: list[str]) -&gt; list[float]:
     """One relevance score per document, in the same order as the input."""
-    return [float(score) for score in _model().rerank(query, documents)]</code></pre>
+    if not documents:
+        return []
+    response = _client().rerank(
+        queries=[{"type": "TEXT", "textQuery": {"text": query}}],
+        sources=[
+            {"type": "INLINE", "inlineDocumentSource": {"type": "TEXT", "textDocument": {"text": text}}}
+            for text in documents
+        ],
+        rerankingConfiguration={
+            "type": "BEDROCK_RERANKING_MODEL",
+            "bedrockRerankingConfiguration": {
+                "numberOfResults": len(documents),
+                "modelConfiguration": {"modelArn": _model_arn()},
+            },
+        },
+    )
+    scores = [0.0] * len(documents)
+    for result in response["results"]:
+        scores[result["index"]] = result["relevanceScore"]
+    return scores</code></pre>
+<p>The request is wordy because the API is general: it can take several kinds of query and document. Read it once, then look at the last four lines, which are the part that is yours. Each result carries <code>index</code>, the position of that document in what you sent. Writing each score into <code>scores[index]</code> restores the input order whatever order the results arrive in.</p>
 <p>Try it:</p>
 <pre><code>uv run python -c '
 from ragdocs.rerank import rerank
 print(rerank("when can I go to the ombudsman",
              ["Lockers are rented yearly.", "Escalate to the ombudsman after 30 days."]))'</code></pre>
-<p>The first run downloads the model (about 80 MB). You should get a list of two floats with the second clearly higher than the first.</p>
+<p>Run it with <code>uv run --env-file .env</code>. You should get a list of two floats with the second clearly higher than the first. An <code>AccessDeniedException</code> on the first call usually means the model's subscription is still being set up; wait a minute and retry, as in <a href="0001-set-up-the-toolbox.html">lesson 1</a>.</p>
 </li>
 
 <li>
@@ -188,7 +217,7 @@ TypeError: '&lt;' not supported between instances of 'SearchResult' and 'SearchR
     <button>Each pair costs one run</button>
     <button>It accepts only twenty inputs</button>
     <button>Its scores drift when scaled</button>
-    <button>Qdrant cannot store its output</button>
+    <button>S3 Vectors cannot store output</button>
     <p class="explain">Nothing can be precomputed: the score depends on the question and the passage together, so cost grows with the number of candidates at query time.</p>
   </div>
 
@@ -203,7 +232,7 @@ TypeError: '&lt;' not supported between instances of 'SearchResult' and 'SearchR
 
   <div class="q" data-answer="1">
     <p>The evidence for a question is not among the 20 fused candidates. What can the reranker do about it?</p>
-    <button>Fetch it from Qdrant</button>
+    <button>Fetch it from S3 Vectors</button>
     <button>Nothing, it only reorders</button>
     <button>Raise its score manually</button>
     <button>Ask BM25 for more</button>
@@ -226,18 +255,16 @@ TypeError: '&lt;' not supported between instances of 'SearchResult' and 'SearchR
 
 <ul>
   <li>Save the report as <code>eval/results/hybrid_rerank.json</code> and add the third row to the README table.</li>
-  <li>Measure latency per mode. Write <code>scripts/time_modes.py</code>: for 20 golden questions and each mode, time <code>pipeline.search</code> with <code>time.perf_counter</code> and print the median in milliseconds. Add a latency column to the table. Skip the first call of each mode, which loads a model or builds the index.</li>
+  <li>Measure latency per mode. Write <code>scripts/time_modes.py</code>: for 20 golden questions and each mode, time <code>pipeline.search</code> with <code>time.perf_counter</code> and print the median in milliseconds. Add a latency column to the table. Skip the first call of each mode, which opens connections and builds the BM25 index.</li>
   <li>Try <code>candidates</code> at 10, 20 and 50 for <code>hybrid_rerank</code> and record MRR and median latency for each. Pick the setting you can defend and write one sentence on why.</li>
   <li>Set <code>ASK_MODE</code> in <code>.env</code> to the mode with the best trade-off, restart the API, and ask three questions that used to fail.</li>
-  <li>Note the median rerank time. It is the number the Rust service in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> has to beat.</li>
+  <li>Note the median rerank time, and add a cost column to the table: dollars per 1,000 searches for each mode, from the embedding and rerank prices. In <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> a Rust service makes the same call, and you will see how little of that time is yours to save.</li>
   <li><strong>Done when:</strong> the README table has three rows with recall@5, MRR and median latency, all from the same golden set, and <code>/ask</code> runs in the mode you chose.</li>
 </ul>
 
-<p class="note"><strong>Heads-up for week 4:</strong> the Rust library you will use in <a href="0020-rerank-and-switch-python-over.html">lesson 20</a> does not ship this exact reranker model. That lesson has you switch both sides to a model both libraries support and re-measure, so keep today's numbers labelled with the model name.</p>
-
 <h2>Read next</h2>
 
-<p>The primary source for today is the Sentence Transformers guide <a href="https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html">Retrieve &amp; Re-Rank</a>, written by the people who trained the model you are using. It covers the same two-stage pipeline.</p>
+<p>The primary source for today is the Sentence Transformers guide <a href="https://sbert.net/examples/sentence_transformer/applications/retrieve_rerank/README.html">Retrieve &amp; Re-Rank</a>, which covers the same two-stage pipeline with open models you could run yourself. Then skim <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/rerank-use.html">Bedrock: Use a reranker model</a> for the request you just wrote.</p>
 
 <p>The three modes and the rerank contract are on the <a href="../reference/rag-cheatsheet.html#hybrid">RAG cheat sheet</a>. <code>lambda</code>, <code>sorted</code> and <code>zip</code> are in <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
 
