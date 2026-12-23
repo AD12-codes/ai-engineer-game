@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 44 · A server with no keys</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 44 · Week 5, day 29 · about 45 minutes</div>
+  <h1>A server with no keys</h1>
+  <p class="lede">The fastest way to lose an AWS account is an access key in a file on a server. Today your own server calls Bedrock and S3 Vectors without one: it shows a certificate, borrows a role, and gets credentials that expire by themselves.</p>
+</header>
+
+<p class="note"><strong>Why this is lesson 44.</strong> It was added when the course moved onto AWS. It sits between lessons 21 and 22 and keeps a number after 41 so that your saved progress stays where it is.</p>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Your own CA, on your laptop</span><i>→</i>
+  <span>A certificate on the server</span><i>→</i>
+  <span class="now">IAM Roles Anywhere</span><i>→</i>
+  <span class="now">Credentials that expire</span><i>→</i>
+  <span>Two containers</span><i>→</i>
+  <span>Bedrock, S3 Vectors</span>
+</div>
+
+<p>Yesterday the two containers ran on your laptop with a session exported from <code>aws login</code>. That cannot work on a server: it has no browser, nobody is sitting at it, and the session dies after some hours. The usual shortcut is to create an IAM user, download its access key and put it in a file on the server. That key never expires, works from anywhere in the world, and is the thing attackers scan servers and repositories for. Today your server gets no key at all.</p>
+
+<p><strong>Your win today:</strong> <code>/ask</code> answers from your own server, <code>aws sts get-caller-identity</code> on it shows an assumed role, and there is no long-lived AWS secret anywhere on that machine.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the IAM sections of both courses: users, roles, policies, least privilege, and how policies are evaluated. The exams ask about exactly this, in the form "which is the most secure way to give an application access".</p>
+
+<h2>1. A role is permissions without a password</h2>
+
+<p>An IAM <em>user</em> has permanent credentials. An IAM <em>role</em> has none: it is a set of permissions that someone trusted can borrow for a while. Borrowing is called <em>assuming</em> the role, and what you get back is an access key, a secret and a session token that stop working after a set time. On AWS's own machines the borrowing is automatic. <strong>IAM Roles Anywhere</strong> is the service that lets a machine outside AWS do it, and the proof of identity it accepts is a certificate (<a href="https://docs.aws.amazon.com/rolesanywhere/latest/userguide/introduction.html">IAM Roles Anywhere user guide</a>).</p>
+
+<p>Three objects make it work:</p>
+<table>
+<tr><th>Object</th><th>What it says</th></tr>
+<tr><td>Trust anchor</td><td>"Certificates signed by this certificate authority are genuine." You upload the authority's public certificate.</td></tr>
+<tr><td>Role</td><td>What may be done (its permissions policy) and who may assume it (its trust policy).</td></tr>
+<tr><td>Profile</td><td>Which roles a certificate holder may ask for, and for how long.</td></tr>
+</table>
+
+<h2>2. Certificates in five sentences</h2>
+
+<p>A private key is a secret number that stays on one machine. A certificate is a public statement, "this name owns this key", signed by someone else's private key. That someone is a certificate authority, a CA. Anyone holding the CA's public certificate can check the signature without ever seeing a secret. So the server proves who it is by signing a request with its private key and showing its certificate, and AWS checks the certificate against your trust anchor.</p>
+
+<p>You will be your own CA, with <code>openssl</code>. AWS sells a managed one, AWS Private CA, with a monthly fee far above your whole budget; you do not need it, because the getting-started guide accepts an "external certificate bundle" in PEM format. The CA's private key stays on your laptop and never goes to the server. The page also states that certificates from public CAs cannot be used as trust anchors.</p>
+
+<h2>3. Least privilege, and how a policy is evaluated</h2>
+
+<p>The role's permissions policy lists exactly the calls your two containers make, on exactly your resources. AWS decides each request with three rules, in this order:</p>
+<ol>
+  <li>If any statement that matches says <code>Deny</code>, the answer is no.</li>
+  <li>Otherwise, if any statement that matches says <code>Allow</code>, the answer is yes.</li>
+  <li>Otherwise the answer is no. Nothing is allowed by default.</li>
+</ol>
+<p>(<a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html">IAM: policy evaluation logic</a>.) A statement matches when the request's action and resource fit its <code>Action</code> and <code>Resource</code>, where <code>*</code> stands for any run of characters. The third rule is what makes a narrow policy safe to write by trial: when you have left something out, the call fails with <code>AccessDenied</code>, and the message names the action and the resource it wanted. You add that line and nothing more.</p>
+
+<h2>4. How the SDKs get the credentials</h2>
+
+<p>AWS publishes a small program, <code>aws_signing_helper</code>, that does the exchange: given the certificate, the key and the three ARNs, it prints temporary credentials as JSON. Both SDKs you use know a setting called <code>credential_process</code>: a command to run whenever they need credentials. They call it again by themselves shortly before the credentials expire. So nothing in your code changes. The containers get a config file, the helper and the certificate, and <code>boto3</code> and the Rust SDK do the rest.</p>
+
+<p>I checked that wiring here with a stand-in for the helper that prints made-up credentials: both <code>boto3</code> and your Rust service ran the command, signed a request with what it printed, and were refused by Bedrock with "The security token included in the request is invalid", which is the right answer to made-up credentials. What I could not check is the real exchange, which needs your account.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>Become a CA. On your laptop, in the project folder:</p>
+<pre><code>mkdir pki &amp;&amp; cd pki &amp;&amp; echo "pki/" &gt;&gt; ../.gitignore</code></pre>
+<p>Create <code>ca.cnf</code>:</p>
+<pre><code>[req]
+distinguished_name = dn
+x509_extensions = v3_ca
+prompt = no
+
+[dn]
+CN = ragdocs-ca
+
+[v3_ca]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+subjectKeyIdentifier = hash</code></pre>
+<p>and <code>server.cnf</code>:</p>
+<pre><code>basicConstraints = critical, CA:FALSE
+keyUsage = critical, digitalSignature
+extendedKeyUsage = clientAuth
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid</code></pre>
+<p>Then make the CA's key and certificate, the server's key, a signing request for it, and the signed certificate:</p>
+<pre><code>openssl ecparam -genkey -name prime256v1 -noout -out ca.key
+openssl req -new -x509 -key ca.key -sha256 -days 3650 -config ca.cnf -out ca.pem
+
+openssl ecparam -genkey -name prime256v1 -noout -out server.key
+openssl req -new -key server.key -subj "/CN=ragdocs-vps" -out server.csr
+openssl x509 -req -in server.csr -CA ca.pem -CAkey ca.key -CAcreateserial \
+  -sha256 -days 365 -extfile server.cnf -out server.pem
+
+openssl verify -CAfile ca.pem server.pem
+openssl x509 -in server.pem -noout -subject -issuer -ext basicConstraints,keyUsage</code></pre>
+<span class="cap">Expected, from the last two commands (OpenSSL 3.0)</span>
+<pre class="out"><code>server.pem: OK
+subject=CN = ragdocs-vps
+issuer=CN = ragdocs-ca
+X509v3 Basic Constraints: critical
+    CA:FALSE
+X509v3 Key Usage: critical
+    Digital Signature</code></pre>
+<p>The two <code>.cnf</code> files say what each certificate may be used for: the CA may sign certificates, the server's may only sign requests. The user guide's section on <a href="https://docs.aws.amazon.com/rolesanywhere/latest/userguide/trust-model.html">signature validation</a> lists what Roles Anywhere requires of a certificate; if AWS rejects yours, compare it with that list. <code>ca.key</code> is now the most sensitive file you own for this project. It stays in <code>pki/</code> on your laptop, out of git.</p>
+</li>
+
+<li>
+<p>Create the trust anchor, the role and the profile with a script, so the policy is in your repository. Create <code>scripts/make_server_role.py</code>:</p>
+<pre><code>"""Give the server an identity on AWS: a trust anchor, a role with a narrow policy, and a profile.
+
+    uv run --env-file .env python scripts/make_server_role.py pki/ca.pem
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import boto3
+
+ROLE = "ragdocs-server"
+SERVER_NAME = "ragdocs-vps"  # the CN of the server's certificate
+EMBED_MODEL = "amazon.titan-embed-text-v2:0"
+RERANK_MODEL = "cohere.rerank-v3-5:0"
+
+
+def trust_policy(trust_anchor_arn: str) -&gt; dict:
+    """Who may assume the role: Roles Anywhere, for our trust anchor, for one certificate name."""
+    return {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Principal": {"Service": "rolesanywhere.amazonaws.com"},
+                "Action": ["sts:AssumeRole", "sts:TagSession", "sts:SetSourceIdentity"],
+                "Condition": {
+                    "ArnEquals": {"aws:SourceArn": trust_anchor_arn},
+                    "StringEquals": {"aws:PrincipalTag/x509Subject/CN": SERVER_NAME},
+                },
+            }
+        ],
+    }
+
+
+def model_arns(model_id: str, account: str, region: str) -&gt; list[str]:
+    """The resources one model id stands for. An id like us.amazon.nova-micro-v1:0 is an inference profile."""
+    prefix, _, rest = model_id.partition(".")
+    if prefix in {"us", "eu", "apac", "global"}:
+        return [
+            f"arn:aws:bedrock:{region}:{account}:inference-profile/{model_id}",
+            f"arn:aws:bedrock:*::foundation-model/{rest}",
+        ]
+    return [f"arn:aws:bedrock:{region}::foundation-model/{model_id}"]
+
+
+def server_policy(account: str, region: str, answer_model: str, vector_bucket: str, guardrail_id: str = "") -&gt; dict:
+    """What the role may do: only the calls the two containers make, only on our resources."""
+    models = [
+        *model_arns(answer_model, account, region),
+        *model_arns(EMBED_MODEL, account, region),
+        *model_arns(RERANK_MODEL, account, region),
+    ]
+    statements = [
+        {
+            "Sid": "CallOurModels",
+            "Effect": "Allow",
+            "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"],
+            "Resource": models,
+        },
+        {"Sid": "Rerank", "Effect": "Allow", "Action": "bedrock:Rerank", "Resource": "*"},
+        {
+            "Sid": "SearchOurIndex",
+            "Effect": "Allow",
+            "Action": ["s3vectors:QueryVectors", "s3vectors:GetVectors", "s3vectors:ListVectors"],
+            "Resource": f"arn:aws:s3vectors:{region}:{account}:bucket/{vector_bucket}/index/chunks",
+        },
+        {"Sid": "LogInToTheRegistry", "Effect": "Allow", "Action": "ecr:GetAuthorizationToken", "Resource": "*"},
+        {
+            "Sid": "PullOurImages",
+            "Effect": "Allow",
+            "Action": ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer", "ecr:BatchCheckLayerAvailability"],
+            "Resource": f"arn:aws:ecr:{region}:{account}:repository/ragdocs-*",
+        },
+    ]
+    if guardrail_id:
+        statements.append(
+            {
+                "Sid": "ApplyOurGuardrail",
+                "Effect": "Allow",
+                "Action": "bedrock:ApplyGuardrail",
+                "Resource": f"arn:aws:bedrock:{region}:{account}:guardrail/{guardrail_id}",
+            }
+        )
+    return {"Version": "2012-10-17", "Statement": statements}
+
+
+def main(ca_pem: str, *, sts=None, iam=None, anywhere=None) -&gt; dict[str, str]:
+    region = os.environ["AWS_REGION"]
+    sts = sts or boto3.client("sts", region_name=region)
+    iam = iam or boto3.client("iam")
+    anywhere = anywhere or boto3.client("rolesanywhere", region_name=region)
+
+    account = sts.get_caller_identity()["Account"]
+    anchor = anywhere.create_trust_anchor(
+        name="ragdocs-ca",
+        source={"sourceType": "CERTIFICATE_BUNDLE", "sourceData": {"x509CertificateData": ca_pem}},
+        enabled=True,
+    )["trustAnchor"]["trustAnchorArn"]
+    role = iam.create_role(
+        RoleName=ROLE,
+        AssumeRolePolicyDocument=json.dumps(trust_policy(anchor)),
+        Description="What the ragdocs server may do on AWS.",
+    )["Role"]["Arn"]
+    policy = server_policy(
+        account, region, os.environ["BEDROCK_MODEL_ID"], os.environ["VECTOR_BUCKET"], os.environ.get("GUARDRAIL_ID", "")
+    )
+    iam.put_role_policy(RoleName=ROLE, PolicyName="ragdocs-server", PolicyDocument=json.dumps(policy))
+    profile = anywhere.create_profile(name=ROLE, roleArns=[role], enabled=True)["profile"]["profileArn"]
+
+    arns = {"TRUST_ANCHOR_ARN": anchor, "PROFILE_ARN": profile, "ROLE_ARN": role}
+    for name, arn in arns.items():
+        print(f"{name}={arn}")
+    return arns
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).read_text(encoding="utf-8"))</code></pre>
+<p>Read <code>trust_policy</code> twice. Its condition says: only for <em>our</em> trust anchor, and only for a certificate whose name is <code>ragdocs-vps</code>. The getting-started guide warns that without a condition, any valid certificate from your CA could assume the role. <code>server_policy</code> has no <code>PutVectors</code>, no delete, and no access to the raw documents bucket: the server answers questions, it does not ingest.</p>
+</li>
+
+<li>
+<p>Test the script without AWS. Create <code>tests/test_server_role.py</code>:</p>
+<pre><code>import json
+
+import boto3
+from botocore.stub import ANY, Stubber
+
+from scripts.make_server_role import main, model_arns, server_policy, trust_policy
+
+ACCOUNT, REGION = "111122223333", "us-east-1"
+ANCHOR = f"arn:aws:rolesanywhere:{REGION}:{ACCOUNT}:trust-anchor/11111111-2222-3333-4444-555555555555"
+PROFILE = f"arn:aws:rolesanywhere:{REGION}:{ACCOUNT}:profile/66666666-7777-8888-9999-000000000000"
+ROLE = f"arn:aws:iam::{ACCOUNT}:role/ragdocs-server"
+
+
+def actions(policy: dict) -&gt; set[str]:
+    found = set()
+    for statement in policy["Statement"]:
+        listed = statement["Action"]
+        found.update([listed] if isinstance(listed, str) else listed)
+    return found
+
+
+def test_an_inference_profile_needs_two_resources():
+    assert model_arns("amazon.titan-embed-text-v2:0", ACCOUNT, REGION) == [
+        "arn:aws:bedrock:us-east-1::foundation-model/amazon.titan-embed-text-v2:0"
+    ]
+    assert model_arns("us.amazon.nova-micro-v1:0", ACCOUNT, REGION) == [
+        "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.amazon.nova-micro-v1:0",
+        "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
+    ]
+
+
+def test_the_policy_allows_what_the_containers_call_and_nothing_broad():
+    policy = server_policy(ACCOUNT, REGION, "us.amazon.nova-micro-v1:0", "ragdocs-vectors-1", "gr1234567890")
+    allowed = actions(policy)
+    assert {"bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "s3vectors:QueryVectors"} &lt;= allowed
+    assert not any("*" in action for action in allowed), "no wildcard actions"
+    assert "s3vectors:PutVectors" not in allowed and "s3vectors:DeleteIndex" not in allowed
+    assert all(statement["Effect"] == "Allow" for statement in policy["Statement"])
+
+
+def test_the_trust_policy_names_one_anchor_and_one_certificate():
+    statement = trust_policy(ANCHOR)["Statement"][0]
+    assert statement["Principal"] == {"Service": "rolesanywhere.amazonaws.com"}
+    assert statement["Condition"]["ArnEquals"] == {"aws:SourceArn": ANCHOR}
+    assert statement["Condition"]["StringEquals"] == {"aws:PrincipalTag/x509Subject/CN": "ragdocs-vps"}
+
+
+def client(service: str):
+    return boto3.client(service, region_name=REGION, aws_access_key_id="test", aws_secret_access_key="test")
+
+
+def test_main_makes_the_four_calls_in_order(monkeypatch, capsys):
+    monkeypatch.setenv("AWS_REGION", REGION)
+    monkeypatch.setenv("BEDROCK_MODEL_ID", "us.amazon.nova-micro-v1:0")
+    monkeypatch.setenv("VECTOR_BUCKET", "ragdocs-vectors-1")
+    monkeypatch.delenv("GUARDRAIL_ID", raising=False)
+    sts, iam, anywhere = client("sts"), client("iam"), client("rolesanywhere")
+    with Stubber(sts) as s, Stubber(iam) as i, Stubber(anywhere) as a:
+        s.add_response("get_caller_identity", {"Account": ACCOUNT, "Arn": "arn:aws:iam::111122223333:user/me", "UserId": "AIDAEXAMPLE"})
+        a.add_response(
+            "create_trust_anchor",
+            {"trustAnchor": {"trustAnchorArn": ANCHOR}},
+            {"name": "ragdocs-ca", "enabled": True,
+             "source": {"sourceType": "CERTIFICATE_BUNDLE", "sourceData": {"x509CertificateData": "PEM"}}},
+        )
+        i.add_response(
+            "create_role",
+            {"Role": {"Path": "/", "RoleName": "ragdocs-server", "RoleId": "AROAEXAMPLEEXAMPLE", "Arn": ROLE, "CreateDate": "2026-01-01T00:00:00Z"}},
+            {"RoleName": "ragdocs-server", "AssumeRolePolicyDocument": json.dumps(trust_policy(ANCHOR)), "Description": ANY},
+        )
+        i.add_response("put_role_policy", {}, {"RoleName": "ragdocs-server", "PolicyName": "ragdocs-server", "PolicyDocument": ANY})
+        a.add_response("create_profile", {"profile": {"profileArn": PROFILE}}, {"name": "ragdocs-server", "roleArns": [ROLE], "enabled": True})
+        arns = main("PEM", sts=sts, iam=iam, anywhere=anywhere)
+    assert arns == {"TRUST_ANCHOR_ARN": ANCHOR, "PROFILE_ARN": PROFILE, "ROLE_ARN": ROLE}
+    assert capsys.readouterr().out.splitlines()[2] == f"ROLE_ARN={ROLE}"</code></pre>
+<pre><code>uv run pytest -q tests/test_server_role.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>4 passed in 0.14s</code></pre>
+<p><code>&lt;=</code> between two sets means "is a subset of". <code>ANY</code> tells the Stubber not to compare that one argument. <code>capsys</code> is a pytest fixture that captures what was printed.</p>
+</li>
+
+<li>
+<p>Run it for real, once:</p>
+<pre><code>uv run --env-file .env python scripts/make_server_role.py pki/ca.pem</code></pre>
+<p>I could not run this. It should print three lines, <code>TRUST_ANCHOR_ARN=</code>, <code>PROFILE_ARN=</code> and <code>ROLE_ARN=</code>. Keep them. If it stops halfway, delete what it made in the console (IAM, <em>Roles</em>; IAM, <em>Roles Anywhere</em>) before running it again, because the names must be unique.</p>
+</li>
+
+<li>
+<p>Prove it on your laptop before touching the server. Download <code>aws_signing_helper</code> for your machine from the <a href="https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html">credential helper page</a>, make it executable, and add a profile to <code>~/.aws/config</code> with your three ARNs and full paths:</p>
+<pre><code>[profile ragdocs-server]
+credential_process = /full/path/aws_signing_helper credential-process --certificate /full/path/pki/server.pem --private-key /full/path/pki/server.key --trust-anchor-arn TRUST_ANCHOR_ARN --profile-arn PROFILE_ARN --role-arn ROLE_ARN
+region = us-east-1</code></pre>
+<pre><code>aws sts get-caller-identity --profile ragdocs-server
+AWS_PROFILE=ragdocs-server uv run --env-file .env python -c '
+from ragdocs.embedder import embed
+print(len(embed(["hello"])[0]))'</code></pre>
+<p>Not run here. The first command should print an <code>Arn</code> that contains <code>assumed-role/ragdocs-server/</code>, not your user. The second should print <code>256</code>. If the second fails with <code>AccessDenied</code>, read the message: it names an action and a resource. Add exactly that to <code>server_policy</code>, update the role with <code>aws iam put-role-policy</code> or the console, and try again. Expect to do this once or twice; I wrote the resource names from the documentation and could not test them, and tell me which lines you had to change.</p>
+</li>
+
+<li>
+<p>Move to the server. It needs Docker, the AWS CLI, the helper for its own processor type, and four files in one folder that the containers' user can read:</p>
+<pre><code># on the server
+sudo mkdir -p /etc/ragdocs
+
+# from your laptop: the certificate and its key, never ca.key
+scp pki/server.pem pki/server.key you@your-server:/tmp/
+
+# on the server
+sudo mv /tmp/server.pem /tmp/server.key /path/to/aws_signing_helper /etc/ragdocs/
+sudo chown -R 10001 /etc/ragdocs &amp;&amp; sudo chmod 500 /etc/ragdocs/aws_signing_helper
+sudo chmod 400 /etc/ragdocs/server.key</code></pre>
+<p>Create <code>/etc/ragdocs/config</code> with the same profile as in step 5, with every path beginning <code>/etc/ragdocs/</code>. User 10001 is the user your images run as since lesson 21.</p>
+</li>
+
+<li>
+<p>Pull the images with the role and start the stack. On the server, create a folder with your <code>.env</code> (no AWS keys in it) and this <code>docker-compose.yml</code>:</p>
+<pre><code>services:
+  fastpath:
+    image: ${REGISTRY}/ragdocs-fastpath:v1
+    env_file: .env
+    environment:
+      AWS_CONFIG_FILE: /etc/ragdocs/config
+      AWS_PROFILE: ragdocs-server
+    volumes:
+      - /etc/ragdocs:/etc/ragdocs:ro
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8001/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  api:
+    image: ${REGISTRY}/ragdocs-api:v1
+    env_file: .env
+    environment:
+      AWS_CONFIG_FILE: /etc/ragdocs/config
+      AWS_PROFILE: ragdocs-server
+      EMBED_URL: http://fastpath:8001
+      RERANK_URL: http://fastpath:8001
+    volumes:
+      - /etc/ragdocs:/etc/ragdocs:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      fastpath:
+        condition: service_healthy</code></pre>
+<pre><code>export AWS_CONFIG_FILE=/etc/ragdocs/config AWS_PROFILE=ragdocs-server
+export REGISTRY=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.us-east-1.amazonaws.com
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $REGISTRY
+docker compose up -d
+curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": "one of your golden questions"}'</code></pre>
+<p>Not run here. Three details. The folder is mounted read-only (<code>:ro</code>), so a compromised container cannot replace the helper. The API listens on <code>127.0.0.1</code> only, so it is not on the internet until you put your reverse proxy in front of it. And fastpath publishes no port at all: only the API can reach it. If your <code>.env</code> has <code>ASK_MODE</code> and the other settings from your laptop, the answer should be the one you get at home.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>What stops someone who has your CA's <em>public</em> certificate, which is not a secret, from making their own certificate named <code>ragdocs-vps</code>? Try it. Make a second CA and sign the same request with it:</p>
+
+<pre><code>openssl ecparam -genkey -name prime256v1 -noout -out other.key
+openssl req -new -x509 -key other.key -sha256 -days 10 -subj "/CN=someone-else" -out other.pem
+openssl x509 -req -in server.csr -CA other.pem -CAkey other.key -CAcreateserial \
+  -sha256 -days 365 -extfile server.cnf -out forged.pem
+openssl verify -CAfile ca.pem forged.pem</code></pre>
+
+<details>
+<summary>Compare</summary>
+<pre class="out"><code>CN = ragdocs-vps
+error 20 at 0 depth lookup: unable to get local issuer certificate
+error forged.pem: verification failed</code></pre>
+<p>The forged certificate carries the right name and is rejected, because its signature was not made with <em>your</em> CA's private key. Everything rests on <code>ca.key</code> staying secret. That is why it never leaves your laptop, and why the server holds only a key that can be replaced: if the server is ever compromised, you delete the profile or disable the trust anchor, issue a new certificate, and the old one is worthless. Delete <code>other.*</code> and <code>forged.pem</code>.</p>
+</details>
+
+<h2>Predict, then run</h2>
+
+<p>Open <code>server_policy</code> and remove <code>"bedrock:InvokeModelWithResponseStream"</code> from the first statement. Do not apply it yet. <strong>Predict</strong> what each of <code>/ask</code> and <code>/ask/stream</code> does on the server afterwards, then apply the change to the role and try both.</p>
+
+<details>
+<summary>Compare</summary>
+<p><code>/ask</code> keeps working: it calls Converse, which needs <code>bedrock:InvokeModel</code>, and that is still allowed. <code>/ask/stream</code> fails with an <code>AccessDeniedException</code> that names <code>bedrock:InvokeModelWithResponseStream</code>, as <a href="0047-stream-the-answer.html">lesson 47</a> said it would: nothing matches, so rule three of the evaluation applies. I could not run this; tell me the exact message you get. Put the action back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>Which file must never be copied to the server?</p>
+    <button>The server's public certificate, <code>server.pem</code></button>
+    <button>The CA private key, <code>ca.key</code></button>
+    <button>The server private key, <code>server.key</code></button>
+    <button>The CA's public certificate, <code>ca.pem</code></button>
+    <p class="explain">Whoever holds <code>ca.key</code> can sign a certificate with any name, and your trust anchor would accept it. The server needs its own certificate and key to prove who it is, and the CA certificate is public. The CA key is used once, on your laptop, to sign.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>A request matches one <code>Allow</code> statement and one <code>Deny</code> statement. What does IAM decide?</p>
+    <button>Allowed, since Allow came first</button>
+    <button>Allowed, since both statements matched</button>
+    <button>Denied, since nothing is default</button>
+    <button>Denied, since Deny always wins</button>
+    <p class="explain">An explicit deny overrides any allow, whatever the order of the statements. The default deny in the third option applies only when nothing matched at all. This is the first of the three evaluation rules, and it is a favourite exam question.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why is <code>credential_process</code> safer than an access key in <code>.env</code>?</p>
+    <button>Its credentials expire within hours</button>
+    <button>Its credentials are never sent</button>
+    <button>It needs no secret anywhere</button>
+    <button>It encrypts every model request</button>
+    <p class="explain">The helper returns temporary credentials that stop working after the session ends, and the SDK fetches new ones by itself. A secret still exists, the server's private key, but it can only be used through your trust anchor, for one role, and you can revoke it. An IAM user's access key works for ever, from anywhere.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 21: why does the server need the role to include ECR permissions?</p>
+    <button>To push the images it builds</button>
+    <button>To scan images for known flaws</button>
+    <button>To pull your two private images</button>
+    <button>To store the request logs there</button>
+    <p class="explain">Retrieval from <a href="0021-ship-with-docker-compose.html">lesson 21</a>: you pushed both images to private ECR repositories from your laptop. The server only pulls them, so the policy has the token action and three read actions, and nothing that can write to the registry.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Put your reverse proxy in front of port 8000 with HTTPS. On a Dokploy server, that is a domain pointed at the service. Turn response buffering off for <code>/ask/stream</code>, or the stream arrives in one piece.</li>
+  <li>An open <code>/ask</code> spends your money for anyone who finds it. Add one protection before you share the address: a shared secret header checked by a FastAPI dependency, and a limit on requests per minute in the proxy. Then confirm the budget alert from lesson 1 is still on.</li>
+  <li>Check the claim of this lesson: on the server, run <code>grep -r AKIA / 2&gt;/dev/null | head</code> and look in <code>.env</code> and <code>docker inspect</code>. There should be no long-lived key. (Temporary access key ids begin with <code>ASIA</code>, long-lived ones with <code>AKIA</code>.)</li>
+  <li>Write the "Deploy" section of the README: the three objects, the one script, where the certificate lives, how to revoke it, and how to rotate it before the 365 days run out. Put the rotation date in your calendar.</li>
+  <li>Open CloudTrail's <em>Event history</em> in the console and look for events made by the server's role, for example the ECR login. Note how the identity is shown; you will read such records again in week 8.</li>
+  <li><strong>Done when:</strong> the service answers at your own HTTPS address, <code>get-caller-identity</code> on the server shows the assumed role, and the README says how to revoke the server's access in one step.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The <a href="https://docs.aws.amazon.com/rolesanywhere/latest/userguide/getting-started.html">getting started page</a> of the IAM Roles Anywhere user guide shows the same three objects in the console, which is worth clicking through once so the names stick. Then read <a href="https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_evaluation-logic.html">policy evaluation logic</a> as far as the first flow chart.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Paste any <code>AccessDenied</code> message you get, whole, and we will read it together: it always says which action on which resource was missing. Next, on day 30, is <a href="0022-numbers-for-the-readme.html">lesson 22: numbers for the README</a>.</p>
+  <p><button class="mark-done" data-lesson="0044">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>
