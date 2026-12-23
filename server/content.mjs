@@ -87,5 +87,11 @@ export function loadAll() {
       cert.domains.push(d);
     }
   }
+  // Study guides: one file per exam, mapping each exam-guide task to course sections and extra reading.
+  cert.study = [];
+  const studyDir = path.join(certDir, "study");
+  if (existsSync(studyDir)) {
+    for (const f of readdirSync(studyDir).filter((f) => f.endsWith(".json")).sort()) cert.study.push(JSON.parse(read(path.join(studyDir, f))));
+  }
   return { programme, lessons, order, cert };
 }

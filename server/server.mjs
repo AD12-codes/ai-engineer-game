@@ -284,6 +284,12 @@ async function api(req, res, url) {
   }
 
   if (seg[0] === "cert") {
+    if (GET && seg[1] === "study") {
+      if (!seg[2]) return send(res, 200, { guides: content.cert.study.map((g) => ({ slug: g.slug, code: g.code, name: g.name })) });
+      const guide = content.cert.study.find((g) => g.slug === seg[2]);
+      if (!guide) bad("No study guide with that name");
+      return send(res, 200, { guide });
+    }
     if (GET && seg[1] === "practice") {
       const n = Math.max(1, Math.min(30, Number(url.searchParams.get("n")) || 10));
       return send(res, 200, { questions: certPick(Number(url.searchParams.get("domain")) || 0, n) });
