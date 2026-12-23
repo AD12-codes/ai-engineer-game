@@ -134,7 +134,7 @@ if __name__ == "__main__":
     main()</code></pre>
 <p>The blocked message is your abstain sentence, so a blocked answer reads the same as any other abstention. <code>ANONYMIZE</code> replaces a detected value with its type in braces. A threshold of 0.7 for grounding is the example value from the documentation; you will tune it with data later today.</p>
 <pre><code>uv run --env-file .env python scripts/make_guardrail.py</code></pre>
-<p>I could not run this against AWS. It should print two lines, <code>GUARDRAIL_ID=...</code> and <code>GUARDRAIL_VERSION=1</code>. Add both to <code>.env</code>. If it fails with a validation error, paste it to me: the request shape is checked by the test in step 3, but the service has rules a shape check cannot see.</p>
+<p>This ran against a real account on 23 December 2026 and printed two lines, <code>GUARDRAIL_ID=...</code> with a twelve-character id and <code>GUARDRAIL_VERSION=1</code>. Add both to <code>.env</code>. If it fails with a validation error, paste it to me: the request shape is checked by the test in step 3, but the service has rules a shape check cannot see.</p>
 </li>
 
 <li>
@@ -180,7 +180,7 @@ def check_answer(question: str, sources: list[str], answer: str, *, client=None)
 <p><strong>Your turn.</strong> Write <code>read_verdict(answer: str, response: dict) -&gt; Verdict</code>. The response has this shape, with most fields left out:</p>
 <pre><code>{
   "action": "GUARDRAIL_INTERVENED",          # or "NONE"
-  "outputs": [{"text": "..."}],              # what to show instead, when it intervened
+  "outputs": [{"text": "..."}],              # what to show instead, when it intervened: the last entry
   "assessments": [{
     "contextualGroundingPolicy": {"filters": [
       {"type": "GROUNDING", "threshold": 0.7, "score": 0.12, "action": "BLOCKED"},
@@ -214,7 +214,7 @@ def check_answer(question: str, sources: list[str], answer: str, *, client=None)
                 masked.append(entity["type"])
             blocked = blocked or entity["action"] == "BLOCKED"
     intervened = response["action"] == "GUARDRAIL_INTERVENED"
-    text = response["outputs"][0]["text"] if intervened and response["outputs"] else answer
+    text = response["outputs"][-1]["text"] if intervened and response["outputs"] else answer
     return Verdict(
         blocked=blocked,
         text=text,
@@ -272,9 +272,10 @@ def test_an_unsupported_answer_is_blocked():
 
 def test_a_masked_answer_is_not_blocked():
     pii = [{"match": "help@example.com", "type": "EMAIL", "action": "ANONYMIZED"}]
-    verdict = read_verdict(
-        "Write to help@example.com.", response("GUARDRAIL_INTERVENED", "Write to {EMAIL}.", 0.88, "NONE", pii)
-    )
+    masked = response("GUARDRAIL_INTERVENED", "Write to {EMAIL}.", 0.88, "NONE", pii)
+    # When it masks, the real guardrail returns one output per block sent: source and question come back empty.
+    masked["outputs"] = [{"text": ""}, {"text": ""}, {"text": "Write to {EMAIL}."}]
+    verdict = read_verdict("Write to help@example.com.", masked)
     assert not verdict.blocked and verdict.text == "Write to {EMAIL}." and verdict.masked == ["EMAIL"]
 
 
@@ -397,7 +398,11 @@ source = ["The limit for a single mobile transfer is 100000 rupees."]
 question = "What is the mobile transfer limit?"
 print(check_answer(question, source, "A single mobile transfer is limited to 100000 rupees."))
 print(check_answer(question, source, "A single mobile transfer is limited to 900000 rupees."))'</code></pre>
-<p>I could not run this. You should get two <code>Verdict</code> lines: the first with <code>blocked=False</code> and a high grounding score, the second with <code>blocked=True</code>, a low one, and your abstain sentence as the text. Paste me both lines; the actual scores are what make this lesson real, and I will put yours here.</p>
+<span class="cap">Expected (real run, 23 December 2026; your scores may differ a little)</span>
+<pre class="out"><code>Verdict(blocked=False, text='A single mobile transfer is limited to 100000 rupees.', grounding=1.0, relevance=1.0, masked=[])
+Verdict(blocked=True, text="I don't know based on the provided documents.", grounding=0.31, relevance=0.7, masked=[])</code></pre>
+<p>Each call took about 0.6 seconds. Look at the second line: the false answer is still <em>relevant</em> to the question (0.7), it is only not <em>grounded</em> in the source (0.31, under your 0.7 threshold). Those are the two different questions the two scores answer.</p>
+<p>The real run also taught me two things the shape check could not. First, when the guardrail masks instead of blocking, <code>outputs</code> has one entry for each block you sent, and the entries for the source and the question are empty strings; the answer is the <em>last</em> one. My first version read <code>outputs[0]</code> and returned an empty answer, which is why <code>read_verdict</code> above takes <code>[-1]</code> and the masking test builds three outputs. Second, an email address or phone number that is <em>not</em> in the sources makes the whole answer ungrounded (a score of 0.02 in the run), so it is blocked before masking matters. You only see a masked answer when the contact detail is in the sources too.</p>
 </li>
 
 </ol>

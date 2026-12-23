@@ -46,12 +46,15 @@ def test_a_blocked_grounding_filter_blocks():
 def test_masking_is_an_intervention_but_not_a_block():
     """An ANONYMIZED email changes the text and fills masked, and blocked stays False."""
     response = {
-        "action": "GUARDRAIL_INTERVENED", "outputs": [{"text": "Write to {EMAIL} or {PHONE}."}],
+        "action": "GUARDRAIL_INTERVENED",
+        "outputs": [{"text": ""}, {"text": ""}, {"text": "Write to {EMAIL} or {PHONE}."}],
         "assessments": [{**grounding(0.88), **pii(("EMAIL", "ANONYMIZED"), ("PHONE", "ANONYMIZED"))}],
     }
     got = read_verdict("Write to help@example.com or 555 0100.", response)
     assert got.blocked is False, "masking must not count as blocked; work blocked out from the individual actions"
-    assert got.text == "Write to {EMAIL} or {PHONE}.", f"expected the masked text, got {got.text!r}"
+    assert got.text == "Write to {EMAIL} or {PHONE}.", (
+        f"expected the masked text, which is the last output (the first two belong to the source and the question), got {got.text!r}"
+    )
     assert got.masked == ["EMAIL", "PHONE"], f"expected ['EMAIL', 'PHONE'], got {got.masked!r}"
 
 

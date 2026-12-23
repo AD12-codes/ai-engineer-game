@@ -68,7 +68,7 @@
 
 <h2>Build it</h2>
 
-<p>How far this was checked. The request and response handling below is verified against the Bedrock service definition that ships inside botocore (step 3), and the pipeline is tested with a fake model. On 23 December 2026 <code>llm.py</code> also ran unchanged against Bedrock with boto3 1.45.7 and Amazon Nova Micro: <code>generate</code> came back with an <code>LLMResult</code> holding the text and both token counts. The live calls in steps 1 and 4 go through your index as well and are still unverified, so they have no pasted output.</p>
+<p>How far this was checked. The request and response handling below is verified against the Bedrock service definition that ships inside botocore (step 3), and the pipeline is tested with a fake model. On 23 December 2026 <code>llm.py</code> also ran unchanged against Bedrock with boto3 1.45.7 and Amazon Nova Micro: <code>generate</code> came back with an <code>LLMResult</code> holding the text and both token counts. The same day, an app assembled from the code in lessons 7 to 12 answered <code>/ask</code> from a three-document index in S3 Vectors: one sentence ending in <code>[1]</code>, one citation, <code>"abstained": false</code>, 505 input tokens and 22 output tokens, in about two seconds. A question the documents do not answer came back as the abstain sentence with <code>"abstained": true</code>. Steps 1 and 4 have no pasted output because yours depends on your documents.</p>
 
 <ol class="steps">
 

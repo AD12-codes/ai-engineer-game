@@ -16,7 +16,7 @@
       "hints": [
         "`read_verdict`: loop `for assessment in response[\"assessments\"]`, and inside it loop over `assessment.get(\"contextualGroundingPolicy\", {}).get(\"filters\", [])`. Store each score in a dict under its `type`, and keep a `blocked` flag that turns true when an action is `\"BLOCKED\"`.",
         "Do the same for `assessment.get(\"sensitiveInformationPolicy\", {}).get(\"piiEntities\", [])`: append the `type` to `masked` when the action is `\"ANONYMIZED\"`, and set `blocked` when it is `\"BLOCKED\"`. Do not derive `blocked` from the top-level `action`.",
-        "The text is `response[\"outputs\"][0][\"text\"] if intervened and response[\"outputs\"] else answer`. `apply_guard` starts with `if guard is None or response[\"abstained\"]: return response`, then calls the guard once and branches on `verdict.blocked`."
+        "The text is `response[\"outputs\"][-1][\"text\"] if intervened and response[\"outputs\"] else answer`. `apply_guard` starts with `if guard is None or response[\"abstained\"]: return response`, then calls the guard once and branches on `verdict.blocked`."
       ]
     }
   ],

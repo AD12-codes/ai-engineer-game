@@ -109,7 +109,7 @@ for chunk in speak("Hi"):
 
 <h2>Build it</h2>
 
-<p>Versions used: Python 3.14, fastapi 0.168.3, uvicorn 0.58.0, pydantic 2.14.4, and for the two speech files boto3 1.45.7 on Python 3.13. Everything marked Expected is pasted from a real run. I have no AWS account where this was written and no microphone, so each step says how far it was checked.</p>
+<p>Versions used: Python 3.14, fastapi 0.168.3, uvicorn 0.58.0, pydantic 2.14.4, and for the two speech files boto3 1.45.7 on Python 3.13. Everything marked Expected is pasted from a real run. The two speech files were run against Amazon Transcribe and Amazon Polly on 23 December 2026. The page was never tried with a human voice and a loudspeaker, so each step says how far it was checked.</p>
 
 <ol class="steps">
 
@@ -248,7 +248,7 @@ def transcribe(pcm: bytes) -&gt; Transcript:
     text = response["TranscriptResponse"]["Results"]["Transcript"]
     return Transcript(text=text.strip(), seconds=seconds)</code></pre>
 <p>The early return matters twice. A quarter of a second is a click, not a sentence. And Transcribe rejects audio under half a second, so without the check a cough would become an error on the page.</p>
-<p>How far this was checked: with botocore's <code>Stubber</code>, which validates the request against the real service model, the call was accepted with these two parameters and the transcript was read from <code>TranscriptResponse.Results.Transcript</code>. I then sent one real request with invalid credentials, and Amazon Transcribe answered <code>UnrecognizedClientException</code> for the <code>TranscribeAudio</code> operation, so the request reaches the right service in the right Region. It has not transcribed speech. If the first real call fails, paste me the message.</p>
+<p>How far this was checked: with botocore's <code>Stubber</code>, which validates the request against the real service model, the call was accepted with these two parameters and the transcript was read from <code>TranscriptResponse.Results.Transcript</code>. I then sent one real request with invalid credentials, and Amazon Transcribe answered <code>UnrecognizedClientException</code> for the <code>TranscribeAudio</code> operation, so the request reaches the right service in the right Region. Then, on 23 December 2026, the file ran unchanged against the real service. Polly was asked to say "Three tasks are open, and one of them is due tomorrow.", and Transcribe heard "3 tasks are open and 1 of them is due tomorrow." in 2.0 seconds for 3.1 seconds of audio. Look at what changed: numbers come back as digits and the comma is gone. Never compare a transcript with an expected sentence character for character; compare what it means, or lower-case it and look for the words you need.</p>
 </li>
 
 <li>
@@ -352,7 +352,7 @@ def test_whole_samples_never_splits_a_sample():
 <p>Expected:</p>
 <pre><code>....                                                                     [100%]
 4 passed in 0.30s</code></pre>
-<p>How far this was checked: those four tests are a real run. <code>Stubber</code> accepted the <code>synthesize_speech</code> request with these five parameters, and one real request with invalid credentials was refused by Amazon Polly itself with <code>UnrecognizedClientException</code> for <code>SynthesizeSpeech</code>. No speech has been generated, so the voice and engine names in <code>.env</code> are from the reference page, not from my ears.</p>
+<p>How far this was checked: those four tests are a real run. <code>Stubber</code> accepted the <code>synthesize_speech</code> request with these five parameters, and one real request with invalid credentials was refused by Amazon Polly itself with <code>UnrecognizedClientException</code> for <code>SynthesizeSpeech</code>. On 23 December 2026 the file then ran unchanged against Polly with <code>Joanna</code> and <code>neural</code>: 3.1 seconds of speech arrived as 32 chunks, the first after about 1.2 seconds. I did not listen to it; Transcribe did, in the check described above.</p>
 </li>
 
 <li>

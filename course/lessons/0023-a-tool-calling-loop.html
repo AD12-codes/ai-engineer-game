@@ -264,7 +264,7 @@ roles sent on call 2: ['user', 'assistant', 'user']</code></pre>
 <p>Now the real model. Export <code>AWS_REGION</code> and <code>BEDROCK_MODEL_ID</code> as you did for ragdocs (use a model that supports tool use; the Bedrock console's model catalog says which do), then in <code>uv run python</code>:</p>
 <pre><code>from nod.agent import run_loop
 print(run_loop("How often do banks have to update KYC for high risk customers?"))</code></pre>
-<p>I could not run this step (no AWS access where these lessons were written); the request and response shapes were checked against botocore's description of the API only. You should see "model wants" lines with a query the model wrote itself, then an answer citing your documents. A <code>ValidationException</code> names the field that is wrong.</p>
+<p>This ran against Bedrock on 23 December 2026 with Amazon Nova Micro, and with a stand-in for <code>/search</code> over a three-document test index. The first line was <code>model wants: rag_search({'query': 'KYC update frequency for high risk customers banks'})</code>, a query the model wrote itself; the test documents had nothing on KYC, and the model said it could not answer. With a question they did cover, it called the tool and answered from both sources. You should see the same on yours, with an answer citing your documents. One thing that run showed: Nova Micro writes <code>&lt;thinking&gt;…&lt;/thinking&gt;</code> into its reply text when tools are on offer. If your model does, remove it before you show the answer (and before lesson 29 speaks it): <code>re.sub(r"&lt;thinking&gt;.*?&lt;/thinking&gt;", "", text, flags=re.S).strip()</code>. A <code>ValidationException</code> names the field that is wrong.</p>
 </li>
 
 </ol>

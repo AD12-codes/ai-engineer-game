@@ -26,7 +26,7 @@ def read_verdict(answer: str, response: dict) -> Verdict:
                 masked.append(entity["type"])
             blocked = blocked or entity["action"] == "BLOCKED"
     intervened = response["action"] == "GUARDRAIL_INTERVENED"
-    text = response["outputs"][0]["text"] if intervened and response["outputs"] else answer
+    text = response["outputs"][-1]["text"] if intervened and response["outputs"] else answer
     return Verdict(blocked, text, scores.get("GROUNDING"), scores.get("RELEVANCE"), masked)
 
 
