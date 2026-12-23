@@ -4,7 +4,6 @@ from urllib.parse import urlsplit
 
 # The lesson's stack, with one change: the API is published on host port 8080.
 STACK = {
-    "qdrant": {"ports": ["6333:6333"]},
     "fastpath": {"ports": ["8001:8001"]},
     "api": {"ports": ["8080:8000"]},
 }

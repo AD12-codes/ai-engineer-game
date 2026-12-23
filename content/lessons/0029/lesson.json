@@ -90,7 +90,7 @@
       "q": "Your Python code runs in WSL2. Why does the lesson capture the microphone in a browser page on Windows and not in Python?",
       "options": [
         "Python has no way to handle 16-bit audio samples without numpy",
-        "OpenAI only accepts audio that was recorded by a browser",
+        "Amazon Transcribe only accepts audio that was recorded by a browser",
         "A browser records at a higher quality than any Python library can",
         "A microphone is hard to reach from WSL2, while a browser gets it in one call and can open a page served on localhost"
       ],

@@ -14,19 +14,20 @@ mod tests {
         }
     }
 
-    /// A model that fails with a message full of internal detail.
+    /// A backend that fails with a message full of internal detail.
     struct BrokenReranker;
     impl Reranker for BrokenReranker {
         fn rerank(&self, _query: &str, _documents: Vec<String>) -> Result<Vec<f32>, String> {
-            Err("onnx: cannot open /models/secret/path.onnx".to_string())
+            Err("AccessDeniedException: arn:aws:iam::111122223333:role/ragdocs-server is not authorized".to_string())
         }
     }
 
-    /// A model that panics, as a bug inside a library would.
-    struct PanickingReranker;
-    impl Reranker for PanickingReranker {
-        fn rerank(&self, _query: &str, _documents: Vec<String>) -> Result<Vec<f32>, String> {
-            panic!("this panic is part of the test: the model blew up");
+    /// A backend that answers, but far too late.
+    struct SlowReranker;
+    impl Reranker for SlowReranker {
+        fn rerank(&self, _query: &str, documents: Vec<String>) -> Result<Vec<f32>, String> {
+            thread::sleep(Duration::from_millis(1500));
+            Ok(vec![0.5; documents.len()])
         }
     }
 
@@ -51,27 +52,27 @@ mod tests {
     /// Model becomes 500 "model failed": the model's own error text is not sent to the caller.
     #[test]
     fn model_error_is_500_and_hides_the_detail() {
-        let (status, message) = ApiError::Model("onnx: cannot open /models/secret/path.onnx".to_string()).into_response();
-        assert_eq!(status, 500, "a failing model is our fault: 500, not {status}");
+        let (status, message) = ApiError::Model("AccessDeniedException: arn:aws:iam::111122223333:role/ragdocs-server is not authorized".to_string()).into_response();
+        assert_eq!(status, 500, "a failing model is our side: 500, not {status}");
         assert_eq!(message, "model failed", "the response must not carry the internal detail");
     }
 
-    /// Task becomes 500 "internal error".
+    /// Timeout becomes 504 "model timed out": a different status from a model that answered with an error.
     #[test]
-    fn task_error_is_500_internal_error() {
-        let got = ApiError::Task(JoinError("task panicked".to_string())).into_response();
-        assert_eq!(got, (500, "internal error".to_string()));
+    fn timeout_is_504_model_timed_out() {
+        let got = ApiError::Timeout(Elapsed).into_response();
+        assert_eq!(got, (504, "model timed out".to_string()));
     }
 
-    /// The From impl lets `?` turn a JoinError into ApiError::Task.
+    /// The From impl lets `?` turn an Elapsed into ApiError::Timeout.
     #[test]
-    fn question_mark_converts_a_join_error() {
+    fn question_mark_converts_a_timeout() {
         fn fails() -> Result<u32, ApiError> {
-            let joined: Result<u32, JoinError> = Err(JoinError("task panicked".to_string()));
-            let value = joined?;
+            let waited: Result<u32, Elapsed> = Err(Elapsed);
+            let value = waited?;
             Ok(value)
         }
-        assert_eq!(fails(), Err(ApiError::Task(JoinError("task panicked".to_string()))));
+        assert_eq!(fails(), Err(ApiError::Timeout(Elapsed)));
     }
 
     /// The lesson's curl: three scores in the order the documents were sent, about [0, 1, 0.333].
@@ -116,16 +117,22 @@ mod tests {
     fn model_failure_becomes_api_error_model() {
         let state = AppState { reranker: Arc::new(BrokenReranker) };
         let got = rerank(state, request("fee", &["a"]));
-        assert_eq!(got, Err(ApiError::Model("onnx: cannot open /models/secret/path.onnx".to_string())));
+        assert_eq!(got, Err(ApiError::Model("AccessDeniedException: arn:aws:iam::111122223333:role/ragdocs-server is not authorized".to_string())));
     }
 
-    /// A panic in the model becomes ApiError::Task through `?`, and that answers 500.
+    /// A backend that takes longer than UPSTREAM_LIMIT becomes ApiError::Timeout through `?`, and that answers 504.
     #[test]
-    fn panic_becomes_api_error_task() {
-        let state = AppState { reranker: Arc::new(PanickingReranker) };
+    fn a_slow_backend_becomes_a_timeout() {
+        let state = AppState { reranker: Arc::new(SlowReranker) };
+        let started = std::time::Instant::now();
         let got = rerank(state, request("fee", &["a"]));
-        assert_eq!(got, Err(ApiError::Task(JoinError("task panicked".to_string()))));
+        assert_eq!(got, Err(ApiError::Timeout(Elapsed)), "use with_limit(UPSTREAM_LIMIT, ...) and `?` on its result");
+        assert!(
+            started.elapsed() < Duration::from_millis(1000),
+            "the handler waited {:?}: it must give up after UPSTREAM_LIMIT, not wait for the model",
+            started.elapsed()
+        );
         let (status, message) = got.unwrap_err().into_response();
-        assert_eq!((status, message.as_str()), (500, "internal error"));
+        assert_eq!((status, message.as_str()), (504, "model timed out"));
     }
 }

@@ -26,7 +26,7 @@
   <span>Answer</span>
 </div>
 
-<p>Look at the misses from your baseline. Some will be questions that hinge on a rare token. An embedding squeezes a whole chunk into 384 numbers, and one unusual code in it barely moves the vector. A keyword index does the opposite: it knows nothing about meaning and everything about which chunk contains which word. Running both and merging the results is called hybrid search.</p>
+<p>Look at the misses from your baseline. Some will be questions that hinge on a rare token. An embedding squeezes a whole chunk into 256 numbers, and one unusual code in it barely moves the vector. A keyword index does the opposite: it knows nothing about meaning and everything about which chunk contains which word. Running both and merging the results is called hybrid search.</p>
 
 <p><strong>Your win today:</strong> <code>POST /search</code> accepts <code>"mode": "hybrid"</code>, and your eval prints recall@5 and MRR for it next to the vector baseline.</p>
 
@@ -66,7 +66,7 @@ tf["absent"]             # 0</code></pre></div>
 
 <p>A document that both retrievers put near the top beats one that a single retriever put first. That is the behaviour you want: agreement is evidence.</p>
 
-<p class="note"><strong>In production</strong> you would let the database do this: Qdrant can store sparse vectors next to dense ones and fuse the two queries server-side (<a href="https://qdrant.tech/documentation/concepts/hybrid-queries/">Qdrant: Hybrid Queries</a>). You are writing it by hand once, in thirty lines, so that you can explain what that feature does.</p>
+<p class="note"><strong>In production</strong> you would often let the store do this. S3 Vectors can index a text field for keyword search, rank it with BM25 and fuse it with the vector ranking using the same formula you are about to write (<a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors-hybrid-search.html">S3 Vectors: hybrid search</a>), and Amazon OpenSearch does the same at larger scale. You are writing it by hand once, in thirty lines, so that you can explain what those features do and check their numbers against yours.</p>
 
 <h2>Build it</h2>
 
@@ -173,16 +173,18 @@ idf(ombudsman) = 1.540  in 1 of 6 chunks
 </li>
 
 <li>
-<p>BM25 needs every chunk's text. They are already in Qdrant as payloads, so read them back. Add to <code>store.py</code>:</p>
-<pre><code>def all_chunks(client: QdrantClient) -&gt; list[Chunk]:
+<p>BM25 needs every chunk's text. They are already in the vector index as metadata, so read them back. Add to <code>store.py</code>:</p>
+<pre><code>def all_chunks(client) -&gt; list[Chunk]:
     chunks: list[Chunk] = []
-    offset = None
+    token = None
     while True:
-        records, offset = client.scroll(COLLECTION, limit=256, offset=offset, with_payload=True)
-        chunks.extend(Chunk(**record.payload) for record in records)
-        if offset is None:
+        extra = {"nextToken": token} if token else {}
+        page = client.list_vectors(**target(), maxResults=500, returnMetadata=True, **extra)
+        chunks.extend(Chunk(**record["metadata"]) for record in page["vectors"])
+        token = page.get("nextToken")
+        if not token:
             return chunks</code></pre>
-<p><code>scroll</code> returns one page and the offset of the next, or <code>None</code> at the end. This is cursor pagination with a <code>while True</code> loop.</p>
+<p>This is <code>count</code> from <a href="0010-embed-and-store-in-s3-vectors.html">lesson 10</a> with <code>returnMetadata=True</code>: one page at a time, following <code>nextToken</code> until there is none. It reads the whole index over the network, which takes a few seconds for a few thousand chunks, so the pipeline does it once and keeps the result.</p>
 </li>
 
 <li>
@@ -289,7 +291,7 @@ z 0.01587</code></pre>
     <p>Why does RRF use ranks instead of adding the cosine score to the BM25 score?</p>
     <button>Ranks are faster to compute</button>
     <button>Scores are lost after search</button>
-    <button>Qdrant returns no raw scores</button>
+    <button>S3 Vectors returns no scores</button>
     <button>The score scales differ widely</button>
     <p class="explain">Cosine similarity is bounded and BM25 is not, so a raw sum would be dominated by BM25. Positions are comparable across any retrievers.</p>
   </div>

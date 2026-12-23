@@ -20,7 +20,7 @@
   <span>Ingest</span><i>→</i>
   <span class="now">Chunk (Rust)</span><i>→</i>
   <span>Embed</span><i>→</i>
-  <span>Qdrant</span><i>→</i>
+  <span>S3 Vectors</span><i>→</i>
   <span>Search</span><i>→</i>
   <span>Ask</span>
 </div>
@@ -430,7 +430,7 @@ words         13,230,000      444.0     83.9      5.3x</code></pre>
     <button>So every chunk has equal length</button>
     <button>So boundary sentences stay findable whole</button>
     <button>So the embedder runs noticeably faster</button>
-    <button>So Qdrant can deduplicate the chunks</button>
+    <button>So the index can deduplicate chunks</button>
     <p class="explain">Retrieval from <a href="0009-chunk-with-overlap.html">lesson 9</a>: overlap keeps a sentence that straddles a boundary intact in at least one chunk. It is also why <code>tail_chars</code> exists in the port.</p>
   </div>
 

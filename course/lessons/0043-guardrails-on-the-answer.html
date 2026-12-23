@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 43 · A guardrail on the answer</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 43 · Week 3, day 20 · about 40 minutes</div>
+  <h1>A guardrail on the answer</h1>
+  <p class="lede">Your citation rule checks that an answer points at a source. It does not check that the source says what the answer says. Today a managed check reads every accepted answer against its sources before the user sees it, and you find out what that costs.</p>
+</header>
+
+<p class="note"><strong>Why this is lesson 43.</strong> It was added when the course moved onto AWS. It closes week 3 and keeps a number after 41 so that your saved progress stays where it is.</p>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Model reply</span><i>→</i>
+  <span>Your rule: cited or abstain</span><i>→</i>
+  <span class="now">Guardrail: supported? on topic? personal data?</span><i>→</i>
+  <span>Response</span>
+</div>
+
+<p>Since <a href="0012-cite-or-say-i-dont-know.html">lesson 12</a> your service refuses to show an answer without a citation. That rule checks the <em>form</em> of an answer. The model can write <code>The limit is 900000 rupees [1].</code> when source 1 says 100000, and your rule lets it through, because a <code>[1]</code> is there. In <a href="0016-judge-faithfulness.html">lesson 16</a> you measured how often that happens, afterwards, on a golden set. Today a second check reads every accepted answer against its sources before the user sees it.</p>
+
+<p><strong>Your win today:</strong> <code>/ask</code> returns a <code>grounding</code> score, an answer the sources do not support comes back as the abstain sentence, and email addresses and phone numbers in answers are masked.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the sections on Amazon Bedrock Guardrails in both courses, and on responsible AI in the AI Practitioner course. Know the policy types by name for the exams; this lesson uses two of them.</p>
+
+<h2>1. What a guardrail is</h2>
+
+<p>A guardrail is a named set of policies that lives in your AWS account, separate from any model. You can attach it to a model call or call it on its own with any text. The policy types, from the <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-components.html">user guide</a>:</p>
+
+<table>
+<tr><th>Policy</th><th>What it looks for</th></tr>
+<tr><td>Content filters</td><td>hate, insults, sexual content, violence, misconduct, and prompt attacks (jailbreaks and injection)</td></tr>
+<tr><td>Denied topics</td><td>subjects you describe in a sentence and do not want discussed</td></tr>
+<tr><td>Word filters</td><td>exact words and phrases, plus a ready-made profanity list</td></tr>
+<tr><td>Sensitive information filters</td><td>personal data such as emails and card numbers, or your own regular expressions; each is blocked or masked</td></tr>
+<tr><td><strong>Contextual grounding check</strong></td><td>whether an answer is supported by a source and relevant to the question</td></tr>
+<tr><td>Automated reasoning checks</td><td>whether an answer obeys logical rules written from a policy document</td></tr>
+</table>
+
+<p>You will use the grounding check and one sensitive information filter. Prompt attacks come back in <a href="0031-injected-speech-and-a-thumbs-up.html">lesson 31</a>, where an agent reads text you do not control.</p>
+
+<p>A guardrail has a working copy called <code>DRAFT</code> and numbered versions that never change. Your service calls a version by number, so nobody editing the draft in the console can alter what production does.</p>
+
+<h2>2. Grounding and relevance are two scores</h2>
+
+<p>The contextual grounding check returns two numbers between 0 and 1. <strong>Grounding</strong> is how well the source supports the answer. <strong>Relevance</strong> is how well the answer addresses the question. You set a threshold for each, and a score below its threshold blocks the answer (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-contextual-grounding-check.html">Bedrock: contextual grounding check</a>). An answer can be perfectly supported and useless ("The document was issued in 2019"), which is why there are two.</p>
+
+<p>To compute them the guardrail must know which text is which, so you send three pieces, each tagged with a <em>qualifier</em>: <code>grounding_source</code> for the retrieved chunks, <code>query</code> for the question and <code>guard_content</code> for the answer. The documented limits are 100,000 characters of source, 1,000 of query and 5,000 of answer, which five of your chunks fit inside comfortably.</p>
+
+<h2>3. Attach it, or call it yourself</h2>
+
+<p>There are two ways to use a guardrail. You can pass <code>guardrailConfig</code> to <code>converse</code>, and Bedrock applies it to the prompt and the reply. Or you can call <code>ApplyGuardrail</code> on any text, with no model involved. You will use the second, for three reasons. Your own rule runs first, so you only pay the guardrail for answers that survived it. The check stays the same if you ever change the model, even to one that is not on Bedrock. And you get the scores back as data you can log.</p>
+
+<p>The streaming problem from <a href="0047-stream-the-answer.html">lesson 47</a> applies here unchanged. A guardrail attached to a stream either holds text back until it has been checked, or lets it through and reports afterwards. Your <code>done</code> event already says "this is the truth, replace what you showed", so the guardrail's verdict simply becomes part of it.</p>
+
+<h2>4. A dict becomes keyword arguments</h2>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>const settings = { name: "ragdocs-answers", ... };
+
+await client.send(
+  new CreateGuardrailCommand({ ...settings })
+);</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>settings = {"name": "ragdocs-answers", ...}
+
+client.create_guardrail(**settings)
+# the same as create_guardrail(name="ragdocs-answers", ...)</code></pre></div>
+</div>
+
+<p><code>**</code> in a call unpacks a dict into keyword arguments. It lets you build a request in one function, test that function, and send it from another. You have used the other direction since lesson 10, where <code>**settings</code> in a signature collects keyword arguments into a dict.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>Create the guardrail with a script, so that its settings are in your repository and not only in a console. Create <code>scripts/__init__.py</code> (empty) and <code>scripts/make_guardrail.py</code>:</p>
+<pre><code>"""Create the ragdocs guardrail and its first version. Run once.
+
+    uv run --env-file .env python scripts/make_guardrail.py
+"""
+
+import os
+
+import boto3
+
+BLOCKED = "I don't know based on the provided documents."
+
+
+def guardrail_settings() -&gt; dict:
+    return {
+        "name": "ragdocs-answers",
+        "description": "Checks /ask answers against their sources and masks contact details.",
+        "contextualGroundingPolicyConfig": {
+            "filtersConfig": [
+                {"type": "GROUNDING", "threshold": 0.7},
+                {"type": "RELEVANCE", "threshold": 0.5},
+            ]
+        },
+        "sensitiveInformationPolicyConfig": {
+            "piiEntitiesConfig": [
+                {"type": "EMAIL", "action": "ANONYMIZE"},
+                {"type": "PHONE", "action": "ANONYMIZE"},
+            ]
+        },
+        "blockedInputMessaging": BLOCKED,
+        "blockedOutputsMessaging": BLOCKED,
+    }
+
+
+def main(client=None) -&gt; tuple[str, str]:
+    client = client or boto3.client("bedrock", region_name=os.environ["AWS_REGION"])
+    created = client.create_guardrail(**guardrail_settings())
+    version = client.create_guardrail_version(
+        guardrailIdentifier=created["guardrailId"], description="first version"
+    )
+    print(f"GUARDRAIL_ID={created['guardrailId']}")
+    print(f"GUARDRAIL_VERSION={version['version']}")
+    return created["guardrailId"], version["version"]
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<p>The blocked message is your abstain sentence, so a blocked answer reads the same as any other abstention. <code>ANONYMIZE</code> replaces a detected value with its type in braces. A threshold of 0.7 for grounding is the example value from the documentation; you will tune it with data later today.</p>
+<pre><code>uv run --env-file .env python scripts/make_guardrail.py</code></pre>
+<p>This ran against a real account on 23 December 2026 and printed two lines, <code>GUARDRAIL_ID=...</code> with a twelve-character id and <code>GUARDRAIL_VERSION=1</code>. Add both to <code>.env</code>. If it fails with a validation error, paste it to me: the request shape is checked by the test in step 3, but the service has rules a shape check cannot see.</p>
+</li>
+
+<li>
+<p>Create <code>ragdocs/guard.py</code>. The call is given; the reading is yours.</p>
+<pre><code>import os
+from dataclasses import dataclass
+from functools import lru_cache
+
+import boto3
+
+
+@dataclass(frozen=True)
+class Verdict:
+    blocked: bool  # the guardrail refused the answer
+    text: str  # the answer to show: unchanged, masked, or the guardrail's blocked message
+    grounding: float | None  # 0 to 1: how well the sources support the answer
+    relevance: float | None  # 0 to 1: how well the answer addresses the question
+    masked: list[str]  # the kinds of personal data that were masked, such as "EMAIL"
+
+
+@lru_cache(maxsize=1)
+def _client():
+    return boto3.client("bedrock-runtime", region_name=os.environ["AWS_REGION"])
+
+
+# read_verdict goes here
+
+
+def check_answer(question: str, sources: list[str], answer: str, *, client=None) -&gt; Verdict:
+    """Ask the guardrail: is this answer supported by these sources, and does it address the question?"""
+    client = client or _client()
+    response = client.apply_guardrail(
+        guardrailIdentifier=os.environ["GUARDRAIL_ID"],
+        guardrailVersion=os.environ["GUARDRAIL_VERSION"],
+        source="OUTPUT",
+        content=[
+            {"text": {"text": "\n\n".join(sources), "qualifiers": ["grounding_source"]}},
+            {"text": {"text": question, "qualifiers": ["query"]}},
+            {"text": {"text": answer, "qualifiers": ["guard_content"]}},
+        ],
+    )
+    return read_verdict(answer, response)</code></pre>
+<p><strong>Your turn.</strong> Write <code>read_verdict(answer: str, response: dict) -&gt; Verdict</code>. The response has this shape, with most fields left out:</p>
+<pre><code>{
+  "action": "GUARDRAIL_INTERVENED",          # or "NONE"
+  "outputs": [{"text": "..."}],              # what to show instead, when it intervened: the last entry
+  "assessments": [{
+    "contextualGroundingPolicy": {"filters": [
+      {"type": "GROUNDING", "threshold": 0.7, "score": 0.12, "action": "BLOCKED"},
+      {"type": "RELEVANCE", "threshold": 0.5, "score": 0.90, "action": "NONE"}
+    ]},
+    "sensitiveInformationPolicy": {"piiEntities": [
+      {"match": "help@example.com", "type": "EMAIL", "action": "ANONYMIZED"}
+    ]}
+  }]
+}</code></pre>
+<ul>
+  <li><code>grounding</code> and <code>relevance</code> are the two scores, or <code>None</code> when that filter is absent.</li>
+  <li><code>blocked</code> is true when any grounding filter or any personal-data entity has the action <code>BLOCKED</code>.</li>
+  <li><code>masked</code> lists the <code>type</code> of every entity whose action is <code>ANONYMIZED</code>.</li>
+  <li><code>text</code> is the first output's text when the action is <code>GUARDRAIL_INTERVENED</code> and there is an output; otherwise it is the answer you were given.</li>
+  <li>Either policy key may be missing from an assessment.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def read_verdict(answer: str, response: dict) -&gt; Verdict:
+    """Reduce an ApplyGuardrail response to the five things the pipeline needs."""
+    scores: dict[str, float] = {}
+    blocked = False
+    masked: list[str] = []
+    for assessment in response["assessments"]:
+        for check in assessment.get("contextualGroundingPolicy", {}).get("filters", []):
+            scores[check["type"]] = check["score"]
+            blocked = blocked or check["action"] == "BLOCKED"
+        for entity in assessment.get("sensitiveInformationPolicy", {}).get("piiEntities", []):
+            if entity["action"] == "ANONYMIZED":
+                masked.append(entity["type"])
+            blocked = blocked or entity["action"] == "BLOCKED"
+    intervened = response["action"] == "GUARDRAIL_INTERVENED"
+    text = response["outputs"][-1]["text"] if intervened and response["outputs"] else answer
+    return Verdict(
+        blocked=blocked,
+        text=text,
+        grounding=scores.get("GROUNDING"),
+        relevance=scores.get("RELEVANCE"),
+        masked=masked,
+    )</code></pre>
+<p>"Intervened" and "blocked" are not the same thing. Masking an email is an intervention, and the answer is still good. That is why <code>blocked</code> is worked out from the individual actions and not from the top-level one.</p>
+</details>
+</li>
+
+<li>
+<p>Test both files without AWS. Create <code>tests/test_guard.py</code>:</p>
+<pre><code>import boto3
+from botocore.stub import Stubber
+
+from ragdocs.guard import Verdict, check_answer, read_verdict
+from scripts.make_guardrail import BLOCKED, guardrail_settings, main
+
+USAGE = {
+    "topicPolicyUnits": 0, "contentPolicyUnits": 0, "wordPolicyUnits": 0,
+    "sensitiveInformationPolicyUnits": 1, "sensitiveInformationPolicyFreeUnits": 0,
+    "contextualGroundingPolicyUnits": 1,
+}
+
+
+def response(action: str, text: str | None, grounding: float, grounding_action: str, pii: list | None = None) -&gt; dict:
+    assessment = {
+        "contextualGroundingPolicy": {
+            "filters": [
+                {"type": "GROUNDING", "threshold": 0.7, "score": grounding, "action": grounding_action},
+                {"type": "RELEVANCE", "threshold": 0.5, "score": 0.9, "action": "NONE"},
+            ]
+        }
+    }
+    if pii:
+        assessment["sensitiveInformationPolicy"] = {"piiEntities": pii, "regexes": []}
+    outputs = [{"text": text}] if text is not None else []
+    return {"usage": USAGE, "action": action, "outputs": outputs, "assessments": [assessment]}
+
+
+def client(service: str):
+    return boto3.client(service, region_name="us-east-1", aws_access_key_id="test", aws_secret_access_key="test")
+
+
+def test_a_supported_answer_passes_unchanged():
+    verdict = read_verdict("The limit is 100000 rupees.", response("NONE", None, 0.93, "NONE"))
+    assert verdict == Verdict(blocked=False, text="The limit is 100000 rupees.", grounding=0.93, relevance=0.9, masked=[])
+
+
+def test_an_unsupported_answer_is_blocked():
+    verdict = read_verdict("The limit is 900000 rupees.", response("GUARDRAIL_INTERVENED", BLOCKED, 0.12, "BLOCKED"))
+    assert verdict.blocked and verdict.text == BLOCKED and verdict.grounding == 0.12
+
+
+def test_a_masked_answer_is_not_blocked():
+    pii = [{"match": "help@example.com", "type": "EMAIL", "action": "ANONYMIZED"}]
+    masked = response("GUARDRAIL_INTERVENED", "Write to {EMAIL}.", 0.88, "NONE", pii)
+    # When it masks, the real guardrail returns one output per block sent: source and question come back empty.
+    masked["outputs"] = [{"text": ""}, {"text": ""}, {"text": "Write to {EMAIL}."}]
+    verdict = read_verdict("Write to help@example.com.", masked)
+    assert not verdict.blocked and verdict.text == "Write to {EMAIL}." and verdict.masked == ["EMAIL"]
+
+
+def test_check_answer_sends_three_tagged_blocks(monkeypatch):
+    monkeypatch.setenv("GUARDRAIL_ID", "gr1234567890")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "1")
+    runtime = client("bedrock-runtime")
+    expected_request = {
+        "guardrailIdentifier": "gr1234567890",
+        "guardrailVersion": "1",
+        "source": "OUTPUT",
+        "content": [
+            {"text": {"text": "Source one.\n\nSource two.", "qualifiers": ["grounding_source"]}},
+            {"text": {"text": "What is the limit?", "qualifiers": ["query"]}},
+            {"text": {"text": "The limit is 100000 rupees.", "qualifiers": ["guard_content"]}},
+        ],
+    }
+    with Stubber(runtime) as stubber:
+        stubber.add_response("apply_guardrail", response("NONE", None, 0.93, "NONE"), expected_request)
+        verdict = check_answer(
+            "What is the limit?", ["Source one.", "Source two."], "The limit is 100000 rupees.", client=runtime
+        )
+    assert not verdict.blocked and verdict.grounding == 0.93
+
+
+def test_make_guardrail_request_is_valid():
+    control = client("bedrock")
+    with Stubber(control) as stubber:
+        stubber.add_response(
+            "create_guardrail",
+            {"guardrailId": "gr1234567890", "guardrailArn": "arn:aws:bedrock:us-east-1:111122223333:guardrail/gr1234567890",
+             "version": "DRAFT", "createdAt": "2026-01-01T00:00:00Z"},
+            guardrail_settings(),
+        )
+        stubber.add_response(
+            "create_guardrail_version",
+            {"guardrailId": "gr1234567890", "version": "1"},
+            {"guardrailIdentifier": "gr1234567890", "description": "first version"},
+        )
+        assert main(control) == ("gr1234567890", "1")</code></pre>
+<pre><code>uv run pytest -q tests/test_guard.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>5 passed in 0.12s</code></pre>
+<p>The last two tests use the <code>Stubber</code>, so the three tagged blocks you send, the response you read, and the whole <code>create_guardrail</code> request have been checked against the service's own description.</p>
+</li>
+
+<li>
+<p>Wire it into the pipeline as an optional second opinion. In <code>models.py</code>, add one field at the end of <code>AskResponse</code>:</p>
+<pre><code>    grounding: float | None = None  # set when a guardrail checked the answer</code></pre>
+<p>In <code>pipeline.py</code>, import <code>Verdict</code> from <code>ragdocs.guard</code>, add a field to <code>Pipeline</code>, add one method, and pass every checked response through it:</p>
+<pre><code>    guard: Callable[[str, list[str], str], Verdict] | None = None
+
+    def answer(self, question: str, chunks: list[Chunk]) -&gt; AskResponse:
+        result = self.generate(SYSTEM, build_user_prompt(question, chunks)) if chunks else None
+        return self.apply_guard(question, chunks, self.check(result, chunks))
+
+    def apply_guard(self, question: str, chunks: list[Chunk], response: AskResponse) -&gt; AskResponse:
+        """A second opinion, asked only about answers our own rule accepted."""
+        if self.guard is None or response.abstained:
+            return response
+        verdict = self.guard(question, [chunk.text for chunk in chunks], response.answer)
+        response.grounding = verdict.grounding
+        if verdict.blocked:
+            response.answer, response.citations, response.abstained = ABSTAIN, [], True
+        else:
+            response.answer = verdict.text  # the same answer, with personal data masked
+        return response</code></pre>
+<p>In <code>ask_stream</code>, change the line that builds the response in the same way: <code>response = self.apply_guard(question, chunks, self.check(result, chunks))</code>. Then switch it on by environment in <code>api.py</code> (add <code>import os</code> and <code>guard</code> to the import from <code>ragdocs</code>):</p>
+<pre><code>    return Pipeline(
+        client=store.get_client(),
+        guard=guard.check_answer if os.environ.get("GUARDRAIL_ID") else None,
+    )</code></pre>
+<p>Keep whatever other arguments your <code>Pipeline(...)</code> call already has. With no <code>GUARDRAIL_ID</code> set, nothing changes, which keeps every earlier test and the offline scripts working.</p>
+</li>
+
+<li>
+<p>Test the wiring. Add to <code>tests/test_guard.py</code>:</p>
+<pre><code>def fake_guard(verdict: Verdict):
+    calls = []
+
+    def guard(question: str, sources: list[str], answer: str) -&gt; Verdict:
+        calls.append((question, sources, answer))
+        return verdict
+
+    guard.calls = calls
+    return guard
+
+
+def test_pipeline_abstains_when_the_guardrail_blocks(pipeline):
+    pipeline.guard = fake_guard(Verdict(blocked=True, text=BLOCKED, grounding=0.2, relevance=0.9, masked=[]))
+    response = pipeline.ask("What is the mobile transfer limit?")
+    assert response.abstained and response.citations == [] and response.grounding == 0.2
+    question, sources, answer = pipeline.guard.calls[0]
+    assert len(sources) == 5 and "[1]" in answer
+
+
+def test_pipeline_shows_the_masked_text(pipeline):
+    pipeline.guard = fake_guard(Verdict(blocked=False, text="Write to {EMAIL} [1].", grounding=0.9, relevance=0.9, masked=["EMAIL"]))
+    response = pipeline.ask("What is the mobile transfer limit?")
+    assert not response.abstained and response.answer == "Write to {EMAIL} [1]." and len(response.citations) == 1
+
+
+def test_the_guardrail_is_not_asked_about_an_abstention(pipeline):
+    from tests.fakes import FakeLLM
+
+    pipeline.generate = FakeLLM("The limit is 100000 rupees.")  # no citation: our own rule abstains
+    pipeline.guard = fake_guard(Verdict(blocked=False, text="x", grounding=1.0, relevance=1.0, masked=[]))
+    response = pipeline.ask("What is the mobile transfer limit?")
+    assert response.abstained and pipeline.guard.calls == [] and response.grounding is None</code></pre>
+<pre><code>uv run pytest -q tests/test_guard.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>8 passed in 0.09s</code></pre>
+</li>
+
+<li>
+<p>Now the real guardrail, on one true and one false answer about the same source:</p>
+<pre><code>uv run --env-file .env python -c '
+from ragdocs.guard import check_answer
+source = ["The limit for a single mobile transfer is 100000 rupees."]
+question = "What is the mobile transfer limit?"
+print(check_answer(question, source, "A single mobile transfer is limited to 100000 rupees."))
+print(check_answer(question, source, "A single mobile transfer is limited to 900000 rupees."))'</code></pre>
+<span class="cap">Expected (real run, 23 December 2026; your scores may differ a little)</span>
+<pre class="out"><code>Verdict(blocked=False, text='A single mobile transfer is limited to 100000 rupees.', grounding=1.0, relevance=1.0, masked=[])
+Verdict(blocked=True, text="I don't know based on the provided documents.", grounding=0.31, relevance=0.7, masked=[])</code></pre>
+<p>Each call took about 0.6 seconds. Look at the second line: the false answer is still <em>relevant</em> to the question (0.7), it is only not <em>grounded</em> in the source (0.31, under your 0.7 threshold). Those are the two different questions the two scores answer.</p>
+<p>The real run also taught me two things the shape check could not. First, when the guardrail masks instead of blocking, <code>outputs</code> has one entry for each block you sent, and the entries for the source and the question are empty strings; the answer is the <em>last</em> one. My first version read <code>outputs[0]</code> and returned an empty answer, which is why <code>read_verdict</code> above takes <code>[-1]</code> and the masking test builds three outputs. Second, an email address or phone number that is <em>not</em> in the sources makes the whole answer ungrounded (a score of 0.02 in the run), so it is blocked before masking matters. You only see a masked answer when the contact detail is in the sources too. With it there, the real guardrail gave <code>Verdict(blocked=False, text='Write to {EMAIL} for help with transfers.', grounding=1.0, relevance=1.0, masked=['EMAIL'])</code>.</p>
+</li>
+
+</ol>
+
+<h2>Break it on purpose</h2>
+
+<p>In <code>apply_guard</code>, change the first condition to <code>if self.guard is None:</code>, dropping <code>or response.abstained</code>. Predict which test fails and why it matters, then run the tests.</p>
+
+<details>
+<summary>Compare</summary>
+<pre class="out"><code>FAILED tests/test_guard.py::test_the_guardrail_is_not_asked_about_an_abstention
+1 failed, 7 passed in 0.10s</code></pre>
+<p>The guardrail was asked to judge "I don't know based on the provided documents." against the sources. Nothing visibly breaks for the user. But every abstention now costs a guardrail call and its latency, and the fixed sentence may itself be scored as ungrounded, which would put a misleading number in your log. Checks cost money per call on AWS, so the order of checks is a design decision: cheapest and strictest first. Put the condition back.</p>
+</details>
+
+<h2>Predict, then run</h2>
+
+<p>Look at <code>test_pipeline_shows_the_masked_text</code>. The guardrail did intervene: it changed the answer. <strong>Before you check,</strong> decide whether the response should still carry its citation, and whether <code>abstained</code> is true.</p>
+
+<details>
+<summary>Compare</summary>
+<p>The citation stays and <code>abstained</code> is false. Masking an email address does not make the answer less supported; it only hides a value. If you had treated every intervention as a refusal, every answer containing a contact address would have turned into "I don't know", and you would have blamed the model. Reading the individual actions, not the top-level flag, is the difference.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="2">
+    <p>An answer cites <code>[1]</code> but states a figure source 1 does not contain. Which check catches it?</p>
+    <button>The citation rule, lesson 12</button>
+    <button>The relevance score, below threshold</button>
+    <button>The grounding score, below threshold</button>
+    <button>The sensitive information filter, masking</button>
+    <p class="explain">The citation rule only checks that a valid <code>[n]</code> is present. Relevance asks whether the answer addresses the question, and a wrong limit is still about limits. Grounding compares the answer with the source text, which is where an unsupported figure shows up.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why does your service call a numbered version and not <code>DRAFT</code>?</p>
+    <button>Versions never change after being created</button>
+    <button>Drafts cannot be called from code</button>
+    <button>Versions are cheaper for each call</button>
+    <button>Drafts skip the grounding check entirely</button>
+    <p class="explain">A numbered version is a snapshot. The draft is the working copy that anyone with console access can edit, so a service that called it could change behaviour without a deploy. It is the same reason you pin a dependency.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>The response says <code>GUARDRAIL_INTERVENED</code> and one email was <code>ANONYMIZED</code>. What should the user see?</p>
+    <button>The abstain sentence, no citations</button>
+    <button>The original answer, left unchanged</button>
+    <button>An error with status 500</button>
+    <button>The masked answer, citations kept</button>
+    <p class="explain">Intervened means the guardrail did something, and masking is one of the things it can do. Nothing was blocked, so the answer stands with the address replaced by <code>{EMAIL}</code> and its citations intact.</p>
+  </div>
+
+  <div class="q" data-answer="1">
+    <p>From lesson 16: how does this check differ from your faithfulness judge?</p>
+    <button>It uses your golden set</button>
+    <button>It runs on every request</button>
+    <button>It needs no source text</button>
+    <button>It costs nothing to run</button>
+    <p class="explain">Retrieval from <a href="0016-judge-faithfulness.html">lesson 16</a>: the judge is an offline measurement over a fixed set of questions, used to compare versions of your system. The guardrail is an online control that decides what one user sees. Both read the answer against the sources, and both cost money per call.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Measure agreement. Write <code>eval/guard_agreement.py</code>: for every answerable golden question, get an answer with the guardrail off, then call <code>check_answer</code> on it, and compare with the faithfulness verdict your judge gave in lesson 16. Print a two-by-two table: judge faithful or not, guardrail passed or blocked. The two off-diagonal cells are the interesting ones; read every answer in them.</li>
+  <li>Tune the threshold with that table. Create a second version with a grounding threshold of 0.5 and a third with 0.85, by changing the number and running <code>create_guardrail_version</code> after an <code>update_guardrail</code>, and re-run the agreement script. Pick the value where the guardrail blocks what you would block.</li>
+  <li>Log it: add <code>grounding</code> to the request log line (it is already in the response model, so it is already there; check) and extend <code>log_stats.py</code> to print how many answers the guardrail blocked.</li>
+  <li>Cost: when I looked, the contextual grounding check was priced per 1,000 text units, a text unit being up to 1,000 characters, and the response's <code>usage.contextualGroundingPolicyUnits</code> tells you how many a call used. Read the current price on the <a href="https://aws.amazon.com/bedrock/pricing/">Bedrock pricing page</a>, work out the cost per 1,000 queries with five chunks of your size, and keep the line for the cost table in lesson 22.</li>
+  <li>Decide whether the guardrail is on by default in your service, and write the reason in the README in two sentences with the numbers above.</li>
+  <li><strong>Done when:</strong> the README has the agreement table, the chosen threshold and its cost per 1,000 queries.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-contextual-grounding-check.html">Use contextual grounding check</a> in the Bedrock user guide, including its stated limits and what it does not support. Then <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-independent-api.html">Use the ApplyGuardrail API</a>, which is the call you made today.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me an answer the guardrail blocked that you think was fine, with its sources and scores, and we will decide whether the threshold or the answer is wrong. That closes the Python side of <code>ragdocs</code>. Next, in week 4, is <a href="0017-call-rust-from-python.html">lesson 17: call Rust from Python</a>.</p>
+  <p><button class="mark-done" data-lesson="0043">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

@@ -1,0 +1,81 @@
+{
+  "title": "The same agent on Strands and AgentCore",
+  "summary": "The question-answering half of Nod is rebuilt with Strands Agents, given tools by decorator and over MCP, and served through the AgentCore Runtime contract, so the hand-written loop can be compared with a framework piece by piece.",
+  "concepts": [
+    "a schema generated from a signature",
+    "the docstring is a prompt",
+    "Strands Agent and BedrockModel",
+    "MCPClient",
+    "AgentCore Runtime: /invocations and /ping",
+    "when to keep your own loop"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Build a tool schema from a function",
+      "hints": [
+        "`parse_args`: make `lines = [line.strip() for line in doc.splitlines()]`. If `\"Args:\"` is not in it, return `{}`. Otherwise loop over `lines[lines.index(\"Args:\") + 1:]`, stop at the first empty line, and split each with `line.partition(\":\")`.",
+        "`tool_spec`: loop over `inspect.signature(fn).parameters.items()`. Build each property in order: add `\"type\"` only `if parameter.annotation in JSON_TYPES`, then `\"description\"` with `described.get(name, f\"Parameter {name}\")`.",
+        "Required or optional: `if parameter.default is inspect.Parameter.empty: required.append(name)` else `prop[\"default\"] = parameter.default`. The description is `doc.splitlines()[0].strip() if doc else fn.__name__`, with `doc = inspect.getdoc(fn) or \"\"`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A colleague writes this tool and the agent rarely calls it, even for questions about stock prices. What is the most likely reason?\n\n```python\n@tool\ndef lookup(s, n=5):\n    return fetch_prices(s, n)\n```",
+      "options": [
+        "A tool must return a dict, and this one returns whatever `fetch_prices` gives",
+        "The model sees a tool described only as `lookup`, with untyped, unexplained parameters",
+        "Tools with default values are hidden from the model until it asks for them",
+        "The decorator raises on a function with no docstring, so the tool was never registered"
+      ],
+      "answer": 1,
+      "explain": "The decorator builds the specification from the docstring and the type hints. With neither, the description falls back to the function's name and each parameter to a placeholder, and nothing raises, as the lesson's break-it step showed. The model chooses tools by reading those descriptions, so it has no reason to pick `lookup` for a stock question. Defaults only make a parameter optional."
+    },
+    {
+      "q": "What does this print?\n\n```python\nimport inspect\n\ndef f(limit: int = 0, name: str = \"\"):\n    pass\n\nrequired = [n for n, p in inspect.signature(f).parameters.items()\n            if not p.default]\nprint(required)\n```",
+      "options": [
+        "`[]`",
+        "`['limit']`",
+        "`['name']`",
+        "`['limit', 'name']`"
+      ],
+      "answer": 3,
+      "explain": "`not p.default` tests truthiness, and both `0` and `\"\"` are falsy, so both parameters are reported as required although each has a default. The correct test is `p.default is inspect.Parameter.empty`, which is true only when no default was written. This is the same family of bug as `if (!value)` in JavaScript when zero is a legitimate value."
+    },
+    {
+      "q": "You deploy the agent to AgentCore Runtime with `RAGDOCS_URL=http://localhost:8000`, the value from your laptop's `.env`. Invocations return an answer saying the search tool failed. Why?",
+      "options": [
+        "`localhost` inside the hosted container is the container itself, not your laptop or server",
+        "AgentCore Runtime does not allow tools to make HTTP requests",
+        "The Runtime rewrites every URL to HTTPS, and your API only speaks HTTP",
+        "Strands tools cannot read environment variables once deployed"
+      ],
+      "answer": 0,
+      "explain": "`localhost` always means the machine the code is running on. Deployed, that is a container in AWS where nothing listens on port 8000, so the request fails, the exception becomes an error tool result, and the model reports it. The fix is the public address of your server from lesson 44. Tools can make HTTP requests and read environment variables; that is how `rag_search` works at all."
+    },
+    {
+      "q": "A tool raises `RuntimeError(\"database is locked\")` during a Strands agent run. Going by the lesson's run, what happens next?",
+      "options": [
+        "The agent call raises the same `RuntimeError` to your code",
+        "The run ends with the stop reason `tool_use` and no answer",
+        "The model receives a tool result with status `error` and the message, and the loop continues",
+        "The tool is retried three times and then removed from the agent"
+      ],
+      "answer": 2,
+      "explain": "The lesson printed it: the third message was a `toolResult` with `\"status\": \"error\"` and the text `Error: RuntimeError - database is locked`, and the model then wrote a final answer. An error at the tool boundary becomes text for the model, the same decision you took by hand in lessons 24 and 27. The thing to remember is that the exception's own message is what the model sees, so it should not contain anything private."
+    },
+    {
+      "q": "From lesson 25: your hand-written agent asks `Allow? [y/N]` before `add_task`. You are choosing where a tool that changes data should live. Which choice follows the lesson's advice?",
+      "options": [
+        "In the Strands agent, because frameworks handle permissions automatically",
+        "In both agents, so that the results can be compared",
+        "In neither: agents should never be given tools that write",
+        "In your own loop, where the confirmation rule is code you wrote and tested"
+      ],
+      "answer": 3,
+      "explain": "The lesson's rule is to keep the hand-written loop for anything that changes your data and to treat the hosted agent as its read-only sibling. Your confirmation callback with a default of no is tested code. A framework does not add that by itself; you would have to build it again with its hooks and test it again. Writing tools are useful, which is why the confirmation exists; the question is only where the rule is enforced."
+    }
+  ]
+}

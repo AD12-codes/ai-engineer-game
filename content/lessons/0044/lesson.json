@@ -1,0 +1,81 @@
+{
+  "title": "A server with no keys",
+  "summary": "Your own server proves who it is with a certificate, assumes a narrowly scoped role through IAM Roles Anywhere, and hands the two containers credentials that expire, so no long-lived AWS key is stored on it.",
+  "concepts": [
+    "roles against long-lived keys",
+    "trust anchor, role and profile",
+    "your own certificate authority",
+    "least privilege",
+    "deny, allow, implicit deny",
+    "credential_process"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Evaluate a policy by the three rules",
+      "hints": [
+        "`matches` is one line: `return fnmatchcase(value, pattern)`. The value comes first. For `statement_matches`, first make both `statement[\"Action\"]` and `statement[\"Resource\"]` into lists: `[item] if isinstance(item, str) else item`.",
+        "`statement_matches` is two `any(...)` calls joined by `and`: one over the action patterns, comparing `pattern.lower()` with `action.lower()`, and one over the resource patterns, compared as they are.",
+        "`decide`: `effects = {s[\"Effect\"] for s in statements if statement_matches(s, action, resource)}`. Then `if \"Deny\" in effects` comes before `if \"Allow\" in effects`, and the last line returns `\"implicit deny\"`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A teammate proposes this for the server: create an IAM user, attach the same narrow policy, and put its access key in the server's `.env`. The policy is identical to the role's. What is still worse about it?",
+      "options": [
+        "Nothing: with an identical policy the two are equally safe",
+        "The user's key can call more services than the role can",
+        "The key never expires and works from any machine that has a copy",
+        "IAM users cannot be given permissions on Bedrock"
+      ],
+      "answer": 2,
+      "explain": "The policy limits what the credentials can do, and that part is the same. What differs is how long a stolen copy is useful and where. An access key is valid until someone deletes it and works from anywhere. Credentials from Roles Anywhere expire after the session, and getting new ones needs the server's private key, which you can cut off at the trust anchor or the profile. IAM users can of course call Bedrock; your own login does."
+    },
+    {
+      "q": "What does `decide` return for the request `(\"s3vectors:DeleteIndex\", INDEX)` against this policy?\n\n```python\n[\n  {\"Effect\": \"Allow\", \"Action\": \"s3vectors:*\", \"Resource\": INDEX},\n  {\"Effect\": \"Deny\", \"Action\": [\"s3vectors:Delete*\", \"s3vectors:PutVectors\"], \"Resource\": \"*\"},\n]\n```",
+      "options": [
+        "`\"allow\"`, because the first matching statement decides",
+        "`\"explicit deny\"`, because a matching Deny overrides any Allow",
+        "`\"implicit deny\"`, because the two statements cancel out",
+        "`\"allow\"`, because the Allow names the exact resource and the Deny only `*`"
+      ],
+      "answer": 1,
+      "explain": "Both statements match: `s3vectors:*` fits the action, and `s3vectors:Delete*` on `*` fits it too. Rule one says a matching Deny wins, regardless of order and regardless of which statement is more specific. IAM has no notion of the more specific rule winning, which is a habit from CSS and firewall rules that does not carry over. Statements never cancel; an implicit deny is what you get only when nothing matches."
+    },
+    {
+      "q": "The role's trust policy has this condition. A second server gets a certificate from your CA with the name `ragdocs-staging`. Can it assume the role?\n\n```json\n\"Condition\": {\n  \"ArnEquals\": {\"aws:SourceArn\": \"arn:aws:rolesanywhere:us-east-1:111122223333:trust-anchor/abc\"},\n  \"StringEquals\": {\"aws:PrincipalTag/x509Subject/CN\": \"ragdocs-vps\"}\n}\n```",
+      "options": [
+        "Yes: any certificate signed by the trusted CA may assume the role",
+        "Yes, but only for fifteen minutes at a time",
+        "No: only the CA's own certificate may assume a role",
+        "No: its certificate name does not equal `ragdocs-vps`"
+      ],
+      "answer": 3,
+      "explain": "The certificate is genuine, so the trust anchor accepts it, but the trust policy adds a second test: the common name must be `ragdocs-vps`. `ragdocs-staging` fails it, so the statement does not match and the request is denied by default. Without the condition the first option would be true, which is the warning in the getting-started guide. The CA certificate is never used to assume anything; it only vouches for others."
+    },
+    {
+      "q": "On the server, `/ask` works but `/search` in `hybrid` mode fails with this in the log. What is the right fix?\n\n```\nAccessDeniedException: User: arn:aws:sts::111122223333:assumed-role/ragdocs-server/1a2b\nis not authorized to perform: s3vectors:ListVectors on resource:\narn:aws:s3vectors:us-east-1:111122223333:bucket/ragdocs-vectors/index/chunks\n```",
+      "options": [
+        "Add `s3vectors:ListVectors` on that index to the role's policy",
+        "Replace the policy's actions with `s3vectors:*` on `*`",
+        "Put your own access key in the server's `.env` for now",
+        "Issue the server a new certificate from the CA"
+      ],
+      "answer": 0,
+      "explain": "The message names the identity, the action and the resource. The identity is the assumed role, so the certificate and the trust policy are working; a new certificate changes nothing. Nothing in the policy matched `ListVectors`, so it was an implicit deny, and the fix is one more allowed action on that one resource. Widening to `s3vectors:*` on `*` would also make the error go away, and would let the server delete your index."
+    },
+    {
+      "q": "From lesson 21: on your laptop the containers received credentials through `.aws.env`, written by `aws configure export-credentials`. Why was that acceptable there and not on the server?",
+      "options": [
+        "The laptop's credentials were long-lived, which is safer for development",
+        "The laptop's credentials were a temporary session that a person renews by logging in",
+        "Docker on a laptop cannot read `~/.aws`, but Docker on a server can",
+        "The server's containers run as root, so they need stronger credentials"
+      ],
+      "answer": 1,
+      "explain": "The exported values included a session token and expired after some hours. On a laptop a person runs `aws login` again and re-exports them. A server has nobody to do that, which is why it needs a way to obtain temporary credentials by itself: a certificate and `credential_process`. The laptop session was never long-lived, and the images run as user 10001 in both places."
+    }
+  ]
+}

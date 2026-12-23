@@ -1,0 +1,80 @@
+{
+  "title": "Stream the answer",
+  "summary": "The answer from /ask is sent a few words at a time with Bedrock ConverseStream and server-sent events, and the cite-or-abstain verdict follows as a final event: time to first token falls, total time does not.",
+  "concepts": [
+    "time to first token against total time",
+    "ConverseStream events",
+    "generators and yield",
+    "server-sent events",
+    "a verdict after the stream"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Read the stream, frame the events",
+      "hints": [
+        "`read_stream` needs two local variables before the loop: a list for the pieces and a `usage` dict that starts as `{\"inputTokens\": 0, \"outputTokens\": 0}`. Test the kind of an event with `if \"contentBlockDelta\" in event:`.",
+        "Inside the delta branch: `piece = event[\"contentBlockDelta\"][\"delta\"].get(\"text\", \"\")`, then `if piece:` append it and `yield piece`. The `yield` must be inside the loop, or nothing comes out until the stream has ended.",
+        "After the loop: `yield Result(\"\".join(pieces), usage[\"inputTokens\"], usage[\"outputTokens\"])`. The error branch is `raise StreamError(event[\"modelStreamErrorException\"][\"message\"])`, and `sse` is `f\"event: {name}\\ndata: {json.dumps(data)}\\n\\n\"`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "A request takes 2,400 ms without streaming. You add streaming and change nothing else. Which pair of numbers is the most plausible for the same question?",
+      "options": [
+        "First token after 300 ms, complete after 2,400 ms",
+        "First token after 300 ms, complete after 600 ms",
+        "First token after 2,400 ms, complete after 2,400 ms",
+        "First token after 1,200 ms, complete after 1,200 ms"
+      ],
+      "answer": 0,
+      "explain": "Streaming does not make the model write faster or the prompt shorter, so the total stays near 2,400 ms. What it changes is when the user first sees something: after the search and the model's first piece, not after the last. If your first token arrives only at the end, something between the model and the client is collecting the pieces before forwarding them."
+    },
+    {
+      "q": "What does this print?\n\n```python\ndef numbers():\n    print(\"start\")\n    yield 1\n    print(\"middle\")\n    yield 2\n\ngen = numbers()\nprint(\"made\")\nprint(next(gen))\n```",
+      "options": [
+        "`start`, `made`, `1`",
+        "`made`, `start`, `1`, `middle`",
+        "`made`, `start`, `1`",
+        "`start`, `middle`, `made`, `1`"
+      ],
+      "answer": 2,
+      "explain": "Calling `numbers()` runs none of the body; it only builds a generator, so `made` is printed first. `next(gen)` runs the body up to the first `yield`, which prints `start` and hands back 1. `middle` would only appear on a second `next`. A TypeScript developer expects the call itself to do work; in Python the presence of `yield` is what makes the function lazy."
+    },
+    {
+      "q": "Your endpoint is written like this, and clients receive the whole answer in one burst at the end. Which line is the cause?\n\n```python\n@app.post(\"/ask/stream\")\ndef ask_stream(req: AskRequest, pipeline: Pipeline = Depends(get_pipeline)):\n    events = pipeline.ask_stream(req.question, req.k)\n    frames = [f\"event: {n}\\ndata: {json.dumps(d)}\\n\\n\" for n, d in events]\n    return StreamingResponse(iter(frames), media_type=\"text/event-stream\")\n```",
+      "options": [
+        "The `media_type`, which should be `application/json` for a JSON body",
+        "The route is a plain `def` and must be `async def` to stream",
+        "The call to `pipeline.ask_stream`, which waits for the model",
+        "The list comprehension, which runs the generator to its end"
+      ],
+      "answer": 3,
+      "explain": "Square brackets build a complete list, so the comprehension pulls every event from the generator before `StreamingResponse` is even created. Calling `ask_stream` does not wait for anything, because it only makes a generator. Replace the brackets with parentheses, or use a generator function as the lesson's `sse` does, and each frame is produced when the response asks for it. A plain `def` route streams perfectly well."
+    },
+    {
+      "q": "The model streams `The limit is 100000 rupees.` with no citation, and five chunks were retrieved. What should a correct client show once the `done` event has arrived?",
+      "options": [
+        "The streamed sentence, with a warning that it is uncited",
+        "The streamed sentence followed by the abstain sentence",
+        "Only the abstain sentence, in place of the streamed words",
+        "Nothing at all, because the request counts as failed"
+      ],
+      "answer": 2,
+      "explain": "The rule from lesson 12 runs on the finished text: no valid citation means the answer is replaced by the abstain sentence, and the `done` event carries `abstained: true` with that sentence as `answer`. The deltas were a preview and `done` is the truth, so the client replaces what it showed. Appending would leave an answer on screen that the service has rejected. The request did not fail; the tokens were used and are reported."
+    },
+    {
+      "q": "Your server's IAM policy allows only `bedrock:InvokeModel` on your answer model. `/ask` works there. What happens to `/ask/stream`?",
+      "options": [
+        "It works, because Converse and ConverseStream are the same API call",
+        "It works, but the answer arrives in one piece instead of many",
+        "It fails with a validation error about the request body",
+        "It fails with access denied, because streaming is a separate action"
+      ],
+      "answer": 3,
+      "explain": "The API reference for ConverseStream names the action `bedrock:InvokeModelWithResponseStream`, which is not the action Converse needs. IAM denies whatever is not allowed, so the streaming call is refused while the plain one keeps working. Nothing falls back to a non-streamed reply by itself. This is why the policy in lesson 44 lists both actions."
+    }
+  ]
+}

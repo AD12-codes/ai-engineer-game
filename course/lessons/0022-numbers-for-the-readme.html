@@ -67,7 +67,9 @@ cost per 1,000      = mean cost of one query × 1,000</code></pre>
 
 <p class="note udemy"><strong>Udemy:</strong> on-demand, batch and provisioned throughput are different ways to pay for the same model. Watch the section on Amazon Bedrock pricing and cost optimisation in your AI Practitioner course; it is exam material and I will not repeat it here.</p>
 
-<p>Say what the figure leaves out: Qdrant, the machine the API and the Rust service run on, and embedding (free at the margin because it runs locally). It is the model bill, not the total cost.</p>
+<p>The answer model is not the only line on the bill any more. One <code>/ask</code> in <code>hybrid_rerank</code> mode also embeds the question (a few tokens, billed per token), runs one S3 Vectors query (billed per request and per data scanned) and makes one rerank call (billed per query). Work each out from its own price. Expect one of them to surprise you: the reranker charges a flat amount per query, and for a small answer model that can be as large as the tokens. Say what the figure still leaves out: the machine the two containers run on, storage, and your time.</p>
+
+<p>Your own log is one source. AWS keeps another. Bedrock can write a record of every model call, with its token counts, to CloudWatch Logs (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-invocation-logging.html">Bedrock: model invocation logging</a>). It is off by default. When two independent counts of the same thing agree, you can put the number in a README without flinching, and when they disagree you have found a bug.</p>
 
 <h2>Build it</h2>
 
@@ -204,12 +206,12 @@ prices             pretend-model, nowhere, read never
 </li>
 
 <li>
-<p>Fill the "after" column of the benchmark. <code>bench/embed_bench.py</code> times 256 chunk-sized texts through Python fastembed and through the Rust service. Stop the compose stack's fastpath first or point <code>URL</code> at it; either is fine as long as you say which.</p>
-<pre><code>"""Time embedding 256 chunk-sized texts: Python fastembed against the Rust service.
+<p>Fill the "after" column of the benchmark. <code>bench/embed_bench.py</code> times 256 chunk-sized texts through Bedrock called directly from Python and through the Rust service. Stop the compose stack's fastpath first or point <code>URL</code> at it; either is fine as long as you say which.</p>
+<pre><code>"""Time embedding 256 chunk-sized texts: Bedrock called from Python against the Rust service.
 
 Start the service first (cargo run --release in rust/fastpath), then:
-    uv run python -m bench.embed_bench            # both paths
-    uv run python -m bench.embed_bench remote     # only the Rust service
+    uv run --env-file .env python -m bench.embed_bench            # both paths
+    uv run python -m bench.embed_bench remote                     # only the Rust service
 """
 
 import sys
@@ -223,24 +225,24 @@ TEXTS = [f"{i}. {TEXT}" for i in range(256)]
 
 
 def timed(fn) -&gt; float:
-    fn(TEXTS[:8])  # warm-up: loads the model, opens the connection
+    fn(TEXTS[:8])  # warm-up: opens the connections
     best = float("inf")
     for _ in range(3):
         start = time.perf_counter()
         vectors = fn(TEXTS)
         best = min(best, time.perf_counter() - start)
-    assert len(vectors) == len(TEXTS) and len(vectors[0]) == 384
+    assert len(vectors) == len(TEXTS) and len(vectors[0]) == 256
     return best
 
 
 if __name__ == "__main__":
-    paths = {"python fastembed": _embed_local, "rust fastpath": lambda t: _embed_remote(URL, t)}
+    paths = {"python boto3": _embed_local, "rust fastpath": lambda t: _embed_remote(URL, t)}
     if sys.argv[1:] == ["remote"]:
-        del paths["python fastembed"]
+        del paths["python boto3"]
     for name, fn in paths.items():
         seconds = timed(fn)
         print(f"{name:&lt;18}{seconds * 1000:&gt;9.0f} ms{len(TEXTS) / seconds:&gt;9.0f} texts/s")</code></pre>
-<p>It prints one line per path: name, milliseconds for the best of three runs, texts per second. I ran only the Rust path, against the fake model, to check the script; I have no real numbers to show you, and the Python path needs a model download I could not do. Whatever your result is, including "about the same", it goes in the table: both sides run the same ONNX model, so a tie would not be surprising, and the HTTP hop costs something.</p>
+<p>It prints one line per path: name, milliseconds for the best of three runs, texts per second. I ran only the Rust path, against the fake model, to check the script; I have no real numbers to show you, because the real paths need an AWS account. Whatever your result is, including "about the same", it goes in the table: both sides wait on the same model on AWS, eight requests at a time, so a tie would not be surprising, and the extra HTTP hop costs something. Each full run embeds about 800 texts of 400 tokens, so both paths together cost around a cent.</p>
 </li>
 
 <li>
@@ -266,14 +268,24 @@ Reproduce: `uv run python -m bench.chunker_bench`, `uv run python -m bench.embed
 |-----------------------------------|--------|------|----------|
 | Chunk, paragraph-shaped text (ms) |        |      |          |
 | Chunk, word-shaped text (ms)      |        |      |          |
-| Embed 256 chunks (texts/s)        |        |      |          |
-| Rerank 20 candidates, median (ms) |        |      |          |
+| Embed 256 chunks via Bedrock (texts/s)   |   |      |          |
+| Rerank 20 candidates via Bedrock, median (ms) | |   |          |
 
 ### Cost and latency of /ask
 Reproduce: `uv run python eval/replay_ask.py &amp;&amp; uv run python eval/cost_report.py 50`
 
-Model ___ in ___, prices read from the Bedrock pricing page on ___.
-Cost per 1,000 queries: $___ (model tokens only). Latency p50 ___ ms, p95 ___ ms.</code></pre>
+Model ___ in ___, prices read from the Bedrock and S3 pricing pages on ___.
+
+| Per 1,000 queries        | USD |
+|--------------------------|-----|
+| Answer model tokens      |     |
+| Rerank (1 query each)    |     |
+| Question embedding       |     |
+| S3 Vectors queries       |     |
+| Total                    |     |
+
+Latency p50 ___ ms, p95 ___ ms. Idle cost: storage only, about $___ a month.
+Token counts checked against Bedrock model invocation logs on ___.</code></pre>
 </li>
 
 </ol>
@@ -333,8 +345,10 @@ Cost per 1,000 queries: $___ (model tokens only). Latency p50 ___ ms, p95 ___ ms
 <h2>Now build the rest of today</h2>
 
 <ul>
-  <li>Fill every blank in the skeleton. For the eval table, read the numbers out of <code>eval/results/{vector,hybrid,hybrid_rerank}.json</code>; if they predate the switch to Rust, re-run them now so the table describes the system you ship.</li>
+  <li>Fill every blank in the skeleton. For the eval table, read the numbers out of <code>eval/results/{vector,hybrid,hybrid_rerank}.json</code>; if they predate the switch to the Rust service, re-run them now so the table describes the system you ship.</li>
   <li>For the benchmark table, use your "before" numbers from lessons 10 and 15 only if they were taken with the same models and on the same machine as today's. Otherwise re-measure both sides today.</li>
+  <li>Turn on model invocation logging: Bedrock console, <em>Settings</em>, <em>Model invocation logging</em>, text and embedding data, destination <em>CloudWatch Logs only</em>, and let the console create the log group and role. Run <code>eval/replay_ask.py</code> again. Then open CloudWatch, <em>Logs Insights</em>, pick the log group, and run <code>stats sum(input.inputTokenCount), sum(output.outputTokenCount) by modelId</code>. Compare the sums for your answer model with the same run in <code>logs/requests.jsonl</code>. I could not run this; the field names are from the documentation. The log stores your prompts and answers in full, so set the log group's retention to a week, and switch logging off again if you do not want that.</li>
+  <li>Fill the cost table: add <code>rerank_usd_per_query</code>, <code>embed_usd</code> and the S3 Vectors query price to <code>eval/prices.json</code>, extend <code>cost_report.py</code> to print one line for each, and check the total against a day of <em>Billing and Cost Management</em>, grouped by service.</li>
   <li>Add an architecture diagram above the results: the five boxes from the top of lesson 20 are enough. A Mermaid <code>flowchart LR</code> block renders on GitHub.</li>
   <li>Write a short "Limits" section: what the eval does not cover (50 questions, one corpus), what the cost figure leaves out, and one thing you would do next. Honest limits read as seniority.</li>
   <li>Commit <code>eval/prices.json</code> with your real, dated values, and the scripts.</li>

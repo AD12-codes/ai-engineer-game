@@ -1,0 +1,80 @@
+{
+  "title": "The same RAG as a Knowledge Base",
+  "summary": "A Bedrock Knowledge Base is set up over the same documents and scored with the same golden set through a small adapter, so the managed service becomes one more row in the results table and its misses can be explained.",
+  "concepts": [
+    "data source, sync and vector store",
+    "Retrieve against RetrieveAndGenerate",
+    "an adapter to your own result type",
+    "a metric measures your rule too",
+    "what to delete afterwards"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Adapt the results, explain the misses",
+      "hints": [
+        "`to_result`: get the address with `item.get(\"location\", {}).get(\"s3Location\", {}).get(\"uri\", \"\")`. Each `.get` with a `{}` default keeps the chain alive when a key is missing. The `doc_id` is `PurePosixPath(uri).stem`.",
+        "`classify`: first build `texts = [normalise(r[\"text\"]) for r in results if r[\"doc_id\"] == doc_id]` and `quote = normalise(evidence)`. It is \"found\" when `any(quote in text for text in texts)`.",
+        "For \"in pieces\": `all(any(word in text for text in texts) for word in quote.split())`. Check it only after the \"found\" test, and return \"not retrieved\" when neither holds."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "You change three documents in the S3 prefix and immediately run the evaluation against the Knowledge Base. The scores are identical to yesterday's. Why?",
+      "options": [
+        "The golden set caches its results between runs",
+        "Retrieve reads the files directly, so nothing could have changed",
+        "The embeddings model must be redeployed after every change",
+        "The data source has not been synced since the files changed"
+      ],
+      "answer": 3,
+      "explain": "A Knowledge Base parses, chunks, embeds and stores its data source only during a sync. Until the next one, the index still holds yesterday's chunks, so the same questions return the same results. Retrieve never reads S3 at query time; it searches the vector store. This is the managed form of forgetting to re-run your own indexing command."
+    },
+    {
+      "q": "What does this print?\n\n```python\nfrom pathlib import PurePosixPath\n\nitem = {\"content\": {\"text\": \"x\"}, \"location\": {\"type\": \"S3\"}}\nuri = item.get(\"location\", {}).get(\"s3Location\", {}).get(\"uri\", \"\")\nprint(repr(PurePosixPath(uri).stem))\n```",
+      "options": [
+        "`''`",
+        "`'S3'`",
+        "`None`",
+        "It raises `KeyError: 's3Location'`"
+      ],
+      "answer": 0,
+      "explain": "`location` is present but has no `s3Location`, so the second `.get` returns its default, an empty dict, and the third returns `\"\"`. The stem of an empty path is an empty string. `.get` never raises for a missing key; square brackets would have. `None` would appear only if a default had been left out, and then the next `.get` would fail on it."
+    },
+    {
+      "q": "Your own vector mode scores recall@5 of 0.78 and the Knowledge Base 0.61, with the same embedding model and the same kind of store. What should you do before writing \"the managed service retrieves worse\"?",
+      "options": [
+        "Raise `k` to 20 for the Knowledge Base only, to make the comparison fair",
+        "Read its misses to see whether the evidence was returned split across chunks",
+        "Switch the Knowledge Base to a larger embedding model and measure again",
+        "Remove the unanswerable questions from the golden set and measure again"
+      ],
+      "answer": 1,
+      "explain": "Your relevance rule needs the whole evidence quote inside one chunk. If the service cuts documents into smaller chunks, more quotes straddle a boundary and are scored as misses although the text was retrieved. Reading the misses separates \"not retrieved\" from \"retrieved in pieces\". Changing `k` for one side only, or the model, changes the experiment instead of explaining it, and unanswerable questions are already excluded from recall."
+    },
+    {
+      "q": "In the console's vector store step you pick the OpenSearch Serverless quick-create option instead of S3 Vectors, sync once, run the evaluation, and forget about it for a month. What is the most likely consequence?",
+      "options": [
+        "Nothing: a vector store costs money only while a query is running",
+        "The Knowledge Base stops answering after a week without a sync",
+        "A bill for a month of capacity, because that store charges by the hour",
+        "The golden set stops matching, because document ids are renamed"
+      ],
+      "answer": 2,
+      "explain": "The lesson's cost section is about exactly this: an OpenSearch Serverless collection bills for capacity by the hour whether or not anything searches it, while S3 Vectors charges for what is stored and queried. An idle collection can use up a small monthly budget on its own. A Knowledge Base does not expire without syncs, and the choice of store does not rename documents."
+    },
+    {
+      "q": "From lesson 13: the ranks of the first relevant result for four answerable questions are `[1, 3, None, 6]`. What are recall@5 and MRR?",
+      "options": [
+        "Recall@5 0.75, MRR 0.5",
+        "Recall@5 0.5, MRR 0.5",
+        "Recall@5 0.5, MRR 0.375",
+        "Recall@5 0.75, MRR 0.375"
+      ],
+      "answer": 2,
+      "explain": "Recall@5 counts ranks that exist and are at most 5: ranks 1 and 3 qualify, 6 does not and `None` does not, so 2 of 4. MRR averages 1/rank with 0 for a miss: (1 + 1/3 + 0 + 1/6) / 4 = 1.5 / 4 = 0.375. Rank 6 still contributes to MRR, which has no cut-off, but not to recall@5."
+    }
+  ]
+}

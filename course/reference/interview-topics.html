@@ -37,8 +37,8 @@
 <table>
 <tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
 <tr><td>Project tooling</td><td><code>uv</code> manages the interpreter, the virtual environment and the lock file; <code>pyproject.toml</code> is the <code>package.json</code>.</td><td><a href="../lessons/0002-embed-a-hundred-sentences.html">2</a></td></tr>
-<tr><td>Types and pydantic</td><td>Type hints are not enforced at runtime; pydantic models are, at the boundaries: requests, model replies, dataset rows.</td><td><a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">7</a>, <a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
-<tr><td>FastAPI</td><td>Typed request and response models, validation and docs for free; compare with Express plus zod.</td><td><a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">7</a></td></tr>
+<tr><td>Types and pydantic</td><td>Type hints are not enforced at runtime; pydantic models are, at the boundaries: requests, model replies, dataset rows.</td><td><a href="../lessons/0007-skeleton-fastapi-and-s3.html">7</a>, <a href="../lessons/0032-frames-labels-and-a-clean-split.html">32</a></td></tr>
+<tr><td>FastAPI</td><td>Typed request and response models, validation and docs for free; compare with Express plus zod.</td><td><a href="../lessons/0007-skeleton-fastapi-and-s3.html">7</a></td></tr>
 <tr><td>Testing with fakes</td><td>Put the unrunnable dependency (model, network, clock, camera) behind a function or a parameter and replace it in tests.</td><td><a href="../lessons/0024-sql-and-search-tools.html">24</a>, <a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
 </table>
 <p>Sheet: <a href="python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
@@ -48,7 +48,7 @@
 <tr><th>Topic</th><th>Be able to say</th><th>You built it in</th></tr>
 <tr><td>Embeddings and cosine</td><td>Text to a vector; similar meaning, similar direction; cosine compares direction and ignores length.</td><td><a href="../lessons/0002-embed-a-hundred-sentences.html">2</a>, <a href="../lessons/0003-borrow-dont-take.html">3</a></td></tr>
 <tr><td>Chunking</td><td>Split on structure first, cap the size, overlap so boundary sentences survive; size is a trade between precision and context.</td><td><a href="../lessons/0009-chunk-with-overlap.html">9</a></td></tr>
-<tr><td>Vector store</td><td>Approximate nearest-neighbour index plus payload; collection size, distance metric, what you store beside the vector.</td><td><a href="../lessons/0010-embed-and-store-in-qdrant.html">10</a></td></tr>
+<tr><td>Vector store</td><td>Approximate nearest-neighbour index plus payload; collection size, distance metric, what you store beside the vector.</td><td><a href="../lessons/0010-embed-and-store-in-s3-vectors.html">10</a></td></tr>
 <tr><td>Hybrid search</td><td>BM25 for exact terms, embeddings for paraphrase; each misses what the other finds.</td><td><a href="../lessons/0014-bm25-and-rank-fusion.html">14</a></td></tr>
 <tr><td>Reciprocal rank fusion</td><td>Sum of <code>1/(k + rank)</code> across lists; uses ranks, so no score calibration.</td><td><a href="../lessons/0014-bm25-and-rank-fusion.html">14</a></td></tr>
 <tr><td>Re-ranking</td><td>A bi-encoder embeds query and document separately (fast, precomputable); a cross-encoder reads the pair together (accurate, per-pair cost), so it runs only on the top candidates.</td><td><a href="../lessons/0015-rerank-with-a-cross-encoder.html">15</a></td></tr>
@@ -80,7 +80,7 @@
 <tr><td>Endpointing</td><td>Deciding that the speaker has finished. A turn starts after a short run of loud frames and ends after a longer run of quiet ones; the hangover trades cut-off sentences against delay.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
 <tr><td>Time to first audio</td><td>What the user feels: end of speech to the first sound back. A sum of stages you can measure one by one; speaking sentence by sentence cuts it.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
 <tr><td>Barge-in</td><td>When the user speaks over the answer, playback stops and the server is told.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
-<tr><td>Pipeline vs speech-to-speech</td><td>One realtime model is faster to first audio; a pipeline keeps your loop, limits and confirmation in the middle. Say which you chose and why.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
+<tr><td>Pipeline vs speech-to-speech</td><td>One speech-to-speech model (on AWS, Nova Sonic) is faster to first audio; a pipeline keeps your loop, limits and confirmation in the middle. Say which you chose and why.</td><td><a href="../lessons/0029-ears-and-a-voice.html">29</a></td></tr>
 <tr><td>Attention gate</td><td>The microphone is used only while a small model says you face the screen: opens after 500 ms, closes after 2,000 ms, fails closed with hold-to-talk left.</td><td><a href="../lessons/0039-nod-looks-before-it-listens.html">39</a></td></tr>
 </table>
 <p>Your numbers: time to first audio ____ ms (speech to text ____, agent ____, first speech ____).</p>

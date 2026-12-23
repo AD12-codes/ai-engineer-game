@@ -2,17 +2,17 @@
   "title": "AI Engineer: 90-day path",
   "weeks": [
     { "n": 1,  "title": "Setup and vecsearch", "project": "vecsearch", "blurb": "A Rust CLI that does cosine search over embeddings made in Python.", "lessons": ["0001","0002","0003","0004","0005","0006"] },
-    { "n": 2,  "title": "ragdocs: a first RAG", "project": "ragdocs", "blurb": "Ingest, chunk, embed, store in Qdrant, answer with Bedrock.", "lessons": ["0007","0008","0009","0010","0011","0012"] },
-    { "n": 3,  "title": "Hybrid search and evals", "project": "ragdocs", "blurb": "A golden set, recall@5 and MRR, BM25 with rank fusion, a re-ranker, judged faithfulness.", "lessons": ["0013","0014","0015","0016"] },
-    { "n": 4,  "title": "Rust in the pipeline", "project": "ragdocs", "blurb": "The chunker in Rust called from Python, and a Rust embed and re-rank service.", "lessons": ["0017","0018","0019","0020"] },
-    { "n": 5,  "title": "Ship P1", "project": "ragdocs", "blurb": "One command starts the stack; the README has an eval table, a benchmark and a cost figure.", "lessons": ["0021","0022"] },
+    { "n": 2,  "title": "ragdocs: a first RAG", "project": "ragdocs", "blurb": "Ingest, chunk, embed with Titan, store in S3 Vectors, answer with Bedrock and stream it.", "lessons": ["0007","0008","0009","0010","0011","0012","0047"] },
+    { "n": 3,  "title": "Hybrid search and evals", "project": "ragdocs", "blurb": "A golden set, recall@5 and MRR, BM25 with rank fusion, a Bedrock re-ranker, judged faithfulness, then a managed Knowledge Base and a Guardrail measured against your own.", "lessons": ["0013","0014","0015","0016","0042","0043"] },
+    { "n": 4,  "title": "Rust in the pipeline", "project": "ragdocs", "blurb": "The chunker in Rust called from Python, and a Rust service that calls Bedrock for embeddings and re-ranking.", "lessons": ["0017","0018","0019","0020"] },
+    { "n": 5,  "title": "Ship P1", "project": "ragdocs", "blurb": "Two containers and no database; your own server calls AWS with no stored keys; the README has an eval table, a benchmark and a cost table.", "lessons": ["0021","0044","0022"] },
     { "n": 6,  "title": "Nod: the agent loop", "project": "nod", "blurb": "A tool-calling loop written by hand, over your own tasks and notes, with limits and confirmations.", "lessons": ["0023","0024","0025"] },
-    { "n": 7,  "title": "An MCP server in Rust", "project": "nod", "blurb": "Your P1 search exposed as an MCP tool, used by Claude Desktop and by your own agent.", "lessons": ["0026","0027","0028"] },
-    { "n": 8,  "title": "Voice, evals and a thumbs-up: ship P2", "project": "nod", "blurb": "Nod hears you and answers aloud, is traced and evaluated in CI, and waits for a thumbs-up on camera before it changes anything.", "lessons": ["0029","0030","0031"] },
+    { "n": 7,  "title": "An MCP server in Rust", "project": "nod", "blurb": "Your P1 search exposed as an MCP tool, used by Claude Desktop and by your own agent; then the same agent on Strands and AgentCore.", "lessons": ["0026","0027","0028","0045"] },
+    { "n": 8,  "title": "Voice, evals and a thumbs-up: ship P2", "project": "nod", "blurb": "Nod hears you through Amazon Transcribe and answers aloud through Amazon Polly, is traced in CloudWatch and evaluated in CI, and waits for a thumbs-up on camera before it changes anything.", "lessons": ["0029","0030","0031"] },
     { "n": 9,  "title": "Mirror: frames, labels and a first student", "project": "mirror", "blurb": "Webcam frames labelled by Claude vision, a split that does not leak, baselines and a first small classifier.", "lessons": ["0032","0033","0034"] },
-    { "n": 10, "title": "Improve and publish the model", "project": "mirror", "blurb": "Better data, a second run, a quantised model on the Hub with a model card.", "lessons": ["0035"] },
+    { "n": 10, "title": "Improve and publish the model", "project": "mirror", "blurb": "Better data, a second run, a quantised model published with a model card and kept in S3; then distillation on Bedrock, and the sum that says whether to run it.", "lessons": ["0035","0046"] },
     { "n": 11, "title": "Rust inference server, ship P3", "project": "mirror", "blurb": "The forward pass in Rust, frames over a WebSocket at camera speed, measured latency.", "lessons": ["0036","0037","0038"] },
-    { "n": 12, "title": "Integrate and prepare", "project": "interviews", "blurb": "Nod listens only while Mirror says you are looking; system design practice.", "lessons": ["0039","0040"] },
+    { "n": 12, "title": "Integrate and prepare", "project": "interviews", "blurb": "Nod listens only while Mirror says you are looking; system design practice, with the AWS service named for every box.", "lessons": ["0039","0040"] },
     { "n": 13, "title": "Polish and interviews", "project": "interviews", "blurb": "Mixed retrieval across everything; mock interviews.", "lessons": ["0041"] }
   ]
 }

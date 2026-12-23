@@ -117,7 +117,7 @@ docker run --rm hello-world</code></pre>
 aws login
 aws sts get-caller-identity
 aws budgets describe-budgets --account-id $(aws sts get-caller-identity --query Account --output text)</code></pre>
-<p>I could not run these: the test machine has no AWS account. <code>get-caller-identity</code> should print a small JSON object with your twelve-digit <code>Account</code> and an <code>Arn</code> that ends in your IAM user name, not <code>:root</code>. <code>describe-budgets</code> should list your monthly budget with a limit of 10 USD. If <code>aws login</code> is refused for your user, attach the <code>SignInLocalDevelopmentAccess</code> policy that the login page in the docs names.</p>
+<p>These four ran against a real account on 23 December 2026 with AWS CLI 2.43.3. <code>get-caller-identity</code> prints a small JSON object with your twelve-digit <code>Account</code> and an <code>Arn</code>. Signed in as the IAM user from step 6, the Arn ends in <code>user/</code> and your user name. If your account belongs to an organization and you sign in through its access portal, it reads <code>arn:aws:sts::…:assumed-role/</code>, a role name and a session name instead, which is what the test run printed and is just as good: a role session is temporary by design. What you must not see is <code>:root</code>. <code>describe-budgets</code> lists your monthly budget with the limit you set. If <code>aws login</code> is refused for your user, attach the <code>SignInLocalDevelopmentAccess</code> policy that the login page in the docs names.</p>
 </li>
 
 <li>
@@ -128,7 +128,10 @@ aws budgets describe-budgets --account-id $(aws sts get-caller-identity --query 
 
 aws bedrock-runtime converse --model-id MODEL_ID \
   --messages '[{"role":"user","content":[{"text":"Say hello in five words."}]}]'</code></pre>
-<p>Not run here either. The first command prints a table of ids and providers (<a href="https://docs.aws.amazon.com/cli/latest/reference/bedrock/list-foundation-models.html">CLI reference</a>). The second should print JSON containing an <code>output</code> message with the model's text and a <code>usage</code> block with token counts. An <code>AccessDeniedException</code> on the first try usually means the subscription is still being set up or the use-case form is missing: section 3 lists the causes. If the error mentions an inference profile, run <code>aws bedrock list-inference-profiles</code> and use the profile id for that model instead. Write the id that worked into your notes: it becomes <code>BEDROCK_MODEL_ID</code> in week 2.</p>
+<p>Both ran against a real account on 23 December 2026. The first command prints a table of ids and providers (<a href="https://docs.aws.amazon.com/cli/latest/reference/bedrock/list-foundation-models.html">CLI reference</a>); that day it had 47 rows. The second prints JSON with an <code>output</code> message holding the model's text and a <code>usage</code> block with token counts. With <code>amazon.nova-micro-v1:0</code> as the model id it printed this, shown here on one line:</p>
+<span class="cap">Expected (your sentence and numbers will differ)</span>
+<pre class="out"><code>{"output":{"message":{"role":"assistant","content":[{"text":"Hello, everyone today!"}]}},"stopReason":"end_turn","usage":{"inputTokens":6,"outputTokens":6,"totalTokens":12},"metrics":{"latencyMs":251}}</code></pre>
+<p> An <code>AccessDeniedException</code> on the first try usually means the subscription is still being set up or the use-case form is missing: section 3 lists the causes. If the error mentions an inference profile, run <code>aws bedrock list-inference-profiles</code> and use the profile id for that model instead. Write the id that worked into your notes: it becomes <code>BEDROCK_MODEL_ID</code> in week 2.</p>
 </li>
 
 <li>
@@ -172,9 +175,9 @@ One sentence: what it does and for whom.
 
 <h2>Predict, then run</h2>
 
-<p>Later this week you will add the <code>fastembed</code> package to one project. Suppose that is done. From some <em>other</em> folder you run:</p>
+<p>Later this week you will add the <code>boto3</code> package to one project. Suppose that is done. From some <em>other</em> folder you run:</p>
 
-<pre><code>uv run --no-project python -c "import fastembed"</code></pre>
+<pre><code>uv run --no-project python -c "import boto3"</code></pre>
 
 <p><strong>Before you run it:</strong> does the import work, the way a globally installed npm package would?</p>
 
@@ -182,8 +185,8 @@ One sentence: what it does and for whom.
 <summary>Run it now and compare (the answer is the same today)</summary>
 <pre class="err"><code>Traceback (most recent call last):
   File "&lt;string&gt;", line 1, in &lt;module&gt;
-    import fastembed
-ModuleNotFoundError: No module named 'fastembed'</code></pre>
+    import boto3
+ModuleNotFoundError: No module named 'boto3'</code></pre>
 <p>Packages added with <code>uv add</code> live in that project's <code>.venv</code> and nowhere else. It is <code>require("express")</code> outside the project that installed it. When Python cannot find a module you know you added, the first question is always: which environment am I in?</p>
 </details>
 
@@ -208,7 +211,7 @@ ModuleNotFoundError: No module named 'fastembed'</code></pre>
     <button>Your email address</button>
     <button>The region name</button>
     <button>Your IAM user</button>
-    <p class="explain">Daily work happens as the IAM user. If you see <code>:root</code>, you signed in with the account email; sign out and use the IAM user.</p>
+    <p class="explain">Daily work happens as the IAM user. If you see <code>:root</code>, you signed in with the account email; sign out and use the IAM user. An Arn with <code>assumed-role/</code> in it is fine too: that is what signing in through an organization looks like.</p>
   </div>
 
   <div class="q" data-answer="0">

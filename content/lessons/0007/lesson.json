@@ -1,6 +1,6 @@
 {
-  "title": "A skeleton with FastAPI and Qdrant",
-  "summary": "The frame of ragdocs: a FastAPI app with a health route, pydantic models for Document and Chunk, and Qdrant running beside it. The idea underneath is that a route is a registered function and a model is a type that is checked at run time.",
+  "title": "A skeleton with FastAPI and S3",
+  "summary": "The frame of ragdocs: a FastAPI app with a health route, pydantic models for Document and Chunk, and the raw documents in an S3 bucket. The idea underneath is that a route is a registered function and a model is a type that is checked at run time.",
   "concepts": [
     "decorators register routes",
     "type hints are not checked at run time",
@@ -91,12 +91,12 @@
       "q": "`Chunk` repeats `title` and `source`, which already live on the `Document` it was cut from. Why is the duplication deliberate?",
       "options": [
         "pydantic cannot express a reference from one model to another",
-        "Qdrant refuses a payload that has fewer than five fields",
+        "S3 Vectors refuses metadata that has fewer than five fields",
         "Search returns chunks, and a citation needs title and source without a second lookup",
         "The embedding model reads the title and source to build a better vector"
       ],
       "answer": 2,
-      "explain": "A search hit is a chunk. If the chunk carried only `doc_id`, every result would need another query to find out what to show the user and which URL to cite. Copying two short strings into each chunk makes a hit self-contained. pydantic models can nest and Qdrant payloads can be any JSON, so neither tool forces this; and only the chunk `text` is embedded."
+      "explain": "A search hit is a chunk. If the chunk carried only `doc_id`, every result would need another query to find out what to show the user and which URL to cite. Copying two short strings into each chunk makes a hit self-contained. pydantic models can nest and the metadata stored beside a vector can be JSON, so neither tool forces this; and only the chunk `text` is embedded."
     }
   ]
 }

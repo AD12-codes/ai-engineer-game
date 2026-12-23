@@ -343,6 +343,12 @@ for bits in (8, 6, 4, 3, 2):
   <li><strong>Day 66.</strong> Quantise your final model, run the bit sweep on it, and add two rows to the README table (float and int8, val and test) with the file sizes.</li>
   <li><strong>Day 66.</strong> Run <code>uv run python -m mirror.predict --save-parity</code> again on the final <code>model.json</code>. <code>data/parity.json</code> is what lesson 36's Rust test compares against, and it must come from the model you publish.</li>
   <li><strong>Day 67.</strong> Write the card with every blank filled, upload privately, download into a clean folder, score the downloaded file, then make the repository public.</li>
+  <li><strong>Day 67.</strong> Keep the copy your server will load in S3, with versions. The Hub is where people find the model; S3 is where your own code fetches it from, with the same credentials as everything else.
+<pre><code>aws s3api create-bucket --bucket mirror-models-YOURNAME --region us-east-1
+aws s3api put-bucket-versioning --bucket mirror-models-YOURNAME --versioning-configuration Status=Enabled
+aws s3 cp hub/model.q8.json s3://mirror-models-YOURNAME/mirror/model.q8.json
+aws s3api list-object-versions --bucket mirror-models-YOURNAME --prefix mirror/</code></pre>
+Upload a second time after any retraining and the old file is still there under its own <code>VersionId</code>, which is what makes a bad model a rollback and not an incident. Write the <code>VersionId</code> you published next to the git tag. Not run by your teacher: paste me the output of the last command.</li>
   <li><strong>Day 67.</strong> Tag the commit that produced the published files (<code>git tag model-v1</code>) and put the Hub address in the project README.</li>
   <li><strong>Done when:</strong> the model page shows your card, the downloaded <code>model.q8.json</code> scores the same as your local one, and the README table has a row for each file you published.</li>
 </ul>
@@ -354,7 +360,7 @@ for bits in (8, 6, 4, 3, 2):
 <p>The <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a> has the two file layouts and the quantisation formulas.</p>
 
 <footer class="lesson-foot">
-  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the upload is refused, the card's metadata is rejected, or the int8 model scores differently from the float one, paste the output to me. When you finish, send me the address of the model page. Next is <a href="0036-the-forward-pass-in-rust.html">lesson 36: the forward pass in Rust</a>.</p>
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. If the upload is refused, the card's metadata is rejected, or the int8 model scores differently from the float one, paste the output to me. When you finish, send me the address of the model page. Next, on day 68, is <a href="0046-distil-on-bedrock-or-decide-not-to.html">lesson 46: distil on Bedrock, or decide not to</a>, added for the AWS track. After it comes the forward pass in Rust.</p>
   <p><button class="mark-done" data-lesson="0035">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
 </footer>
 

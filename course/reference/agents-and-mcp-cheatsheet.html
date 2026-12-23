@@ -11,7 +11,7 @@
 <header class="lesson-head">
   <div class="kicker">Reference · weeks 6 to 8 · nod</div>
   <h1>Agents and MCP cheat sheet</h1>
-  <p class="lede">The shapes you need while building the agent: Converse tool use, the loop, the registry, MCP on the wire, rmcp, the voice pipeline, evals, injection defences and thumbs-up confirmation. Checked with boto3 1.44, rmcp 3.12, Python mcp 2.3, langfuse 5.2. The voice and thumbs-up sections follow the project contract; lessons 29 and 31 have the code.</p>
+  <p class="lede">The shapes you need while building the agent: Converse tool use, the loop, the registry, MCP on the wire, rmcp, the voice pipeline, evals, injection defences and thumbs-up confirmation. Checked with boto3 1.45, rmcp 3.12, Python mcp 2.3, opentelemetry-api 1.45. The voice and thumbs-up sections follow the project contract; lessons 29 and 31 have the code.</p>
 </header>
 
 <p><a href="#converse">Converse tool use</a> · <a href="#loop">The loop</a> · <a href="#registry">Registry</a> · <a href="#mcp">MCP wire format</a> · <a href="#rmcp">rmcp server</a> · <a href="#client">Python MCP client</a> · <a href="#voice">Voice pipeline</a> · <a href="#evals">Evals</a> · <a href="#injection">Injection</a> · <a href="#thumbs">Thumbs-up</a> · <a href="#ci">CI</a></p>
@@ -143,9 +143,9 @@ text = future.result(timeout=30)                                                
 <table>
 <tr><th>Stage</th><th>Function</th><th>What to remember</th></tr>
 <tr><td>Endpointing</td><td><code>Endpointer.feed(samples)</code> gives <code>"silence"</code>, <code>"speech"</code> or <code>"end_of_turn"</code></td><td>a turn starts after <code>min_speech_ms</code> (200) of loud frames, so a click does not start one; it ends after <code>hangover_ms</code> (600) of quiet frames, so a breath does not end one</td></tr>
-<tr><td>Speech to text</td><td><code>transcribe(pcm) -&gt; Transcript(text, seconds)</code></td><td>wraps the PCM in a WAV header; log the seconds, they are the cost</td></tr>
+<tr><td>Speech to text</td><td><code>transcribe(pcm) -&gt; Transcript(text, seconds)</code></td><td>Amazon Transcribe <code>transcribe_audio(Media={"MediaBytes": wav}, Language="en")</code>; wraps the PCM in a WAV header; under 0.5 s is not sent; log the seconds, they are the cost</td></tr>
 <tr><td>Agent</td><td><code>run_agent(task, tools)</code></td><td>the same loop, limits and <code>confirm</code> as when the task was typed</td></tr>
-<tr><td>Text to speech</td><td><code>speak(text) -&gt; Iterator[bytes]</code></td><td><code>split_sentences</code> first, so sentence one plays while the rest is still being made</td></tr>
+<tr><td>Text to speech</td><td><code>speak(text) -&gt; Iterator[bytes]</code></td><td>Amazon Polly <code>synthesize_speech(OutputFormat="pcm", SampleRate="16000", …)</code>, read with <code>AudioStream.iter_chunks</code>; <code>split_sentences</code> first, so sentence one plays while the rest is still being made</td></tr>
 </table>
 <p>Audio everywhere: 16 kHz, mono, signed 16-bit PCM, frames of 320 samples (20 ms). <strong>Time to first audio</strong> is the number to measure: how long from the end of your turn to the first sound. <code>voice_turn</code> reports <code>stt_ms</code>, <code>agent_ms</code>, <code>tts_first_ms</code> and <code>total_ms</code>, so you can see which stage to fix. Barge-in: if the browser hears speech while audio is playing, it stops playback and tells the server. The microphone and speaker live in a browser page because WSL2 cannot reach them easily and <code>localhost</code> is a secure context for <code>getUserMedia</code>. From <a href="../lessons/0029-ears-and-a-voice.html">lesson 29</a>.</p>
 
@@ -161,12 +161,14 @@ text = future.result(timeout=30)                                                
 <pre><code>uv run python -m evals.run_evals --model scripted --min-pass-rate 1.0     # replay: tests harness, tools, guardrails. Not the model.
 uv run python -m evals.run_evals --model bedrock --judge                  # the measurement. Set PRICE_IN_PER_1K / PRICE_OUT_PER_1K
 # cost = input_tokens / 1000 * price_in + output_tokens / 1000 * price_out ; report pass rate, p50, p95, cost</code></pre>
-<pre><code>from langfuse import get_client, observe      # env: LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_BASE_URL
-fn = observe(name="sql_query", as_type="tool")(fn)            # wrap an existing function
-@observe(name="call_model", as_type="generation")             # or decorate; then inside:
-get_client().update_current_generation(model=..., usage_details={"input": n_in, "output": n_out})
-get_client().flush()                                           # at the end of short scripts</code></pre>
-<p>Evals run on typed transcripts, so they need no audio and give the same result every time. Trace spans: <code>stt</code>, <code>agent</code>, <code>llm</code>, <code>tool</code>, <code>tts</code>. From <a href="../lessons/0030-trace-and-evaluate-the-agent.html">lesson 30</a>. Judge pattern: <a href="rag-cheatsheet.html">RAG cheat sheet</a>.</p>
+<pre><code>from opentelemetry import trace                # the API only: with no exporter set up, spans record nothing
+tracer = trace.get_tracer("nod")
+with tracer.start_as_current_span("llm", attributes={"gen_ai.operation.name": "chat"}):   # one span, child of the current one
+    trace.get_current_span().set_attributes({"gen_ai.usage.input_tokens": n_in, "gen_ai.usage.output_tokens": n_out})
+fn = observe("sql_query")(fn)                  # your own decorator from nod/tracing.py wraps an existing function
+# send to CloudWatch: OTEL_* variables in .env, then  opentelemetry-instrument uvicorn nod.server:app
+# in tests: TracerProvider + SimpleSpanProcessor(InMemorySpanExporter()), then read exporter.get_finished_spans()</code></pre>
+<p>Evals run on typed transcripts, so they need no audio and give the same result every time. Trace spans: <code>voice_turn</code>, <code>stt</code>, <code>agent</code>, <code>llm</code>, one per tool, <code>tts</code>. From <a href="../lessons/0030-trace-and-evaluate-the-agent.html">lesson 30</a>. Judge pattern: <a href="rag-cheatsheet.html">RAG cheat sheet</a>.</p>
 
 <h2 id="injection">Prompt injection defences</h2>
 <table>
@@ -197,7 +199,7 @@ get_client().flush()                                           # at the end of s
 <p>A job fails when a command exits non-zero, which is all the eval runner needs to do.</p>
 
 <footer class="lesson-foot">
-  <p>Sources: <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html">Bedrock tool use</a>, <a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP specification</a>, <a href="https://docs.rs/rmcp/latest/rmcp/">rmcp</a>, <a href="https://langfuse.com/docs/observability/sdk/python/instrumentation">Langfuse instrumentation</a>, <a href="https://genai.owasp.org/llmrisk/llm01-prompt-injection/">OWASP LLM01</a>, <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>. See also <a href="rust-services-cheatsheet.html">Rust services</a>, <a href="python-for-ts-developers.html">Python for TS developers</a>. · <a href="../index.html">Course home</a></p>
+  <p>Sources: <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/tool-use.html">Bedrock tool use</a>, <a href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP specification</a>, <a href="https://docs.rs/rmcp/latest/rmcp/">rmcp</a>, <a href="https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-OTLP-UsingADOT.html">CloudWatch with OpenTelemetry</a>, <a href="https://genai.owasp.org/llmrisk/llm01-prompt-injection/">OWASP LLM01</a>, <a href="https://www.anthropic.com/engineering/building-effective-agents">Building effective agents</a>. See also <a href="rust-services-cheatsheet.html">Rust services</a>, <a href="python-for-ts-developers.html">Python for TS developers</a>. · <a href="../index.html">Course home</a></p>
 </footer>
 </main>
 </body>

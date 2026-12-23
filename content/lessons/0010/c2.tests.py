@@ -25,10 +25,10 @@ def dot(a, b):
 def test_bucket_is_stable_and_in_range():
     """_bucket gives the same known number on every run and every machine."""
     got = [_bucket("ombudsman"), _bucket("rupees"), _bucket("bank"), _bucket("banks")]
-    assert got == [229, 242, 170, 293], f"expected [229, 242, 170, 293], got {got!r}. Use sha256, the first 4 bytes, big-endian, modulo 384 (not the built-in hash)."
+    assert got == [101, 114, 42, 37], f"expected [101, 114, 42, 37], got {got!r}. Use sha256, the first 4 bytes, big-endian, modulo 256 (not the built-in hash)."
 
 
-def test_one_vector_of_384_floats_per_text():
+def test_one_vector_of_256_floats_per_text():
     """fake_embed returns one list of DIM floats for each input text."""
     got = fake_embed(["first text", "second", "third one here"])
     assert len(got) == 3, f"expected 3 vectors for 3 texts, got {len(got)}"
@@ -36,11 +36,11 @@ def test_one_vector_of_384_floats_per_text():
 
 
 def test_tokens_are_lower_cased_words_counted_into_buckets():
-    """"Ombudsman, OMBUDSMAN!" puts everything in bucket 229, which is 1.0 after normalising."""
+    """"Ombudsman, OMBUDSMAN!" puts everything in bucket 101, which is 1.0 after normalising."""
     (vector,) = fake_embed(["Ombudsman, OMBUDSMAN!"])
     nonzero = {i: x for i, x in enumerate(vector) if x != 0.0}
-    assert list(nonzero) == [229], f"expected only bucket 229 to be non-zero, got buckets {list(nonzero)!r}"
-    assert abs(nonzero[229] - 1.0) < 1e-9, f"two hits in one bucket normalise to 1.0, got {nonzero[229]}"
+    assert list(nonzero) == [101], f"expected only bucket 101 to be non-zero, got buckets {list(nonzero)!r}"
+    assert abs(nonzero[101] - 1.0) < 1e-9, f"two hits in one bucket normalise to 1.0, got {nonzero[101]}"
 
 
 def test_vectors_have_length_one():
@@ -56,7 +56,7 @@ def test_empty_text_is_all_zeros_without_dividing_by_zero():
         (vector,) = fake_embed(["?!  ..."])
     except ZeroDivisionError:
         raise AssertionError("a text with no tokens has length 0; divide by `length or 1.0`") from None
-    assert vector == [0.0] * DIM, "expected 384 zeros for a text with no tokens"
+    assert vector == [0.0] * DIM, "expected 256 zeros for a text with no tokens"
 
 
 def test_shared_words_mean_higher_similarity():

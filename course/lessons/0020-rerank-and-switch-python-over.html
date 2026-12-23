@@ -11,7 +11,7 @@
 <header class="lesson-head">
   <div class="kicker">Lesson 20 · Week 4, day 24 · about 45 minutes</div>
   <h1>Rerank, and switch Python over</h1>
-  <p class="lede">The Rust service gets its second endpoint and a real error type. Then one environment variable moves ragdocs from embedding in Python to embedding in Rust, and you check that nothing else changed.</p>
+  <p class="lede">The Rust service gets its second endpoint and a real error type. Then one environment variable moves ragdocs from calling Bedrock in Python to calling it through Rust, and you check that nothing else changed.</p>
 </header>
 
 <h2>Where this fits</h2>
@@ -19,8 +19,8 @@
 <div class="flow">
   <span>Python API :8000</span><i>→</i>
   <span class="now">Rust fastpath :8001 /embed /rerank</span><i>→</i>
-  <span>Qdrant :6333</span><i>→</i>
-  <span>Bedrock</span>
+  <span>Bedrock: Titan, Amazon Rerank</span><i>→</i>
+  <span>S3 Vectors</span>
 </div>
 
 <p>Yesterday's service answers <code>/embed</code> and reports every failure as a string with status 500. Today it learns <code>/rerank</code>, tells the caller whose fault an error was, and Python starts using it. <code>embed</code> and <code>rerank</code> stay ordinary functions in <code>ragdocs/embedder.py</code> and <code>ragdocs/rerank.py</code>, so your <code>Pipeline</code> and the API do not notice the difference.</p>
@@ -58,28 +58,29 @@ fn status(e: &amp;ApiError) -> u16 {
 </div>
 
 <p>axum lets a handler return <code>Result&lt;T, E&gt;</code> for any <code>E</code> that implements <code>IntoResponse</code>, and that one <code>impl</code> becomes the single place where errors turn into status codes and bodies
-(<a href="https://docs.rs/axum/latest/axum/error_handling/index.html">axum docs: error handling</a>). It plays the part of your Express error middleware. In week 7 the <code>thiserror</code> crate will write some of this boilerplate for you; today you write it by hand once so you know what it generates.</p>
+(<a href="https://docs.rs/axum/latest/axum/error_handling/index.html">axum docs: error handling</a>). It plays the part of your Express error middleware. Today the enum gets a third variant, for the failure every service that calls a cloud API must plan for: no answer in time. In week 7 the <code>thiserror</code> crate will write some of this boilerplate for you; today you write it by hand once so you know what it generates.</p>
 
 <h2>2. <code>?</code> converts errors with <code>From</code></h2>
 
 <p>You have used <code>?</code> since <a href="0004-load-json-or-fail-well.html">lesson 4</a> as "return the error early". It does one more thing: before returning, it converts the error into the function's error type by calling <code>From::from</code>
-(<a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2</a>). So if you write <code>impl From&lt;JoinError&gt; for ApiError</code>, then <code>.await?</code> on a <code>spawn_blocking</code> call compiles with no <code>map_err</code> at all. Where there is no <code>From</code>, you still convert by hand, and a variant name works as a function: <code>.map_err(ApiError::Model)</code> wraps the <code>String</code> in the variant.</p>
+(<a href="https://doc.rust-lang.org/book/ch09-02-recoverable-errors-with-result.html">Book 9.2</a>). Today's example is a time limit. <code>tokio::time::timeout(limit, future)</code> wraps any future and gives you a <code>Result</code> around its output: <code>Err(Elapsed)</code> if the limit passed first (<a href="https://docs.rs/tokio/latest/tokio/time/fn.timeout.html">tokio docs: timeout</a>). The embedder already returns its own <code>Result</code>, so you now hold a <code>Result</code> inside a <code>Result</code>: did it finish, and if so, did it work. If you write <code>impl From&lt;Elapsed&gt; for ApiError</code>, then <code>.await?</code> on the timeout compiles with no <code>map_err</code> at all. Where there is no <code>From</code>, you still convert by hand, and a variant name works as a function: <code>.map_err(ApiError::Model)</code> wraps the <code>String</code> in the variant.</p>
 
 <h2>3. A contract between two services</h2>
 
 <p>Two details decide whether the switch is invisible to the rest of ragdocs.</p>
 
-<p><strong>Order.</strong> <code>rerank(query, documents)</code> returns one score per document, in input order, and the caller sorts. fastembed's Rust reranker returns results already sorted best-first, each carrying the <code>index</code> of its document, so the service has to put the scores back in input order.</p>
+<p><strong>Order.</strong> <code>rerank(query, documents)</code> returns one score per document, in input order, and the caller sorts. The rerank model returns its results already sorted best first, each carrying the <code>index</code> of its document, so the service has to put the scores back in input order, as your Python did in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>.</p>
 
-<p><strong>Same model, or not.</strong> I read the model tables in both libraries (<a href="https://github.com/qdrant/fastembed/blob/main/fastembed/text/onnx_embedding.py">Python fastembed 0.9.1</a>, <a href="https://github.com/Anush008/fastembed-rs/blob/main/src/models/text_embedding.rs">fastembed-rs 7.8.0</a>). For <code>BAAI/bge-small-en-v1.5</code> they download different ONNX exports of the same model, so vectors should be close but need not be identical. And your reranker, <code>Xenova/ms-marco-MiniLM-L-6-v2</code>, is not in the Rust crate's list at all. Models both libraries list include <code>BAAI/bge-reranker-base</code> (larger and slower) and <code>jinaai/jina-reranker-v1-turbo-en</code>. Two rules follow:</p>
+<p><strong>Same model on both sides.</strong> Python and Rust now ask the same two Bedrock models, with the same request, so the vectors and scores should agree to the seven or so digits a 32-bit float carries. That is a property you check, not one you assume: a different <code>dimensions</code> value or a forgotten <code>normalize</code> on one side would give vectors that look fine and search badly. One rule follows, and it holds for every vector store you will ever use:</p>
 <ul>
-  <li>Never mix vectors from two embedders in one collection. After switching, re-index.</li>
-  <li>Compare like with like. Before you credit Rust with anything, set <code>RERANK_MODEL</code> in Python to the model the Rust side will use and re-run the eval, so the only thing that changes afterwards is the language.</li>
+  <li>Never mix vectors from two different embedders, or two settings of one embedder, in one index. If they differ, re-index.</li>
 </ul>
+
+<p class="note"><strong>What Rust buys you here, honestly.</strong> In week 4 of an older version of this course the Rust service ran the models itself, and Rust was faster because the work was CPU work. Now both languages spend nearly all their time waiting for AWS, so expect the latencies to be close. What the service gives you is different: one small binary that owns the AWS credentials, the limits and the timeouts, which every other part of the system calls without needing AWS access of its own. Whether that is worth a second process is exactly the kind of trade-off an interviewer asks about, and in <a href="0022-numbers-for-the-readme.html">lesson 22</a> you will have numbers for it. The chunker from <a href="0018-port-the-chunker-to-rust.html">lesson 18</a> is where Rust's speed shows.</p>
 
 <h2>Build it</h2>
 
-<p>Same versions as lesson 19, plus httpx 0.29 on the Python side. Rust steps are in <code>ragdocs/rust/fastpath/</code>.</p>
+<p>Same versions as lesson 19, and httpx 0.29 on the Python side. Rust steps are in <code>ragdocs/rust/fastpath/</code>. The Rust code was compiled and run with the fakes, and then the whole lesson was run against a real account on 23 December 2026; the outputs marked as real come from that run.</p>
 
 <ol class="steps">
 
@@ -91,15 +92,16 @@ use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
+use tokio::time::error::Elapsed;
 
 #[derive(Debug)]
 pub enum ApiError {
     /// The caller sent something we refuse. Their fault: 400.
     BadRequest(String),
-    /// The model failed. Our fault: 500.
+    /// Bedrock answered with an error, or with something we could not read. Our side: 500.
     Model(String),
-    /// The blocking task panicked or was cancelled. Our fault: 500.
-    Task(tokio::task::JoinError),
+    /// Bedrock did not answer in time. Our side: 504.
+    Timeout(Elapsed),
 }
 
 impl IntoResponse for ApiError {
@@ -110,37 +112,39 @@ impl IntoResponse for ApiError {
                 eprintln!("model error: {msg}");
                 (StatusCode::INTERNAL_SERVER_ERROR, "model failed".to_string())
             }
-            ApiError::Task(err) =&gt; {
-                eprintln!("task error: {err}");
-                (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string())
+            ApiError::Timeout(err) =&gt; {
+                eprintln!("timeout: {err}");
+                (StatusCode::GATEWAY_TIMEOUT, "model timed out".to_string())
             }
         };
         (status, Json(json!({ "error": message }))).into_response()
     }
 }
 
-/// Lets `?` turn a JoinError into an ApiError without a map_err.
-impl From&lt;tokio::task::JoinError&gt; for ApiError {
-    fn from(err: tokio::task::JoinError) -&gt; Self {
-        ApiError::Task(err)
+/// Lets `?` turn a timeout into an ApiError without a map_err.
+impl From&lt;Elapsed&gt; for ApiError {
+    fn from(err: Elapsed) -&gt; Self {
+        ApiError::Timeout(err)
     }
 }</code></pre>
-<p>Notice what the caller is not told: the model's own error text goes to the server log, the response says only "model failed". Internal details in error bodies are a small leak that security reviews look for.</p>
+<p>Notice what the caller is not told: the model's own error text goes to the server log, the response says only "model failed". An AWS error message can carry your account number, a role name and a request id. Internal details in error bodies are a small leak that security reviews look for.</p>
 </li>
 
 <li>
 <p>Add the second trait and its fake to the end of <code>src/model.rs</code>.</p>
 <pre><code>/// Anything that can score how well each document answers the query.
 /// The scores come back in the same order as `documents`.
+#[async_trait]
 pub trait Reranker: Send + Sync {
-    fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt;;
+    async fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt;;
 }
 
 /// Not a real model: the share of query words that appear in the document.
 pub struct FakeReranker;
 
+#[async_trait]
 impl Reranker for FakeReranker {
-    fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+    async fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
         let query = query.to_lowercase();
         let words: Vec&lt;&amp;str&gt; = query.split_whitespace().collect();
         let scores = documents
@@ -157,52 +161,121 @@ impl Reranker for FakeReranker {
 </li>
 
 <li>
-<p><strong>Your turn.</strong> In <code>src/fast.rs</code>, add the real reranker. The struct and <code>load</code> mirror <code>FastEmbedder</code>; change the <code>use</code> line at the top to <code>use fastembed::{EmbeddingModel, RerankInitOptions, RerankerModel, TextEmbedding, TextInitOptions, TextRerank};</code> and import <code>Reranker</code> from <code>crate::model</code>.</p>
-<pre><code>pub struct FastReranker {
-    model: Mutex&lt;TextRerank&gt;,
+<p>The real reranker. It needs no new crate: this is <code>invoke_model</code> again, on the same client type you use for Titan, with the body you wrote in Python in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>. In <code>src/bedrock.rs</code>, change the first line of the file to say it holds both backends, import <code>Reranker</code> from <code>crate::model</code> next to <code>Embedder</code>, and add this to the end of the file.</p>
+<pre><code>const RERANK_MODEL: &amp;str = "amazon.rerank-v1:0";
+/// Bedrock does not offer this model in us-east-1, so the reranker's client talks to another Region.
+const RERANK_REGION: &amp;str = "us-west-2";
+
+#[derive(Deserialize)]
+struct RerankResult {
+    index: usize,
+    relevance_score: f32,
 }
 
-impl FastReranker {
-    pub fn load() -&gt; Result&lt;Self, String&gt; {
-        let options = RerankInitOptions::new(RerankerModel::BGERerankerBase)
-            .with_show_download_progress(true);
-        let model = TextRerank::try_new(options).map_err(|e| e.to_string())?;
-        Ok(Self { model: Mutex::new(model) })
+#[derive(Deserialize)]
+struct RerankOutput {
+    results: Vec&lt;RerankResult&gt;,
+}
+
+pub struct BedrockReranker {
+    client: Client,
+}
+
+impl BedrockReranker {
+    /// Same credentials as the embedder, but a client that is pinned to the reranker's Region.
+    pub async fn connect() -&gt; Self {
+        let config = aws_config::defaults(aws_config::BehaviorVersion::latest())
+            .region(aws_config::Region::new(RERANK_REGION))
+            .load()
+            .await;
+        Self { client: Client::new(&amp;config) }
     }
 }
 
-impl Reranker for FastReranker {
-    fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -> Result&lt;Vec&lt;f32&gt;, String&gt;
+#[async_trait]
+impl Reranker for BedrockReranker {
+    async fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+        let body = json!({ "query": query, "documents": documents, "top_n": documents.len() });
+        let output = self
+            .client
+            .invoke_model()
+            .model_id(RERANK_MODEL)
+            .content_type("application/json")
+            .body(Blob::new(body.to_string()))
+            .send()
+            .await
+            .map_err(|e| DisplayErrorContext(&amp;e).to_string())?;
+        scores_in_input_order(output.body().as_ref(), documents.len())
+    }
 }</code></pre>
 <ul>
-  <li>Lock the mutex as in <code>FastEmbedder</code>.</li>
-  <li>Call <code>model.rerank(query.to_string(), &amp;documents, false, None)</code>. It returns a <code>Vec</code> of results sorted best-first; each has <code>.index</code> (position in <code>documents</code>) and <code>.score</code>.</li>
-  <li>Return the scores in input order.</li>
+  <li><code>aws_config::defaults(...)</code> is the long form of yesterday's <code>load_defaults</code>. It searches for credentials in the same places, and lets you override a setting before <code>.load()</code>. Here that setting is the Region. The embedder's client still takes its Region from <code>AWS_REGION</code>. One process, two clients, two Regions, one set of credentials.</li>
+  <li>The two structs name only the fields you read. serde ignores anything else in the JSON, and fails with a clear message if a field you named is missing.</li>
+  <li><code>json!</code> accepts the <code>Vec&lt;String&gt;</code> and the <code>usize</code> as they are, because both know how to turn themselves into JSON.</li>
 </ul>
-<details><summary>Compare with my version</summary>
-<pre><code>impl Reranker for FastReranker {
-    fn rerank(&amp;self, query: &amp;str, documents: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
-        let mut model = self.model.lock().map_err(|_| "model lock poisoned".to_string())?;
-        let results = model
-            .rerank(query.to_string(), &amp;documents, false, None)
-            .map_err(|e| e.to_string())?;
-        // fastembed returns results sorted best first. Our contract is input order.
-        let mut scores = vec![0.0; documents.len()];
-        for r in results {
-            scores[r.index] = r.score;
-        }
-        Ok(scores)
+<p><strong>Your turn.</strong> Write <code>scores_in_input_order</code> above the <code>impl</code>. It takes the raw bytes of the answer and the number of documents you sent, and returns one score per document in the order you sent them. The answer looks like <code>{"results":[{"index":1,"relevance_score":0.9}, ...]}</code>, best first.</p>
+<pre><code>fn scores_in_input_order(body: &amp;[u8], count: usize) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+    // your code
+}</code></pre>
+<ul>
+  <li><code>serde_json::from_slice(body)</code> parses bytes into the type you ask for, as it does for Titan's answer further up the file.</li>
+  <li>Start from <code>vec![0.0; count]</code>, a <code>Vec</code> of zeros.</li>
+  <li><code>scores[i] = x</code> panics if <code>i</code> is out of range, and a panic in a handler is a dropped connection. <code>scores.get_mut(i)</code> returns an <code>Option</code> instead, and <code>.ok_or("some message")?</code> turns a <code>None</code> into an early <code>Err</code>. The <code>?</code> converts the <code>&amp;str</code> into the <code>String</code> the function promises, through <code>From</code>, exactly as section 2 described.</li>
+</ul>
+<p>Because the function touches no network, you can test it. Add this at the very end of the file and run <code>cargo test</code>.</p>
+<pre><code>#[cfg(test)]
+mod tests {
+    use super::scores_in_input_order;
+
+    #[test]
+    fn scores_go_back_to_the_order_the_documents_were_sent_in() {
+        let body = br#"{"results":[{"index":1,"relevance_score":0.9},{"index":2,"relevance_score":0.2},{"index":0,"relevance_score":0.1}]}"#;
+        assert_eq!(scores_in_input_order(body, 3).unwrap(), vec![0.1, 0.9, 0.2]);
+    }
+
+    #[test]
+    fn an_index_we_did_not_send_is_an_error_not_a_panic() {
+        let body = br#"{"results":[{"index":5,"relevance_score":0.9}]}"#;
+        assert!(scores_in_input_order(body, 2).is_err());
     }
 }</code></pre>
-<p>I compiled this against fastembed 7.8.0 but could not run it with the real model. If your scores come back in a strange order, this is the function to suspect.</p>
+<span class="cap">Expected, among the other lines</span>
+<pre class="out"><code>running 2 tests
+test bedrock::tests::an_index_we_did_not_send_is_an_error_not_a_panic ... ok
+test bedrock::tests::scores_go_back_to_the_order_the_documents_were_sent_in ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out</code></pre>
+<details><summary>Compare with my version</summary>
+<pre><code>/// Reads the model's answer and returns one score per document, in input order.
+fn scores_in_input_order(body: &amp;[u8], count: usize) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+    let parsed: RerankOutput = serde_json::from_slice(body).map_err(|e| e.to_string())?;
+    // The model returns results sorted best first. Our contract is input order.
+    let mut scores = vec![0.0; count];
+    for result in parsed.results {
+        let slot = scores.get_mut(result.index).ok_or("the model named a document we did not send")?;
+        *slot = result.relevance_score;
+    }
+    Ok(scores)
+}</code></pre>
+<p>This ran against the real model unchanged. If your scores ever come back in a strange order, this is the function to suspect, and the test is where to reproduce it.</p>
 </details>
 </li>
 
 <li>
 <p>In <code>src/main.rs</code>: add <code>mod error;</code>, change the imports, give the state a second field, and add the request and response types.</p>
-<pre><code>use error::ApiError;
+<pre><code>use std::time::Duration;
+// ... the axum and serde imports stay ...
+
+use tokio::time::timeout;
+
+use error::ApiError;
 use model::{Embedder, FakeEmbedder, FakeReranker, Reranker};
 
+/// How long one request may wait for Bedrock before we give up.
+const UPSTREAM_LIMIT: Duration = Duration::from_secs(30);
+
+/// Everything a handler may need. Cloned for every request, so it must be cheap
+/// to clone: an Arc clone only bumps a counter, the client itself is never copied.
 #[derive(Clone)]
 struct AppState {
     embedder: Arc&lt;dyn Embedder&gt;,
@@ -219,7 +292,7 @@ struct RerankRequest {
 struct RerankResponse {
     scores: Vec&lt;f32&gt;,
 }</code></pre>
-<p>Then replace the <code>embed</code> handler and add <code>rerank</code>. Compare the error handling with yesterday's two <code>map_err</code> lines.</p>
+<p>Then replace the <code>embed</code> handler and add <code>rerank</code>. Compare the error handling with yesterday's <code>map_err</code> line.</p>
 <pre><code>async fn embed(
     State(state): State&lt;AppState&gt;,
     Json(req): Json&lt;EmbedRequest&gt;,
@@ -227,11 +300,8 @@ struct RerankResponse {
     if req.texts.is_empty() {
         return Err(ApiError::BadRequest("texts must not be empty".to_string()));
     }
-    let embedder = state.embedder.clone();
-    // The model is CPU work. Run it on tokio's blocking pool so the async
-    // threads stay free to accept other requests.
-    let vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))
-        .await? // JoinError -&gt; ApiError::Task, through the From impl
+    let vectors = timeout(UPSTREAM_LIMIT, state.embedder.embed(req.texts))
+        .await? // Elapsed -&gt; ApiError::Timeout, through the From impl
         .map_err(ApiError::Model)?;
     Ok(Json(EmbedResponse { vectors }))
 }
@@ -246,13 +316,12 @@ async fn rerank(
     if req.documents.is_empty() {
         return Ok(Json(RerankResponse { scores: vec![] }));
     }
-    let reranker = state.reranker.clone();
-    let scores = tokio::task::spawn_blocking(move || reranker.rerank(&amp;req.query, req.documents))
+    let scores = timeout(UPSTREAM_LIMIT, state.reranker.rerank(&amp;req.query, req.documents))
         .await?
         .map_err(ApiError::Model)?;
     Ok(Json(RerankResponse { scores }))
 }</code></pre>
-<p>Finally register the route and load both models. The <code>axum::http::StatusCode</code> import is no longer used in this file; remove it.</p>
+<p>Finally register the route and set up both clients. The <code>axum::http::StatusCode</code> import is no longer used in this file; remove it.</p>
 <pre><code>fn app(state: AppState) -&gt; Router {
     Router::new()
         .route("/health", get(health))
@@ -261,20 +330,20 @@ async fn rerank(
         .with_state(state)
 }
 
-fn load_state() -&gt; Result&lt;AppState, String&gt; {
+async fn load_state() -&gt; AppState {
     if std::env::var("FASTPATH_FAKE").is_ok() {
         println!("using the fake models");
-        return Ok(AppState { embedder: Arc::new(FakeEmbedder), reranker: Arc::new(FakeReranker) });
+        return AppState { embedder: Arc::new(FakeEmbedder), reranker: Arc::new(FakeReranker) };
     }
-    Ok(AppState {
-        embedder: Arc::new(fast::FastEmbedder::load()?),
-        reranker: Arc::new(fast::FastReranker::load()?),
-    })
+    AppState {
+        embedder: Arc::new(bedrock::BedrockEmbedder::connect().await),
+        reranker: Arc::new(bedrock::BedrockReranker::connect().await),
+    }
 }
 
 #[tokio::main]
 async fn main() {
-    let state = load_state().expect("could not load the models");
+    let state = load_state().await;
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8001").await.expect("port 8001 is taken");
     println!("fastpath listening on http://localhost:8001");
     axum::serve(listener, app(state)).await.expect("server stopped");
@@ -295,31 +364,44 @@ content-length: 35
 
 {"error":"query must not be empty"}</code></pre>
 <p>Three scores, in the order the documents were sent, the middle one highest. And the error is JSON with a 400 now, not a 500 with plain text.</p>
+<p>Without <code>FASTPATH_FAKE</code>, the first command asks the real model, in us-west-2, while <code>/embed</code> in the same process keeps asking us-east-1. The real answer, after about a second:</p>
+<pre class="out"><code>{"scores":[0.000005093705,0.37639388,0.001810211]}</code></pre>
+<p>If your rerank quota is as low as the one in <a href="0015-rerank-with-a-cross-encoder.html">lesson 15</a>, send that command four times quickly and read what happens. In the real run the first two returned 200, and the next two returned 500 with <code>{"error":"model failed"}</code> in under two seconds, while the server printed <code>model error: service error: ThrottlingException: Too many requests, please wait before trying again.</code> Python waited up to 42 seconds for the same quota; the Rust SDK's default is three quick attempts and then an error. Neither is wrong. A script that runs an eval can afford to wait. A service that promises an answer within <code>UPSTREAM_LIMIT</code> cannot queue a caller for longer than that, so it says no quickly and lets the caller decide. Keep that difference in mind for the last part of today.</p>
 </li>
 
 <li>
 <p>The Python side. In <code>ragdocs/</code>, run <code>uv add httpx</code> and change <code>ragdocs/embedder.py</code> to this. Your <code>Pipeline</code> binds <code>embed</code> as a default when the module is imported, so the switch has to live <em>inside</em> the function, where the environment is read on every call.</p>
-<pre><code>"""Turn texts into vectors: in this process with fastembed, or through the Rust service."""
+<pre><code>"""Turn texts into vectors: by calling Bedrock from this process, or through the Rust service."""
 
+import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 
+import boto3
 import httpx
+from botocore.config import Config
 
-MODEL_NAME = "BAAI/bge-small-en-v1.5"
-DIM = 384
+MODEL_ID = "amazon.titan-embed-text-v2:0"
+DIM = 256
 BATCH = 64  # texts per HTTP request: keeps each body far below axum's 2 MB limit
 
 
 @lru_cache(maxsize=1)
-def _model():
-    from fastembed import TextEmbedding  # slow import, and downloads the model once
+def _client():
+    retries = Config(retries={"mode": "adaptive", "max_attempts": 8})
+    return boto3.client("bedrock-runtime", region_name=os.environ["AWS_REGION"], config=retries)
 
-    return TextEmbedding(MODEL_NAME)
+
+def _embed_one(text: str) -&gt; list[float]:
+    body = json.dumps({"inputText": text, "dimensions": DIM, "normalize": True})
+    response = _client().invoke_model(modelId=MODEL_ID, body=body)
+    return json.loads(response["body"].read())["embedding"]
 
 
 def _embed_local(texts: list[str]) -&gt; list[list[float]]:
-    return [vector.tolist() for vector in _model().embed(texts)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(_embed_one, texts))
 
 
 def _embed_remote(base_url: str, texts: list[str]) -&gt; list[list[float]]:
@@ -345,7 +427,7 @@ from ragdocs.embedder import embed
 vectors = embed(['What is the fee?', '₹500 per transaction'])
 print(len(vectors), len(vectors[0]))"</code></pre>
 <span class="cap">Expected</span>
-<pre class="out"><code>2 384</code></pre>
+<pre class="out"><code>2 256</code></pre>
 <p><code>httpx</code> is Python's <code>fetch</code> with a connection pool
 (<a href="https://www.python-httpx.org/quickstart/">httpx quickstart</a>). Unlike <code>fetch</code> it does not need an <code>await</code> here: this is its synchronous client, which suits your synchronous pipeline.</p>
 </li>
@@ -354,12 +436,12 @@ print(len(vectors), len(vectors[0]))"</code></pre>
 
 <h2>Predict, then run</h2>
 
-<p>Stop the Rust service. Leave <code>EMBED_URL</code> set and run the Python command from step 6 again. <strong>Before you do,</strong> decide what should happen: an exception, an empty list, or a quiet fall-back to the local Python model? Then decide what you would <em>want</em> in production.</p>
+<p>Stop the Rust service. Leave <code>EMBED_URL</code> set and run the Python command from step 6 again. <strong>Before you do,</strong> decide what should happen: an exception, an empty list, or a quiet fall-back to calling Bedrock from Python directly? Then decide what you would <em>want</em> in production.</p>
 
 <details>
 <summary>Run it and compare</summary>
 <pre class="err"><code>httpx.ConnectError: [Errno 111] Connection refused</code></pre>
-<p>(On macOS the number is 61.) It fails loudly, and that is the behaviour to keep. A silent fall-back sounds friendly, but it would put vectors from a different model into the same search without telling anyone, and your eval numbers would drift for no visible reason. When two components must agree, a crash is better than a guess.</p>
+<p>(On macOS the number is 61.) It fails loudly, and that is the behaviour to keep. A silent fall-back sounds friendly, but look at what it hides. The service is down and nobody is told. Python now needs AWS permissions of its own, which the service was there to remove. And the model id, the 256 dimensions and <code>normalize</code> are written down twice, once in Rust and once in Python: the day one copy changes, queries are compared with vectors made under other settings, nothing fails, and your eval numbers drift for no visible reason. When two components must agree, a crash is better than a guess.</p>
 </details>
 
 <h2>Check yourself</h2>
@@ -376,9 +458,9 @@ print(len(vectors), len(vectors[0]))"</code></pre>
   </div>
 
   <div class="q" data-answer="3">
-    <p>Why does <code>.await?</code> compile on the <code>spawn_blocking</code> call without a <code>map_err</code>?</p>
-    <button>The task can never actually fail</button>
-    <button>axum catches the JoinError for us</button>
+    <p>Why does <code>.await?</code> compile on the <code>timeout</code> call without a <code>map_err</code>?</p>
+    <button>The call can never time out</button>
+    <button>axum catches the Elapsed for us</button>
     <button>The question mark ignores unknown errors</button>
     <button>A <code>From</code> impl converts it automatically</button>
     <p class="explain"><code>?</code> calls <code>From::from</code> on the error before returning it. You wrote that conversion in <code>error.rs</code>.</p>
@@ -386,11 +468,11 @@ print(len(vectors), len(vectors[0]))"</code></pre>
 
   <div class="q" data-answer="0">
     <p>After switching <code>embed</code> to the Rust service, what must you do before trusting search results?</p>
-    <button>Re-index, so all vectors match</button>
-    <button>Nothing, the models are identical</button>
-    <button>Restart Qdrant, clearing its cache</button>
-    <button>Lower k, keeping results safer</button>
-    <p class="explain">The two libraries load different ONNX exports. Query vectors and stored vectors must come from the same embedder, so rebuild the collection.</p>
+    <button>Check both sides return equal vectors</button>
+    <button>Nothing, both call the same service</button>
+    <button>Empty the index, clearing its cache</button>
+    <button>Lower k, keeping the results safer</button>
+    <p class="explain">Same model is not the same request: a different <code>dimensions</code> or <code>normalize</code> would give vectors that do not belong in your index. Compare the two outputs; if they differ, fix the request or re-index.</p>
   </div>
 
   <div class="q" data-answer="2">
@@ -408,7 +490,7 @@ print(len(vectors), len(vectors[0]))"</code></pre>
 <h2>Now build the rest of today</h2>
 
 <ul>
-  <li><strong>Rerank switch.</strong> In <code>ragdocs/rerank.py</code>, add <code>_rerank_remote(base_url: str, query: str, documents: list[str]) -> list[float]</code>: POST to <code>/rerank</code>, raise on a non-2xx status, and raise <code>ValueError</code> if the number of scores differs from the number of documents. At the top of <code>rerank()</code>, call it when <code>RERANK_URL</code> is set. My version is below; I ran it against the fake service.
+  <li><strong>Rerank switch.</strong> In <code>ragdocs/rerank.py</code>, add <code>_rerank_remote(base_url: str, query: str, documents: list[str]) -> list[float]</code>: POST to <code>/rerank</code>, raise on a non-2xx status, and raise <code>ValueError</code> if the number of scores differs from the number of documents. Move your lesson 15 call into <code>_rerank_local</code>, add <code>import os</code> and <code>import httpx</code> at the top, and in <code>rerank()</code> call the remote version when <code>RERANK_URL</code> is set. My version is below; I ran it against the fake service.
   <details><summary>Compare with my version</summary>
 <pre><code>def _rerank_remote(base_url: str, query: str, documents: list[str]) -&gt; list[float]:
     """Scores from the Rust service, one per document, in the order given."""
@@ -430,12 +512,12 @@ def rerank(query: str, documents: list[str]) -&gt; list[float]:
     base_url = os.environ.get("RERANK_URL")
     if base_url:
         return _rerank_remote(base_url, query, documents)
-    ...  # your existing local code</code></pre>
+    return _rerank_local(query, documents)  # your lesson 15 code, moved into its own function</code></pre>
   </details></li>
-  <li><strong>Fair baseline.</strong> Set <code>RERANK_MODEL = "BAAI/bge-reranker-base"</code> in Python (or the Jina model on both sides), re-run <code>uv run python -m eval.run_eval --mode hybrid_rerank --k 5</code> and your median rerank latency from lesson 15. That is the new "before".</li>
-  <li><strong>Check the embedders agree.</strong> Write <code>scripts/compare_embedders.py</code>: embed 20 of your chunks with <code>_embed_local</code> and with <code>_embed_remote</code>, and print the lowest cosine similarity between the pairs. Record the number. Whatever it is, re-index.</li>
-  <li><strong>Switch over.</strong> Start the real service (<code>cargo run --release</code>), put <code>EMBED_URL</code> and <code>RERANK_URL</code> in <code>.env</code>, re-run <code>uv run python -m ragdocs.store</code> (note chunks per second next to your lesson 10 number), restart the API so its BM25 index is rebuilt, and re-run all three eval modes.</li>
-  <li><strong>Done when:</strong> <code>eval/results/</code> holds a set of results produced through the Rust service, recall@5 and MRR are within a point or two of the Python run with the same models, and you can say in one sentence where any difference comes from.</li>
+  <li><strong>Check the two sides agree.</strong> Write <code>scripts/compare_embedders.py</code>: embed 20 of your chunks with <code>_embed_local</code> and with <code>_embed_remote</code>, and print the lowest cosine similarity between the pairs. It should be 1.0 to several decimal places. Do the same for one rerank call. In the real run Python printed <code>[5.093705003229987e-06, 0.3763938777322063, 0.0018102110262026483]</code> when it called the model itself and <code>[5.093705e-06, 0.37639388, 0.001810211]</code> through Rust: the same numbers, cut to the eight digits of the <code>f32</code> that the Rust service returns. If yours differ by more than that, find out why before going on.</li>
+  <li><strong>Switch over.</strong> Start the real service (<code>AWS_REGION=us-east-1 cargo run --release</code>), put <code>EMBED_URL</code> and <code>RERANK_URL</code> in <code>.env</code>, re-run <code>uv run --env-file .env python -m ragdocs.store</code> (note chunks per second next to your lesson 10 number), restart the API so its BM25 index is rebuilt, and re-run all three eval modes. With a low rerank quota, run the <code>hybrid_rerank</code> eval with <code>RERANK_URL</code> unset, so Python calls the model and waits out the quota, and try a single <code>/search</code> in that mode through Rust to see the path work. Write in the README which path each row used.</li>
+  <li><strong>Try the timeout.</strong> Set <code>UPSTREAM_LIMIT</code> to 50 milliseconds, rebuild, and send one <code>/embed</code> request with 64 texts. Read the status code and body the caller gets, and the line in the server's terminal. In the real run the caller got <code>HTTP/1.1 504 Gateway Timeout</code> with the body <code>{"error":"model timed out"}</code> after 54 milliseconds, and the server printed <code>timeout: deadline has elapsed</code>. Put the limit back.</li>
+  <li><strong>Done when:</strong> <code>eval/results/</code> holds a set of results produced through the Rust service (for <code>hybrid_rerank</code>, as far as your quota allows), recall@5 and MRR equal the Python run, and you can say in one sentence what the Rust service is for now that the models live on AWS.</li>
 </ul>
 
 <h2>Read next</h2>

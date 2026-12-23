@@ -1,0 +1,80 @@
+{
+  "title": "Distil on Bedrock, or decide not to",
+  "summary": "A training file and a stable held-out set are built from your own questions for Bedrock Model Distillation, the large and small models are compared before any job runs, and a break-even sum decides whether the job is worth starting.",
+  "concepts": [
+    "prompting, RAG, fine-tuning, distillation",
+    "teacher and student",
+    "prompts as the training data",
+    "a split decided by a hash",
+    "break-even before you spend"
+  ],
+  "challenges": [
+    {
+      "id": "c1",
+      "kind": "python",
+      "title": "Split by hash, cost the decision",
+      "hints": [
+        "Write a helper first: `\" \".join(question.lower().split())`. `is_held_out` is then `hashlib.sha256(helper(question).encode(\"utf-8\")).digest()[0] / 256 < share`. No `random` anywhere.",
+        "`split`: keep a `set` of normalised questions already seen. For each question, skip it if its normalised form is empty or in the set; otherwise add it to the set and append the original question to `held_out` or `train` according to `is_held_out(question, share)`.",
+        "`break_even`: `saving = teacher_cost - student_cost` per query, then `monthly_saving = saving * plan[\"queries_per_month\"] - plan[\"monthly_fixed_usd\"]`. The two results are `math.ceil(monthly_fixed / saving) if saving > 0 else None` and `math.ceil(one_off / monthly_saving) if monthly_saving > 0 else None`."
+      ]
+    }
+  ],
+  "exam": [
+    {
+      "q": "Your RAG service gives good answers with a large model. A small model, with the same prompt and the same retrieved sources, is slightly worse and ten times cheaper. Traffic is 300 questions a month. Which is the sensible next step?",
+      "options": [
+        "Start a distillation job at once, since the small model is cheaper per query",
+        "Fine-tune the large model on your golden set to widen the gap",
+        "Stay with the current model, or improve the prompt and retrieval for the small one",
+        "Train a new model from scratch on your documents"
+      ],
+      "answer": 2,
+      "explain": "At 300 questions a month the saving per query is multiplied by a very small number, so the fixed monthly cost of a custom model is unlikely to be covered and the job's cost would never be repaid. The cheaper rows of the lesson's table come first: prompt and retrieval changes cost nothing to try and are easy to undo. Fine-tuning the large model makes the expensive option more expensive, and training from scratch is out of all proportion."
+    },
+    {
+      "q": "What does this print on two separate runs of the script?\n\n```python\nimport hashlib\n\ndef side(q):\n    d = hashlib.sha256(\" \".join(q.lower().split()).encode(\"utf-8\")).digest()\n    return \"test\" if d[0] / 256 < 0.2 else \"train\"\n\nprint(side(\"What is the limit?\") == side(\"what is   the LIMIT?\"))\n```",
+      "options": [
+        "`True` on one run and `False` on the other, depending on the hash seed",
+        "`True` on both runs",
+        "`False` on both runs, because the two strings differ",
+        "It raises `TypeError`, because a digest cannot be indexed"
+      ],
+      "answer": 1,
+      "explain": "Both strings normalise to `what is the limit?`, so they have the same SHA-256 digest and the same first byte, on every run and every machine. The per-process seed affects Python's built-in `hash()`, not `hashlib`. Indexing `bytes` is allowed and gives an integer from 0 to 255. This stability is the reason the split uses a hash."
+    },
+    {
+      "q": "You regenerate `train.jsonl` every week from a growing list of questions, using `random.random() < 0.2` to choose the held-out ones. The distilled student's held-out score rises every week. What is the most likely explanation?",
+      "options": [
+        "The teacher model is improving between jobs",
+        "More training prompts always raise the held-out score",
+        "The judge has become more lenient with practice",
+        "Questions held out one week are trained on in another, so the test leaks"
+      ],
+      "answer": 3,
+      "explain": "A random draw chooses a different fifth each time. Over several weeks most questions will have been in a training file at least once, so the student is partly being scored on questions whose teacher answers it has seen. That raises the score without the model getting better at anything new. More data can help, but you cannot tell while the test set is contaminated. It is the session leak from lesson 32 again."
+    },
+    {
+      "q": "With this plan, what does the break-even sum say?\n\n```python\ncost per query: teacher 0.0040, student 0.0010\nqueries_per_month: 1_000\nmonthly_fixed_usd: 6.0\none_off_usd: 30.0\n```",
+      "options": [
+        "The savings never cover the monthly cost, so the job is never repaid",
+        "The job is repaid after 10 months",
+        "The job is repaid after 5 months",
+        "The job is repaid after 2 months"
+      ],
+      "answer": 0,
+      "explain": "The saving is 0.003 per query, so 1,000 queries save 3.00 a month. Keeping the custom model costs 6.00 a month, so each month ends 3.00 worse off than staying with the teacher, and the 30.00 for the job is never recovered. Ten months is what you get by dividing 30 by 3 and forgetting the fixed cost. The first threshold, 2,000 queries a month, is not reached."
+    },
+    {
+      "q": "Which statement about Amazon Bedrock Model Distillation matches the lesson?",
+      "options": [
+        "You upload the teacher's weights and Bedrock compresses them into a smaller file",
+        "It works only on images, with a vision model as the teacher",
+        "You supply prompts; the teacher's responses are generated for you and the student is tuned on them",
+        "It needs no data, because the student copies the teacher's parameters directly"
+      ],
+      "answer": 2,
+      "explain": "The guide describes generating responses from the teacher model as synthetic data and fine-tuning the student on them. Your part is the prompts, as a file or from invocation logs, with your own answers optional. Weights are never uploaded or copied by you, and the lesson's use is text: the prompts your RAG service sends."
+    }
+  ]
+}

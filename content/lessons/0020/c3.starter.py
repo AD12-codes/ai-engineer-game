@@ -26,5 +26,5 @@ def _rerank_remote(base_url: str, query: str, documents: list[str], post: Post) 
 
 
 def embed(texts: list[str], env: dict, post: Post, local: Callable[[list[str]], list[list[float]]]) -> list[list[float]]:
-    """Embed through the Rust service when env has EMBED_URL, otherwise with the local model."""
+    """Embed through the Rust service when env has EMBED_URL, otherwise directly."""
     raise NotImplementedError("empty input first, then choose remote or local; no fall-back")

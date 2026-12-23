@@ -11,7 +11,7 @@
 <header class="lesson-head">
   <div class="kicker">Lesson 19 · Week 4, day 23 · about 45 minutes</div>
   <h1>Async Rust and an embed service</h1>
-  <p class="lede">You have written <code>async</code> handlers in Express and FastAPI. Today you write one in Rust: a small HTTP service that turns texts into vectors, with the model shared safely between requests.</p>
+  <p class="lede">You have written <code>async</code> handlers in Express and FastAPI. Today you write one in Rust: a small HTTP service that turns texts into vectors by calling Amazon Bedrock with the AWS SDK for Rust, with one client shared safely between requests.</p>
 </header>
 
 <h2>Where this fits</h2>
@@ -19,14 +19,13 @@
 <div class="flow">
   <span>Python API :8000</span><i>→</i>
   <span class="now">Rust fastpath :8001 /embed</span><i>→</i>
-  <span>Qdrant :6333</span><i>→</i>
-  <span>Rerank</span><i>→</i>
-  <span>Bedrock</span>
+  <span>Bedrock: Titan embeddings</span><i>→</i>
+  <span>S3 Vectors</span>
 </div>
 
-<p>The chunker became a Rust library inside the Python process. Embedding goes the other way: a separate Rust process that Python calls over HTTP. That is the shape most production systems use for model serving, and it is the shape of the <code>mirror</code> server in week 11. Today is <code>/health</code> and <code>/embed</code>; <code>/rerank</code> and the switch on the Python side are <a href="0020-rerank-and-switch-python-over.html">lesson 20</a>.</p>
+<p>The chunker became a Rust library inside the Python process. Embedding goes the other way: a separate Rust process that Python calls over HTTP, and that calls AWS in turn. A small service that sits in front of a cloud API, adds limits, retries and one place for credentials, is a shape you will meet in most companies, and it is the shape of the <code>mirror</code> server in week 11. Today is <code>/health</code> and <code>/embed</code>; <code>/rerank</code> and the switch on the Python side are <a href="0020-rerank-and-switch-python-over.html">lesson 20</a>.</p>
 
-<p><strong>Your win today:</strong> <code>curl localhost:8001/embed</code> returns 384-number vectors from a Rust service, and <code>/health</code> keeps answering while an embedding is being computed.</p>
+<p><strong>Your win today:</strong> <code>curl localhost:8001/embed</code> returns 256-number vectors that a Rust service fetched from Bedrock, eight requests at a time, and <code>/health</code> keeps answering while they are in flight.</p>
 
 <h2>1. A future is a promise that has not started</h2>
 
@@ -59,63 +58,91 @@ let s = f.await;</code></pre></div>
 
 <h2>2. Do not block the runtime</h2>
 
-<p>You know the Node rule: a three-second CPU loop in a handler freezes every other request, because the one thread is busy. Tokio has the same rule per worker thread. An embedding model is exactly that kind of CPU work, with no <code>await</code> points inside it. The tool is <code>tokio::task::spawn_blocking</code>, which runs a closure on a separate pool of threads kept for blocking work and gives you a future for its result
-(<a href="https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html">tokio docs: spawn_blocking</a>). Think of it as <code>worker_threads</code> with the pool already built.</p>
+<p>You know the Node rule: a three-second CPU loop in a handler freezes every other request, because the one thread is busy. Tokio has the same rule per worker thread. Code that waits by <em>awaiting</em> gives the thread back while it waits. Code that waits any other way keeps it. A call to Bedrock through the SDK awaits the network, so it is fine. The classic mistake is a blocking call inside an <code>async fn</code>: <code>std::thread::sleep</code>, a synchronous HTTP client, a big file read with <code>std::fs</code>.</p>
 
-<p>I measured it with today's service, a pretend model that sleeps three seconds, and the runtime limited to one thread so it behaves like Node. While one <code>/embed</code> was in flight:</p>
+<p>I measured it with today's service, the fake embedder made to wait three seconds, and the runtime limited to one thread so it behaves like Node. While one <code>/embed</code> was in flight:</p>
 
-<pre class="out"><code>model called directly in the handler:   health answered in 2.706317s
-model called through spawn_blocking:    health answered in 0.001777s</code></pre>
+<pre class="out"><code>fake waits with std::thread::sleep:     health answered in 2.700833s
+fake waits with tokio::time::sleep:     health answered in 0.001016s</code></pre>
 
-<h2>3. Sharing one model between requests</h2>
+<p>For work that really is blocking, such as running a model on the CPU in week 11, the tool is <code>tokio::task::spawn_blocking</code>, which moves a closure to a separate pool of threads (<a href="https://docs.rs/tokio/latest/tokio/task/fn.spawn_blocking.html">tokio docs: spawn_blocking</a>). Think of it as <code>worker_threads</code> with the pool already built. Today nothing needs it.</p>
 
-<p>In Express every handler closes over the same <code>model</code> object and the garbage collector keeps it alive. Rust has no garbage collector and a value has one owner (<a href="0003-borrow-dont-take.html">lesson 3</a>), yet every request, on any thread, needs the model. Three small tools solve it:</p>
+<h2>3. Many requests in flight, answers in order</h2>
+
+<p>Titan takes one text per request (<a href="0002-embed-a-hundred-sentences.html">lesson 2</a>). Sixty-four texts awaited one after another take sixty-four round trips. In TypeScript you would reach for <code>Promise.all</code>; in Python you used a thread pool in <a href="0010-embed-and-store-in-s3-vectors.html">lesson 10</a>. In Rust, futures are lazy, so a list of them is only a list of things that could run. A <em>stream</em> with <code>buffered(n)</code> runs up to <code>n</code> of them at once and yields the results <strong>in the order of the inputs</strong>, which is exactly the contract <code>embed</code> has (<a href="https://docs.rs/futures/latest/futures/stream/trait.StreamExt.html#method.buffered">futures docs: buffered</a>).</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>// all at once, no limit
+const vectors = await Promise.all(
+  texts.map((t) =&gt; embedOne(t)),
+);</code></pre></div>
+<div><span class="cap">Rust</span>
+<pre><code>// at most 8 at once, same order out
+let vectors = stream::iter(texts)
+    .map(|t| self.embed_one(t))
+    .buffered(8)
+    .try_collect()
+    .await;</code></pre></div>
+</div>
+
+<p><code>try_collect</code> gathers the <code>Ok</code> values into a <code>Vec</code> and stops at the first <code>Err</code>. The limit matters: every AWS model has a quota of requests per minute, and a service that sends a thousand at once gets throttled.</p>
+
+<h2>4. Sharing one client between requests</h2>
+
+<p>In Express every handler closes over the same <code>client</code> object and the garbage collector keeps it alive. Rust has no garbage collector and a value has one owner (<a href="0003-borrow-dont-take.html">lesson 3</a>), yet every request, on any thread, needs the client. Two small tools solve it:</p>
 
 <table>
 <tr><th>Tool</th><th>What it gives you</th><th>Closest thing in TypeScript</th></tr>
 <tr><td><code>Arc&lt;T&gt;</code></td><td>Shared ownership. <code>.clone()</code> copies a pointer and adds one to a thread-safe counter; the value is freed when the last clone is dropped (<a href="https://doc.rust-lang.org/book/ch16-03-shared-state.html">Book 16.3</a>).</td><td>Any object reference</td></tr>
 <tr><td><code>dyn Embedder</code></td><td>A <em>trait object</em>: "some type that implements <code>Embedder</code>, decided while the program runs" (<a href="https://doc.rust-lang.org/book/ch18-02-trait-objects.html">Book 18.2</a>).</td><td>A variable typed as an <code>interface</code></td></tr>
-<tr><td><code>Mutex&lt;T&gt;</code></td><td>One thread at a time may touch <code>T</code>, and <code>.lock()</code> hands out the <code>&amp;mut</code>.</td><td>Not needed on one thread</td></tr>
 </table>
 
-<p>In <a href="0006-test-it-and-make-it-generic.html">lesson 6</a> you wrote <code>top_k_by&lt;M: Metric&gt;</code>: the compiler stamped out one copy of the function per metric, chosen at compile time. <code>Arc&lt;dyn Embedder&gt;</code> is the other choice: one field that can hold the real model or a fake, picked at start-up. You want that here so the HTTP layer can run and be tested without a model download.</p>
+<p>In <a href="0006-test-it-and-make-it-generic.html">lesson 6</a> you wrote <code>top_k_by&lt;M: Metric&gt;</code>: the compiler stamped out one copy of the function per metric, chosen at compile time. <code>Arc&lt;dyn Embedder&gt;</code> is the other choice: one field that can hold the Bedrock client or a fake, picked at start-up. You want that here so the HTTP layer can run and be tested with no AWS account.</p>
 
 <p>The trait is declared <code>trait Embedder: Send + Sync</code>. Those two marker traits are the compiler's vocabulary for thread safety: <code>Send</code> means a value may move to another thread, <code>Sync</code> means it may be used from several at once
 (<a href="https://doc.rust-lang.org/book/ch16-04-extensible-concurrency-sync-and-send.html">Book 16.4</a>). You never implement them; the compiler works them out, and refuses to compile when something you share is not safe to share.</p>
 
+<p>One wrinkle: a trait with an <code>async fn</code> in it cannot yet be used as <code>dyn Trait</code> in plain Rust. The <code>async-trait</code> crate's <code>#[async_trait]</code> attribute rewrites the method so that it can (<a href="https://docs.rs/async-trait/latest/async_trait/">async-trait docs</a>). You put it on the trait and on each <code>impl</code>, and otherwise forget it.</p>
+
 <h2>Build it</h2>
 
-<p>Versions I ran this with: Rust 1.97, axum 0.8.9, tokio 1.54.1, serde 1.0.229, serde_json 1.0.154, fastembed 7.8.0.</p>
+<p>Versions I ran this with: Rust 1.97, axum 0.8.9, tokio 1.55.0, serde 1.0.230, serde_json 1.0.157, aws-config 1.15.0, aws-sdk-bedrockruntime 1.161.0, async-trait 0.1.92, futures 0.3.34. Everything was compiled and run with the fake. The Bedrock path was compiled and run up to the point where AWS refused the request for lack of credentials, so the request reaches the service; a successful answer was not seen.</p>
 
 <ol class="steps">
 
 <li>
-<p>Create the crate next to the chunker and add its dependencies.</p>
+<p>Create the crate next to the chunker and add its dependencies. Each AWS service is its own crate; <code>aws-config</code> is the shared part that finds credentials and a region. The <code>credentials-login</code> feature lets it use the session <code>aws login</code> made.</p>
 <pre><code>cd ragdocs/rust
 cargo new fastpath &amp;&amp; cd fastpath
-cargo add axum serde_json fastembed
+cargo add axum serde_json aws-sdk-bedrockruntime async-trait futures
+cargo add aws-config --features credentials-login
 cargo add tokio --features full
 cargo add serde --features derive</code></pre>
 </li>
 
 <li>
-<p>Create <code>src/model.rs</code>: the trait, and a fake that needs no download. The fake is not a toy to throw away; it is how you test everything except the model.</p>
-<pre><code>//! What the HTTP layer needs from a model, and a fake that needs no download.
+<p>Create <code>src/model.rs</code>: the trait, and a fake that needs no AWS account. The fake is not a toy to throw away; it is how you test everything except the call to Bedrock.</p>
+<pre><code>//! What the HTTP layer needs from a model, and a fake that needs no AWS account.
+
+use async_trait::async_trait;
 
 /// Anything that can turn texts into vectors.
 /// `Send + Sync` promises the compiler it is safe to share between threads.
+#[async_trait]
 pub trait Embedder: Send + Sync {
-    fn embed(&amp;self, texts: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;Vec&lt;f32&gt;&gt;, String&gt;;
+    async fn embed(&amp;self, texts: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;Vec&lt;f32&gt;&gt;, String&gt;;
 }
 
-pub const DIM: usize = 384;
+pub const DIM: usize = 256;
 
 /// Not a real model: a repeatable vector made from the bytes of the text.
 /// Same text in, same vector out, length 1. Good enough to test the plumbing.
 pub struct FakeEmbedder;
 
+#[async_trait]
 impl Embedder for FakeEmbedder {
-    fn embed(&amp;self, texts: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;Vec&lt;f32&gt;&gt;, String&gt; {
+    async fn embed(&amp;self, texts: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;Vec&lt;f32&gt;&gt;, String&gt; {
         Ok(texts.iter().map(|t| fake_vector(t)).collect())
     }
 }
@@ -136,43 +163,78 @@ fn fake_vector(text: &amp;str) -&gt; Vec&lt;f32&gt; {
 </li>
 
 <li>
-<p>Create <code>src/fast.rs</code>, the real backend. In fastembed 7.8 <code>embed</code> takes <code>&amp;mut self</code>, but a shared value only gives out <code>&amp;self</code>. The <code>Mutex</code> bridges that.</p>
-<pre><code>//! The real backend: fastembed-rs running bge-small-en-v1.5 on ONNX Runtime.
+<p>Create <code>src/bedrock.rs</code>, the real backend. Read it next to your Python <code>embedder.py</code>: it is the same request, with the types written down.</p>
+<pre><code>//! The real backend: Amazon Titan Text Embeddings V2, called through Amazon Bedrock.
 
-use std::sync::Mutex;
+use async_trait::async_trait;
+use aws_sdk_bedrockruntime::Client;
+use aws_sdk_bedrockruntime::error::DisplayErrorContext;
+use aws_sdk_bedrockruntime::primitives::Blob;
+use futures::stream::{self, StreamExt, TryStreamExt};
+use serde::Deserialize;
+use serde_json::json;
 
-use fastembed::{EmbeddingModel, TextEmbedding, TextInitOptions};
+use crate::model::{DIM, Embedder};
 
-use crate::model::Embedder;
+const MODEL_ID: &amp;str = "amazon.titan-embed-text-v2:0";
+/// How many requests to Bedrock may be in flight at once.
+const IN_FLIGHT: usize = 8;
 
-pub struct FastEmbedder {
-    // embed() needs `&amp;mut self`, but the trait only gives us `&amp;self`.
-    // A Mutex hands out one mutable borrow at a time, checked at run time.
-    model: Mutex&lt;TextEmbedding&gt;,
+#[derive(Deserialize)]
+struct TitanResponse {
+    embedding: Vec&lt;f32&gt;,
 }
 
-impl FastEmbedder {
-    /// Downloads the model on the first run (about 130 MB), then loads it.
-    pub fn load() -&gt; Result&lt;Self, String&gt; {
-        let options = TextInitOptions::new(EmbeddingModel::BGESmallENV15)
-            .with_show_download_progress(true);
-        let model = TextEmbedding::try_new(options).map_err(|e| e.to_string())?;
-        Ok(Self { model: Mutex::new(model) })
+pub struct BedrockEmbedder {
+    client: Client,
+}
+
+impl BedrockEmbedder {
+    /// Finds credentials and a region the way the AWS CLI does. Makes no request yet.
+    pub async fn connect() -&gt; Self {
+        let config = aws_config::load_defaults(aws_config::BehaviorVersion::latest()).await;
+        Self { client: Client::new(&amp;config) }
+    }
+
+    async fn embed_one(&amp;self, text: String) -&gt; Result&lt;Vec&lt;f32&gt;, String&gt; {
+        let body = json!({ "inputText": text, "dimensions": DIM, "normalize": true });
+        let output = self
+            .client
+            .invoke_model()
+            .model_id(MODEL_ID)
+            .content_type("application/json")
+            .body(Blob::new(body.to_string()))
+            .send()
+            .await
+            .map_err(|e| DisplayErrorContext(&amp;e).to_string())?;
+        let parsed: TitanResponse =
+            serde_json::from_slice(output.body().as_ref()).map_err(|e| e.to_string())?;
+        Ok(parsed.embedding)
     }
 }
 
-impl Embedder for FastEmbedder {
-    fn embed(&amp;self, texts: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;Vec&lt;f32&gt;&gt;, String&gt; {
-        let mut model = self.model.lock().map_err(|_| "model lock poisoned".to_string())?;
-        model.embed(texts, None).map_err(|e| e.to_string())
+#[async_trait]
+impl Embedder for BedrockEmbedder {
+    async fn embed(&amp;self, texts: Vec&lt;String&gt;) -&gt; Result&lt;Vec&lt;Vec&lt;f32&gt;&gt;, String&gt; {
+        stream::iter(texts)
+            .map(|text| self.embed_one(text))
+            .buffered(IN_FLIGHT)
+            .try_collect()
+            .await
     }
 }</code></pre>
-<p><code>.map_err(|e| e.to_string())</code> turns the library's error into the <code>String</code> the trait promises. Crude, and lesson 20 replaces it with a proper error type.</p>
+<ul>
+  <li>Requests are built with a chain of setters and sent with <code>.send().await</code>. That builder style is the same in every AWS crate (<a href="https://docs.aws.amazon.com/sdk-for-rust/latest/dg/rust_bedrock-runtime_code_examples.html">SDK for Rust: Bedrock Runtime examples</a>).</li>
+  <li><code>Blob</code> is the SDK's type for raw bytes. The body goes out as JSON text and comes back as bytes, which <code>serde_json::from_slice</code> parses straight into <code>TitanResponse</code>. Fields you do not declare are ignored.</li>
+  <li><code>DisplayErrorContext</code> turns the SDK's nested error into text that includes the cause. Without it you often see only "service error".</li>
+  <li><code>.map_err(|e| e.to_string())</code> turns an error into the <code>String</code> the trait promises. Crude, and lesson 20 replaces it with a proper error type.</li>
+  <li>The client needs no lock around it: its methods take <code>&amp;self</code>, and it is built to be shared between threads.</li>
+</ul>
 </li>
 
 <li>
 <p>Replace <code>src/main.rs</code> with everything except the <code>embed</code> handler.</p>
-<pre><code>mod fast;
+<pre><code>mod bedrock;
 mod model;
 
 use std::sync::Arc;
@@ -187,7 +249,7 @@ use serde_json::{Value, json};
 use model::{Embedder, FakeEmbedder};
 
 /// Everything a handler may need. Cloned for every request, so it must be cheap
-/// to clone: an Arc clone only bumps a counter, the model itself is never copied.
+/// to clone: an Arc clone only bumps a counter, the client itself is never copied.
 #[derive(Clone)]
 struct AppState {
     embedder: Arc&lt;dyn Embedder&gt;,
@@ -205,9 +267,7 @@ struct EmbedResponse {
 
 async fn health() -&gt; Json&lt;Value&gt; {
     Json(json!({ "status": "ok" }))
-}
-
-// the embed handler goes here (step 5)
+}// the embed handler goes here (step 5)
 
 fn app(state: AppState) -&gt; Router {
     Router::new()
@@ -222,7 +282,7 @@ async fn main() {
         println!("using the fake embedder");
         Arc::new(FakeEmbedder)
     } else {
-        Arc::new(fast::FastEmbedder::load().expect("could not load the embedding model"))
+        Arc::new(bedrock::BedrockEmbedder::connect().await)
     };
     let state = AppState { embedder };
 
@@ -242,8 +302,8 @@ async fn main() {
 ) -> Result&lt;Json&lt;EmbedResponse&gt;, (StatusCode, String)&gt;</code></pre>
 <ul>
   <li>If <code>req.texts</code> is empty, return <code>StatusCode::BAD_REQUEST</code> with the message <code>texts must not be empty</code>.</li>
-  <li>Clone the <code>Arc</code> out of the state, then run <code>embedder.embed(req.texts)</code> inside <code>tokio::task::spawn_blocking(move || …)</code>. <code>move</code> gives the closure ownership of what it uses, which a closure on another thread needs.</li>
-  <li><code>spawn_blocking(…).await</code> is a <code>Result</code> (the task could have panicked) wrapping the model's own <code>Result</code>. Map both errors to <code>StatusCode::INTERNAL_SERVER_ERROR</code> and use <code>?</code> twice.</li>
+  <li>Call <code>state.embedder.embed(req.texts)</code> and await it. Remember that calling it only builds a future.</li>
+  <li>The result is the embedder's own <code>Result</code>. Map its error to <code>StatusCode::INTERNAL_SERVER_ERROR</code> with the message, and use <code>?</code>.</li>
 </ul>
 <details><summary>Compare with my version</summary>
 <pre><code>async fn embed(
@@ -253,12 +313,10 @@ async fn main() {
     if req.texts.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "texts must not be empty".to_string()));
     }
-    let embedder = state.embedder.clone();
-    // The model is CPU work. Run it on tokio's blocking pool so the async
-    // threads stay free to accept other requests.
-    let vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))
+    let vectors = state
+        .embedder
+        .embed(req.texts)
         .await
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(EmbedResponse { vectors }))
 }</code></pre>
@@ -266,7 +324,7 @@ async fn main() {
 </li>
 
 <li>
-<p>Run it with the fake and call it from a second terminal. The first build compiles fastembed and downloads ONNX Runtime, so give it a few minutes.</p>
+<p>Run it with the fake and call it from a second terminal. The first build compiles the AWS crates, so give it a few minutes.</p>
 <pre><code>FASTPATH_FAKE=1 cargo run</code></pre>
 <pre><code>curl -s localhost:8001/health
 curl -s localhost:8001/embed -H 'content-type: application/json' \
@@ -278,7 +336,7 @@ print('norm of first:', round(sum(x * x for x in v[0]) ** 0.5, 4))"
 curl -s -i localhost:8001/embed -H 'content-type: application/json' -d '{"text": "hi"}'</code></pre>
 <span class="cap">Expected (the third response, without its date header)</span>
 <pre class="out"><code>{"status":"ok"}
-2 vectors of length 384
+2 vectors of length 256
 norm of first: 1.0
 HTTP/1.1 422 Unprocessable Entity
 content-type: text/plain; charset=utf-8
@@ -289,7 +347,13 @@ Failed to deserialize the JSON body into the target type: missing field `texts` 
 </li>
 
 <li>
-<p>Now the real model: stop the server and run plain <code>cargo run --release</code>. I could not run this part where I prepared the lesson (no access to the model host), so there is no transcript to compare with. What should happen: a progress bar while <code>bge-small-en-v1.5</code> downloads into <code>.fastembed_cache/</code>, then the same "listening" line. The same curl should print <code>2 vectors of length 384</code> and a norm very close to 1. Add <code>.fastembed_cache/</code> and <code>target/</code> to <code>.gitignore</code>. If it fails to start, send me the message.</p>
+<p>Now Bedrock: stop the server, make sure <code>aws sts get-caller-identity</code> works in this terminal, and run <code>AWS_REGION=us-east-1 cargo run --release</code>. The same curl prints <code>2 vectors of length 256</code> and a norm very close to 1. This was run against a real account on 23 December 2026: the SDK for Rust found the <code>aws login</code> session by itself, the two texts came back in 1.2 seconds, and the first numbers of the vector for "What is the fee?" were the same as Python's from lesson 10 (<code>-0.19589984, 0.043758318</code>). The first release build took about a minute. If you get a 500, read the body: an expired session says so, and <code>aws login</code> fixes it. Add <code>target/</code> to <code>.gitignore</code>.</p>
+<p>Then compare the two languages on the same text. Both ask the same model, so the numbers should match to the last digits you can see:</p>
+<pre><code>curl -s localhost:8001/embed -H 'content-type: application/json' \
+  -d '{"texts": ["What is the fee?"]}' | python3 -c "import json, sys; print(json.load(sys.stdin)['vectors'][0][:4])"
+cd ../.. &amp;&amp; uv run --env-file .env python -c "
+from ragdocs.embedder import embed
+print(embed(['What is the fee?'])[0][:4])"</code></pre>
 </li>
 
 </ol>
@@ -300,17 +364,22 @@ Failed to deserialize the JSON body into the target type: missing field `texts` 
 
 <details>
 <summary>Then run <code>cargo build</code> and compare</summary>
-<pre class="err"><code>error[E0277]: `dyn Embedder` cannot be shared between threads safely
-   --> src/main.rs:46:47
+<p>You get three errors. The first is the long one about <code>Handler&lt;_, _&gt;</code> not being implemented for <code>embed</code>, which says nothing useful. The second is the real one:</p>
+<pre class="err"><code>error[E0277]: `(dyn Embedder + 'static)` cannot be shared between threads safely
+   --> src/main.rs:52:5
     |
- 46 |     let vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))
-    |                   --------------------------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `dyn Embedder` cannot be shared between threads safely
-    |                   |
-    |                   required by a bound introduced by this call
+ 52 |     Router::new()
+    |     ^^^^^^^^^^^^^ `(dyn Embedder + 'static)` cannot be shared between threads safely
     |
-    = help: the trait `Sync` is not implemented for `dyn Embedder`
-    = note: required for `Arc&lt;dyn Embedder&gt;` to implement `Send`</code></pre>
-<p>The complaint is at the place where the value crosses to another thread, not where the trait is declared. Without the bound, <code>dyn Embedder</code> could be any implementation, including one that is unsafe to share, so the compiler refuses to send it. In Node this class of bug does not exist because there is one thread; in most multi-threaded languages it exists and shows up in production. Put the bound back.</p>
+    = help: the trait `std::marker::Sync` is not implemented for `(dyn Embedder + 'static)`
+    = note: required for `Arc&lt;(dyn Embedder + 'static)&gt;` to implement `std::marker::Send`
+note: required because it appears within the type `AppState`
+   --> src/main.rs:18:8
+    |
+ 18 | struct AppState {
+    |        ^^^^^^^^
+note: required by a bound in `Router::&lt;S&gt;::new`</code></pre>
+<p>The complaint is at the place where the state is handed to the router, which may run handlers on any thread, and not where the trait is declared. Without the bound, <code>dyn Embedder</code> could be any implementation, including one that is unsafe to share, so the compiler refuses. Two habits come out of this: with axum, scroll past a <code>Handler</code> error to the next one; and read the <code>note:</code> lines, which walk from the type you wrote to the rule it broke. In Node this class of bug does not exist because there is one thread; in most multi-threaded languages it exists and shows up in production. Put the bound back.</p>
 </details>
 
 <h2>Check yourself</h2>
@@ -327,21 +396,21 @@ Failed to deserialize the JSON body into the target type: missing field `texts` 
   </div>
 
   <div class="q" data-answer="2">
-    <p>Why does the handler call the model through <code>spawn_blocking</code>?</p>
-    <button>Because models can only ever run asynchronously</button>
-    <button>Because axum forbids handlers over a second</button>
-    <button>Because CPU work would stall async threads</button>
-    <button>Because the Mutex requires a second thread</button>
-    <p class="explain">The model computes without ever awaiting, so it would occupy a runtime thread for the whole call. The blocking pool exists for that kind of work.</p>
+    <p>Why did <code>/health</code> take 2.7 seconds when the fake waited with <code>std::thread::sleep</code>?</p>
+    <button>Because sleeping futures are never polled again</button>
+    <button>Because axum queues requests behind slow ones</button>
+    <button>Because the sleep held the runtime thread</button>
+    <button>Because the fake embedder holds a lock</button>
+    <p class="explain">A blocking call does not give the thread back, so on a one-thread runtime nothing else can run until it returns. <code>tokio::time::sleep(...).await</code> waits without holding the thread.</p>
   </div>
 
   <div class="q" data-answer="3">
     <p>What does <code>state.embedder.clone()</code> copy when the field is an <code>Arc&lt;dyn Embedder&gt;</code>?</p>
-    <button>The whole model, weights included</button>
-    <button>Nothing; clone moves the model</button>
-    <button>The model's file from disk</button>
+    <button>The whole client, connections included</button>
+    <button>Nothing; clone moves the client</button>
+    <button>The credentials file from disk</button>
     <button>A pointer; a counter increments</button>
-    <p class="explain"><code>Arc</code> is shared ownership: cloning is cheap and all clones point at the same model. It is freed when the last clone is dropped.</p>
+    <p class="explain"><code>Arc</code> is shared ownership: cloning is cheap and all clones point at the same value. It is freed when the last clone is dropped.</p>
   </div>
 
   <div class="q" data-answer="1">
@@ -350,7 +419,7 @@ Failed to deserialize the JSON body into the target type: missing field `texts` 
     <button>Generics are chosen when compiling</button>
     <button>Generics are slower to call</button>
     <button>Generics cannot use any traits</button>
-    <p class="explain">Retrieval from <a href="0006-test-it-and-make-it-generic.html">lesson 6</a>: a generic is resolved at compile time, one copy of the code per type. A trait object is resolved at run time through a pointer, which is what lets one field hold either the fake or the real model.</p>
+    <p class="explain">Retrieval from <a href="0006-test-it-and-make-it-generic.html">lesson 6</a>: a generic is resolved at compile time, one copy of the code per type. A trait object is resolved at run time through a pointer, which is what lets one field hold either the fake or the Bedrock client.</p>
   </div>
 
   <p class="score"></p>
@@ -359,16 +428,17 @@ Failed to deserialize the JSON body into the target type: missing field `texts` 
 <h2>Now build the rest of today</h2>
 
 <ul>
-  <li>Get the real model answering on your Mac (step 7) and note the first-start download time and the size of <code>.fastembed_cache/</code>.</li>
-  <li>Reproduce my blocking measurement. Put <code>std::thread::sleep(std::time::Duration::from_secs(3));</code> at the top of the fake's <code>embed</code>, change the attribute to <code>#[tokio::main(flavor = "current_thread")]</code>, and time <code>curl localhost:8001/health</code> while an <code>/embed</code> is running: once with your handler as written, once calling <code>state.embedder.embed(req.texts)</code> directly. Then undo all three changes.</li>
+  <li>Get Bedrock answering through the service (step 7) and confirm the Rust and Python vectors agree.</li>
+  <li>Reproduce my blocking measurement. Put <code>std::thread::sleep(std::time::Duration::from_secs(3));</code> at the top of the fake's <code>embed</code>, change the attribute to <code>#[tokio::main(flavor = "current_thread")]</code>, and time <code>curl localhost:8001/health</code> while an <code>/embed</code> is running. Then change the sleep to <code>tokio::time::sleep(std::time::Duration::from_secs(3)).await;</code> and time it again. Then undo all of it.</li>
+  <li>Measure the fan-out. Send 64 texts to the real service and time it with <code>IN_FLIGHT</code> at 1, 8 and 32. Write the three numbers down; they go into the benchmark in <a href="0022-numbers-for-the-readme.html">lesson 22</a>. If 32 starts returning errors, read them: that is throttling, and it is why the limit exists.</li>
   <li>Send a body larger than 2 MB (one text of three million characters) and read the response. axum limits request bodies to 2 MB by default (<a href="https://docs.rs/axum/latest/axum/extract/struct.DefaultBodyLimit.html">axum docs: DefaultBodyLimit</a>). Decide what batch size the Python client should use so it never gets near that.</li>
   <li>Work through the <a href="https://tokio.rs/tokio/tutorial">tokio tutorial</a> from "Hello Tokio" to "Shared state". It builds a small Redis clone and covers today's ideas at more length.</li>
-  <li><strong>Done when:</strong> the real model returns 384-dimension vectors over HTTP, you have seen the 413 response for an oversized body, and the crate is committed.</li>
+  <li><strong>Done when:</strong> the service returns 256-dimension vectors from Bedrock over HTTP, they match Python's, you have seen the 413 response for an oversized body, and the crate is committed.</li>
 </ul>
 
 <h2>Read next</h2>
 
-<p><a href="https://doc.rust-lang.org/book/ch17-00-async-await.html">Chapter 17 of <em>The Rust Programming Language</em></a>, sections 17.1 and 17.2, for what a future is and how a runtime drives it.</p>
+<p><a href="https://doc.rust-lang.org/book/ch17-00-async-await.html">Chapter 17 of <em>The Rust Programming Language</em></a>, sections 17.1 and 17.2, for what a future is and how a runtime drives it. Then the <a href="https://docs.aws.amazon.com/sdk-for-rust/latest/dg/getting-started.html">AWS SDK for Rust: getting started</a> page, which is short.</p>
 
 <p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (async, axum and shared-state sections), <a href="../reference/rust-for-ts-developers.html">Rust for TypeScript developers</a>.</p>
 

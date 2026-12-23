@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 46 · Distil on Bedrock, or decide not to</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 46 · Week 10, day 68 · about 40 minutes</div>
+  <h1>Distil on Bedrock, or decide not to</h1>
+  <p class="lede">You have distilled a model by hand: a large one labelled, a small one learned. AWS sells that as a job you start with a file of prompts. Today you prepare the file, measure whether you need the job at all, and work out whether it would ever pay for itself.</p>
+</header>
+
+<p class="note"><strong>Why this is lesson 46.</strong> It was added when the course moved onto AWS. It closes week 10 and keeps a number after 41 so that your saved progress stays where it is.</p>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Mirror: a teacher labels, a student learns (weeks 9 and 10)</span><i>→</i>
+  <span class="now">The same idea for a language model, as a managed job</span><i>→</i>
+  <span>Rust server (week 11)</span>
+</div>
+
+<p>In <a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a> a large model labelled your frames and a model small enough to write out by hand learned to copy it. That was distillation done with your own hands. Amazon Bedrock sells the same idea for language models: a large teacher answers a few hundred of your prompts, and a small student is tuned on those answers. Today you prepare everything such a job needs for <code>ragdocs</code>, work out whether it would pay, and only then decide whether to press the button.</p>
+
+<p><strong>Your win today:</strong> a training file and a held-out test set made from your own questions, a table comparing the large and the small model on that test set, and a one-line verdict from <code>eval.break_even</code> with prices you looked up yourself.</p>
+
+<p class="note"><strong>Honest label.</strong> The dataset builder, the validator and the arithmetic were run for real, and the job request was checked against the service's own description. I have no AWS account here, so no model was called and no job was started. Whether you start one is your decision, made with numbers, in step 6.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the sections on customising foundation models in both courses: prompt engineering against RAG against fine-tuning against distillation, and how custom models are evaluated and priced. Choosing between them is a standard exam question. This lesson is the hands-on side of one of them.</p>
+
+<h2>1. Four ways to get a better answer, cheapest first</h2>
+
+<table>
+<tr><th>Approach</th><th>What changes</th><th>You have done it in</th></tr>
+<tr><td>Prompt engineering</td><td>the instructions</td><td>lesson 12</td></tr>
+<tr><td>Retrieval (RAG)</td><td>the facts put in front of the model</td><td>weeks 2 and 3</td></tr>
+<tr><td>Fine-tuning</td><td>the model's weights, from your labelled examples</td><td>lesson 33, by hand, on a tiny model</td></tr>
+<tr><td>Distillation</td><td>a small model's weights, from a large model's answers</td><td>lesson 32, and today</td></tr>
+</table>
+
+<p>Each row costs more than the one above and is harder to undo. The engineering rule is to stop at the first one that is good enough. Distillation earns its place in one situation: a large model does your task well, a small one almost does, and you ask often enough that the price difference matters.</p>
+
+<h2>2. What the managed job does</h2>
+
+<p>The user guide defines it in two sentences: "Model distillation is the process of transferring knowledge from a larger more intelligent model (known as teacher) to a smaller, faster, cost-efficient model (known as student)." And: "Amazon Bedrock Model Distillation uses the latest data synthesis techniques to generate diverse, high-quality responses (known as synthetic data) from the teacher model, and fine-tunes the student model" (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/model-distillation.html">Bedrock: model distillation</a>).</p>
+
+<p>What you supply is prompts. There are two ways:</p>
+<ul>
+  <li><strong>A file of prompts</strong>, one JSON object per line. Bedrock asks the teacher for the answers. You may include your own answers as "golden examples".</li>
+  <li><strong>Your invocation logs.</strong> If you turned on model invocation logging in <a href="0022-numbers-for-the-readme.html">lesson 22</a>, the prompts your service really sent are already in S3 or CloudWatch, and the job can read them.</li>
+</ul>
+<p>The documented ceiling is 15,000 prompts, and the guide recommends at least 100 prompt and response pairs. When I read the prerequisites page, the Amazon Nova pairs (Nova Pro or Nova Premier as teacher, Nova Lite or Nova Micro as student) ran in US East (N. Virginia), which is your region, and the page stated that distillation was not available for Anthropic models. Check the <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/prequisites-model-distillation.html">table of supported models</a> on the day.</p>
+
+<h2>3. The test set comes first</h2>
+
+<p>You learned this with frames: decide what you will be judged on before you train, and keep it away from the training data. Here the unit is a question. If a question is in the training file, the student has seen the teacher's answer to it, and scoring the student on it measures memory.</p>
+
+<p>The split must also be <em>stable</em>. A random split puts different questions aside on every run, so a question you tested on yesterday can be trained on today. The fix is to decide by a hash of the question: the same question always lands on the same side, on any machine, with no state to store.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>import { createHash } from "node:crypto";
+
+const digest = createHash("sha256")
+  .update(question).digest();
+const heldOut = digest[0] / 256 &lt; 0.2;</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>import hashlib
+
+digest = hashlib.sha256(
+    question.encode("utf-8")).digest()
+held_out = digest[0] / 256 &lt; 0.2</code></pre></div>
+</div>
+
+<p>The first byte of a SHA-256 digest is a number from 0 to 255 that looks random and never changes for the same input. Dividing by 256 gives a fraction; below 0.2 is about a fifth. You met the same trick in lesson 10, to turn a chunk id into a stable key.</p>
+
+<h2>4. When it pays</h2>
+
+<p>A distilled model has three kinds of cost: a one-off cost for the job (the teacher's answers and the training), a fixed monthly cost for keeping and serving a custom model, and a per-query cost that is lower than the teacher's. It pays when the saving per query, times your number of queries, covers the fixed monthly cost with enough left over to repay the one-off cost. At low volume it never does. You will compute this before spending anything, with prices from the <a href="https://aws.amazon.com/bedrock/pricing/">Bedrock pricing page</a>. I am not giving you the prices, for the reason lesson 22 gave.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>Gather questions. You need a few hundred real ones in <code>distill/questions.txt</code>, one per line: your golden questions, the questions in <code>logs/requests.jsonl</code>, and new ones you write from documents the golden set does not cover. Repeats are removed for you.</p>
+<pre><code>mkdir -p distill
+uv run python -c '
+import json
+from pathlib import Path
+rows = [json.loads(line) for line in Path("logs/requests.jsonl").read_text().splitlines() if line.strip()]
+print("\n".join(sorted({r["question"] for r in rows if r.get("event") == "ask"})))' &gt; distill/questions.txt
+wc -l distill/questions.txt</code></pre>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Create <code>eval/distill_dataset.py</code>. Two functions are yours; the rest is below.</p>
+<pre><code>def to_record(system: str, user: str, assistant: str | None = None) -&gt; dict:
+def is_held_out(question: str, share: float = 0.2) -&gt; bool:</code></pre>
+<ul>
+  <li><code>to_record</code> returns <code>{"schemaVersion": SCHEMA, "system": [{"text": system}], "messages": [...]}</code>. The messages are one user message, <code>{"role": "user", "content": [{"text": user}]}</code>, followed by an assistant message of the same shape only when <code>assistant</code> is given.</li>
+  <li><code>is_held_out</code> normalises the question (lower case, runs of whitespace collapsed to one space), takes the SHA-256 digest of its UTF-8 bytes, and returns whether the first byte divided by 256 is below <code>share</code>.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def to_record(system: str, user: str, assistant: str | None = None) -&gt; dict:
+    """One line of the training file. Without an assistant reply, Bedrock asks the teacher for one."""
+    messages = [{"role": "user", "content": [{"text": user}]}]
+    if assistant is not None:
+        messages.append({"role": "assistant", "content": [{"text": assistant}]})
+    return {"schemaVersion": SCHEMA, "system": [{"text": system}], "messages": messages}
+
+
+def is_held_out(question: str, share: float = 0.2) -&gt; bool:
+    """Put about `share` of all questions aside for testing, the same ones on every run."""
+    digest = hashlib.sha256(" ".join(question.lower().split()).encode("utf-8")).digest()
+    return digest[0] / 256 &lt; share</code></pre>
+<p>The record is the Converse message shape you have used since lesson 11, with a version label on it. Normalising before hashing means "What is the limit?" and "what is  the limit?" land on the same side.</p>
+</details>
+<p>The rest of the file:</p>
+<pre><code>"""Turn questions into a prompt file for Bedrock Model Distillation.
+
+    uv run --env-file .env python -m eval.distill_dataset questions.txt &gt; distill/train.jsonl
+"""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+SCHEMA = "bedrock-conversation-2024"
+MAX_PROMPTS = 15_000  # the documented ceiling for one distillation job
+
+
+# to_record and is_held_out go here
+
+
+def problems(record: dict) -&gt; list[str]:
+    """What is wrong with a record, as a list of sentences. An empty list means it is valid."""
+    found = []
+    if record.get("schemaVersion") != SCHEMA:
+        found.append(f"schemaVersion must be {SCHEMA!r}")
+    messages = record.get("messages") or []
+    if not messages or messages[0].get("role") != "user":
+        found.append("the first message must come from the user")
+    for message in messages:
+        if not any(block.get("text", "").strip() for block in message.get("content", [])):
+            found.append(f"a {message.get('role')} message has no text")
+    if len(messages) &gt; 2:
+        found.append("one question and at most one answer per record")
+    return found
+
+
+def build(questions: list[str], prompt_for) -&gt; tuple[list[dict], list[str]]:
+    """Records for the training questions, and the questions kept back for testing."""
+    seen: set[str] = set()
+    records, held_out = [], []
+    for question in questions:
+        key = " ".join(question.lower().split())
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        if is_held_out(question):
+            held_out.append(question)
+        else:
+            system, user = prompt_for(question)
+            records.append(to_record(system, user))
+    return records[:MAX_PROMPTS], held_out
+
+
+def main() -&gt; None:
+    from ragdocs import store
+    from ragdocs.pipeline import SYSTEM, Pipeline, build_user_prompt
+
+    pipeline = Pipeline(client=store.get_client())
+    questions = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+    records, held_out = build(questions, lambda q: (SYSTEM, build_user_prompt(q, pipeline.search(q, 5))))
+    for record in records:
+        assert not problems(record), problems(record)
+        print(json.dumps(record, ensure_ascii=False))
+    Path("distill").mkdir(exist_ok=True)
+    Path("distill/held_out.txt").write_text("\n".join(held_out) + "\n", encoding="utf-8")
+    print(f"{len(records)} training prompts, {len(held_out)} held out", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()</code></pre>
+<p>Each training record is the exact prompt <code>/ask</code> sends: your system prompt, and the user message with the retrieved sources and the question. The student is being taught your task, not general knowledge. About the label <code>bedrock-conversation-2024</code>: the documentation page I read spelled it that way in its example and differently in its text. If the job rejects your file for its schema version, that is the first thing to check.</p>
+</li>
+
+<li>
+<p>The arithmetic of section 4. Create <code>eval/break_even.py</code>:</p>
+<pre><code>"""Is a distilled model worth it? Arithmetic on prices you looked up yourself.
+
+    uv run python -m eval.break_even distill/prices.json
+"""
+
+import json
+import math
+import sys
+from pathlib import Path
+
+
+def cost_per_query(model: dict, input_tokens: int, output_tokens: int) -&gt; float:
+    """Dollars for one query. Prices are per million tokens."""
+    return (input_tokens * model["input_usd"] + output_tokens * model["output_usd"]) / 1_000_000
+
+
+def break_even(plan: dict) -&gt; dict:
+    """How many queries a month, and how many months, until distilling has paid for itself."""
+    tokens = plan["input_tokens"], plan["output_tokens"]
+    teacher = cost_per_query(plan["teacher"], *tokens)
+    student = cost_per_query(plan["student"], *tokens)
+    saving = teacher - student
+    monthly = plan["monthly_fixed_usd"]
+    if saving &lt;= 0:
+        return {"teacher_per_1000": teacher * 1000, "student_per_1000": student * 1000,
+                "queries_to_cover_month": None, "months_to_repay": None}
+    monthly_saving = saving * plan["queries_per_month"] - monthly
+    return {
+        "teacher_per_1000": teacher * 1000,
+        "student_per_1000": student * 1000,
+        "queries_to_cover_month": math.ceil(monthly / saving),
+        "months_to_repay": math.ceil(plan["one_off_usd"] / monthly_saving) if monthly_saving &gt; 0 else None,
+    }
+
+
+if __name__ == "__main__":
+    plan = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+    result = break_even(plan)
+    print(f"teacher            ${result['teacher_per_1000']:.2f} per 1,000 queries")
+    print(f"student            ${result['student_per_1000']:.2f} per 1,000 queries")
+    if result["queries_to_cover_month"] is None:
+        print("the student is not cheaper per query: distilling cannot pay off")
+    else:
+        print(f"fixed costs covered from {result['queries_to_cover_month']:,} queries a month")
+        months = result["months_to_repay"]
+        print(f"one-off cost repaid after {months} month(s)" if months else "at this volume the one-off cost is never repaid")</code></pre>
+<p><code>*tokens</code> unpacks a tuple into two arguments. <code>math.ceil</code> rounds up, because 649.4 queries do not cover a cost that needs 650. Then test both files. Create <code>tests/test_distill.py</code>:</p>
+<pre><code>import json
+
+from eval.break_even import break_even, cost_per_query
+from eval.distill_dataset import SCHEMA, build, is_held_out, problems, to_record
+
+PLAN = {
+    "input_tokens": 2600, "output_tokens": 160, "queries_per_month": 20_000,
+    "teacher": {"input_usd": 1.0, "output_usd": 4.0},
+    "student": {"input_usd": 0.05, "output_usd": 0.2},
+    "one_off_usd": 30.0, "monthly_fixed_usd": 2.0,
+}
+
+
+def test_a_prompt_only_record_has_one_user_message():
+    record = to_record("Be brief.", "What is the limit?")
+    assert record == {
+        "schemaVersion": SCHEMA,
+        "system": [{"text": "Be brief."}],
+        "messages": [{"role": "user", "content": [{"text": "What is the limit?"}]}],
+    }
+    assert problems(record) == []
+    assert json.loads(json.dumps(record)) == record
+
+
+def test_a_labelled_record_adds_the_assistant_reply():
+    record = to_record("Be brief.", "What is the limit?", "100000 rupees [1].")
+    assert [m["role"] for m in record["messages"]] == ["user", "assistant"]
+    assert problems(record) == []
+
+
+def test_problems_names_what_is_wrong():
+    bad = {"schemaVersion": "v1", "messages": [{"role": "assistant", "content": [{"text": " "}]}]}
+    assert problems(bad) == [
+        f"schemaVersion must be {SCHEMA!r}",
+        "the first message must come from the user",
+        "a assistant message has no text",
+    ]
+
+
+def test_build_removes_repeats_and_keeps_some_back():
+    questions = [f"What is rule number {n}?" for n in range(200)] + ["what is rule  number 7?", ""]
+    records, held_out = build(questions, lambda q: ("system", f"Sources...\n\nQuestion: {q}"))
+    assert len(records) + len(held_out) == 200, "the repeat and the empty line are dropped"
+    assert 20 &lt;= len(held_out) &lt;= 60, "about a fifth is held out"
+    asked = {r["messages"][0]["content"][0]["text"].split("Question: ")[1] for r in records}
+    assert asked.isdisjoint(held_out), "no held-out question is in the training file"
+    assert is_held_out("What is rule number 7?") == is_held_out("what is rule  number 7?")
+
+
+def test_break_even_by_hand():
+    assert cost_per_query(PLAN["teacher"], 2600, 160) == (2600 * 1.0 + 160 * 4.0) / 1_000_000
+    result = break_even(PLAN)
+    assert round(result["teacher_per_1000"], 3) == 3.24 and round(result["student_per_1000"], 3) == 0.162
+    assert result["queries_to_cover_month"] == 650
+    assert result["months_to_repay"] == 1
+
+
+def test_low_volume_never_repays():
+    result = break_even({**PLAN, "queries_per_month": 500})
+    assert result["queries_to_cover_month"] == 650 and result["months_to_repay"] is None</code></pre>
+<pre><code>uv run pytest -q tests/test_distill.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>6 passed in 0.05s</code></pre>
+</li>
+
+<li>
+<p>Build the two files, then measure before you train anything. The held-out questions go through the large model and through the small one, untuned, with your judge from lesson 16:</p>
+<pre><code>uv run --env-file .env python -m eval.distill_dataset distill/questions.txt &gt; distill/train.jsonl
+head -c 400 distill/train.jsonl</code></pre>
+<p>Not run here. The last line on your screen should be a count such as <code>212 training prompts, 51 held out</code>. Then write <code>eval/compare_models.py</code> yourself: for each question in <code>distill/held_out.txt</code>, get the chunks once, and call <code>pipeline.answer</code> twice with <code>generate=functools.partial(llm.generate, model_id=...)</code>, once for the teacher's id and once for the student's. Report for each model the abstain rate, the judged faithfulness, the mean output tokens and the median latency. Two rows.</p>
+<p>That table may end the lesson. If the small model is already as faithful as the large one on your task, there is nothing to distil: use the small model and write down that you checked. This is the most common honest outcome for a grounded task, because the retrieved sources do most of the work.</p>
+</li>
+
+<li>
+<p>Compute the verdict. Create <code>distill/prices.json</code> with numbers you looked up today, and the token counts and volume from your own log:</p>
+<pre><code>{
+  "input_tokens": 2600, "output_tokens": 160, "queries_per_month": 20000,
+  "teacher": {"input_usd": 1.0, "output_usd": 4.0},
+  "student": {"input_usd": 0.05, "output_usd": 0.2},
+  "one_off_usd": 30.0, "monthly_fixed_usd": 2.0
+}</code></pre>
+<p>Every number above is invented for the arithmetic. <code>student</code> is the price per million tokens of the <em>custom</em> model, which may differ from the base model's; <code>one_off_usd</code> is the job; <code>monthly_fixed_usd</code> is whatever is charged for storing and hosting a custom model whether or not it is used.</p>
+<pre><code>uv run python -m eval.break_even distill/prices.json</code></pre>
+<span class="cap">Expected, with the invented numbers</span>
+<pre class="out"><code>teacher            $3.24 per 1,000 queries
+student            $0.16 per 1,000 queries
+fixed costs covered from 650 queries a month
+one-off cost repaid after 1 month(s)</code></pre>
+<p>Now put in your real <code>queries_per_month</code>. For a portfolio project that number is small. With 500:</p>
+<pre class="out"><code>teacher            $3.24 per 1,000 queries
+student            $0.16 per 1,000 queries
+fixed costs covered from 650 queries a month
+at this volume the one-off cost is never repaid</code></pre>
+</li>
+
+<li>
+<p>Decide. If step 4 showed a real quality gap and step 5 says the job fits inside what is left of this month's 20 dollars, run it once, for the experience and for the third row of the table. Otherwise stop here: you have done the engineering, and "I measured it and it did not pay" is a stronger sentence in an interview than "I distilled a model".</p>
+<p>If you go ahead: upload the file with <code>aws s3 cp distill/train.jsonl s3://$DOCS_BUCKET/distill/train.jsonl</code>, then start the job in the console (Amazon Bedrock, <em>Custom models</em>, create a distillation job), which also creates the service role that lets Bedrock read your bucket. This is the request the console makes, as a script, so that you can see the fields:</p>
+<pre><code>"""Start one Bedrock Model Distillation job. It costs money: run eval.break_even first.
+
+    uv run --env-file .env python scripts/start_distillation.py arn:aws:iam::ACCOUNT:role/ROLE
+"""
+
+import os
+import sys
+
+import boto3
+
+TEACHER = "amazon.nova-pro-v1:0"
+STUDENT = "amazon.nova-micro-v1:0:128k"
+
+
+def job_request(role_arn: str, bucket: str, run: int = 1) -&gt; dict:
+    return {
+        "jobName": f"ragdocs-distill-{run}",
+        "customModelName": f"ragdocs-answerer-{run}",
+        "roleArn": role_arn,
+        "baseModelIdentifier": STUDENT,
+        "customizationType": "DISTILLATION",
+        "trainingDataConfig": {"s3Uri": f"s3://{bucket}/distill/train.jsonl"},
+        "outputDataConfig": {"s3Uri": f"s3://{bucket}/distill/output/"},
+        "customizationConfig": {
+            "distillationConfig": {
+                "teacherModelConfig": {"teacherModelIdentifier": TEACHER, "maxResponseLengthForInference": 1000}
+            }
+        },
+    }
+
+
+def main(role_arn: str, client=None) -&gt; str:
+    client = client or boto3.client("bedrock", region_name=os.environ["AWS_REGION"])
+    job = client.create_model_customization_job(**job_request(role_arn, os.environ["DOCS_BUCKET"]))
+    print(job["jobArn"])
+    return job["jobArn"]
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])</code></pre>
+<p>I checked that request against the service's description with a test; I could not send it. A job takes hours. When it finishes, deploy the custom model for on-demand inference as "Set up inference for a custom model" describes (the distillation guide links to it), add a third row to your table by passing its ARN as the model id, and then <strong>delete the deployment and the custom model</strong> unless your break-even says to keep them. A forgotten custom model is the kind of line on a bill this course keeps warning you about.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>The test <code>test_build_removes_repeats_and_keeps_some_back</code> builds 200 questions and asserts that between 20 and 60 are held out, not exactly 40. <strong>Before you look,</strong> say why the count is not exactly a fifth, and whether it would change if you ran the test again tomorrow.</p>
+
+<details>
+<summary>Compare</summary>
+<p>Each question is put aside according to one byte of its own hash, so the count behaves like 200 coin flips with a one-in-five coin: close to 40, rarely exactly 40. That is why the test allows a range. And it does not change tomorrow, or on another machine: the same 200 strings always give the same hashes. You get the evenness of a random split without its instability. If you ever need the split to change, for a fresh test set, add a version string to what you hash.</p>
+</details>
+
+<h2>Break it on purpose</h2>
+
+<p>In <code>is_held_out</code>, replace the hash with <code>random.random() &lt; share</code> (and <code>import random</code>). Run the tests.</p>
+
+<details>
+<summary>Compare</summary>
+<p>Run them ten times. In my ten runs, nine passed and one failed, on the last assertion of that same test: <code>is_held_out("What is rule number 7?")</code> and the same question with different spacing now get independent answers, so they agree only by luck. A test that passes nine times in ten is the worst kind, because it teaches you to run it again and move on. And the test is the small problem. In real use, a question held out in this run can be in the training file of the next run, and nothing tells you. Your student's test score would rise from one run to the next for a reason that has nothing to do with the model. This is the leak from lesson 32 in a new place. Put the hash back.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>What does a Bedrock distillation job need from you at minimum?</p>
+    <button>Prompts with your own answers</button>
+    <button>Prompts for the teacher model</button>
+    <button>The weights of a teacher</button>
+    <button>A labelled set of images</button>
+    <p class="explain">You supply prompts, as a file or through your invocation logs, and the service asks the teacher model for the responses and tunes the student on them. Your own answers are optional. You never handle weights: both models stay inside Bedrock.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>The untuned small model matches the large one on your held-out set. What should you do?</p>
+    <button>Distil anyway, for a margin</button>
+    <button>Fine-tune the large model instead</button>
+    <button>Collect more prompts and retry</button>
+    <button>Use the small model untuned</button>
+    <p class="explain">Distillation exists to close a quality gap between a large and a small model. With no gap on a test set you trust, there is nothing to buy, and the small model already gives you the lower price. Write down that you measured it.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why is the split decided by a hash and not by <code>random</code>?</p>
+    <button>Questions always land the same side</button>
+    <button>A hash gives an exact fifth</button>
+    <button>Hashing is faster than random numbers</button>
+    <button>Random splits would need a database</button>
+    <p class="explain">A hash of the question is the same on every run and every machine, so a held-out question can never drift into a later training file. It does not give an exact fifth, as the test's range shows. Speed is irrelevant at this size.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 32: what does a leak between train and test do to the score?</p>
+    <button>It lowers the score unfairly</button>
+    <button>It has no measurable effect</button>
+    <button>It raises the score falsely</button>
+    <button>It makes the score random</button>
+    <p class="explain">Retrieval from <a href="0032-frames-labels-and-a-clean-split.html">lesson 32</a>: when the model has seen the test items, or near copies of them, during training, it scores well by memory, and the number stops predicting how it does on anything new. There it was frames from one session; here it is a question the teacher already answered.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Finish <code>eval/compare_models.py</code> and put its table in the <code>ragdocs</code> README under a heading "Model choice", with the date and both model ids.</li>
+  <li>Under the table, write the verdict from <code>eval.break_even</code> with your real volume, and one sentence saying at what volume the answer would change.</li>
+  <li>If you ran the job: add the third row, the job's actual cost from the billing page, and confirmation that the custom model and its deployment are deleted, or why they are not.</li>
+  <li>Look at one more option on the same console page without using it: fine-tuning with your own labelled answers. Write two sentences on when you would prefer it to distillation (a hint: when no model does the task well enough to be the teacher).</li>
+  <li><strong>Done when:</strong> the README says which model <code>ragdocs</code> uses and why, with a table and a cost line to back it.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p>The original paper is short and readable: <a href="https://arxiv.org/abs/1503.02531">Distilling the Knowledge in a Neural Network</a> (Hinton, Vinyals and Dean, 2015); read sections 1 and 2. Then the Bedrock guide's page on <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/distillation-prepare-datasets.html">preparing datasets for distillation</a>, which is the specification your file has to meet. The whole comparison is on the <a href="../reference/distillation-and-serving-cheatsheet.html">distillation and serving cheat sheet</a>.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me your two-row table and your <code>prices.json</code>, and I will tell you whether I would run the job in your place. Next Monday, in week 11, is <a href="0036-the-forward-pass-in-rust.html">lesson 36: the forward pass in Rust</a>.</p>
+  <p><button class="mark-done" data-lesson="0046">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

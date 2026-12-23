@@ -1,6 +1,6 @@
 # Writing missions for the game
 
-One folder per lesson: `content/lessons/NNNN/`. The lesson itself stays in `../ai-engineer/lessons/NNNN-*.html` and is never edited from here. A mission adds graded practice to it: code challenges, an exam, and a worked solution for everything.
+One folder per lesson: `content/lessons/NNNN/`. The lesson itself is `course/lessons/NNNN-*.html` in this repo. A mission adds graded practice to it: code challenges, an exam, and a worked solution for everything.
 
 `content/lessons/0003/` is the model to copy. Check your work with `node tools/verify-content.mjs NNNN`.
 
@@ -41,9 +41,9 @@ c2.*               a second challenge (optional; at most 3)
 ## Challenges
 
 - 1 or 2 per lesson (3 at most). Each is a small kata that isolates **the core idea the lesson teaches**, shrunk until it runs with no network, no model download, no AWS, no Docker and no GPU.
-- **Standard library only.** Python: nothing to `pip install` (no numpy, pydantic, fastapi, qdrant, boto3, torch). Rust: the file is compiled alone with `rustc --edition 2021 --test`, so no crates (no serde, tokio, axum, pyo3, anyhow, clap). When the lesson's subject is a library, test the logic underneath it: the chunking arithmetic, the rank-fusion formula, the recall and MRR maths, the tool-calling loop driven by a scripted fake model, the SSE line framing, the percentile calculation, the prompt assembly, the JSON-RPC dispatch (in Python, where `json` is in the standard library), the error enum and `?` plumbing, the trait a real crate would ask you to implement.
+- **Standard library only.** Python: nothing to `pip install` (no numpy, pydantic, fastapi, httpx, boto3, torch). Rust: the file is compiled alone with `rustc --edition 2021 --test`, so no crates (no serde, tokio, axum, pyo3, anyhow, clap). When the lesson's subject is a library, test the logic underneath it: the chunking arithmetic, the rank-fusion formula, the recall and MRR maths, the tool-calling loop driven by a scripted fake model, the SSE line framing, the percentile calculation, the prompt assembly, the JSON-RPC dispatch (in Python, where `json` is in the standard library), the error enum and `?` plumbing, the trait a real crate would ask you to implement.
 - Choose the language the lesson is about. A Rust lesson gets at least one Rust challenge. A lesson with both gets one of each when that is natural.
-- Use the lesson's own names, signatures and behaviour where the lesson fixes them (also see `../ai-engineer/_build/SPEC.md`), so the kata is practice for the real code, not a different design.
+- Use the lesson's own names, signatures and behaviour where the lesson fixes them (read them from the lesson page), so the kata is practice for the real code, not a different design.
 - Size: 10 to 40 lines for the learner to write, 15 to 30 minutes. Not a retyping exercise: the brief gives signatures, rules and examples, never the body.
 - **brief.md**: what to build, exact signatures, the rules, 1 to 3 worked examples with values, and any edge cases the tests check. Say what may be assumed. No solution code.
 - **starter**: signatures with docs and a placeholder body. It must compile (Rust: `todo!("...")`) or import (Python: `raise NotImplementedError("...")`) so the learner sees failing tests, not a crash. Give helper code that is not the point of the exercise.

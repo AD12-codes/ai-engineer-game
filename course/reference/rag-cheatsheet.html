@@ -22,8 +22,8 @@
   <span>ingest</span><i>→</i>
   <span>data/clean</span><i>→</i>
   <span>chunk</span><i>→</i>
-  <span>embed</span><i>→</i>
-  <span>Qdrant</span>
+  <span>embed (Titan)</span><i>→</i>
+  <span>S3 Vectors</span>
 </div>
 <div class="flow">
   <span>Question</span><i>→</i>
@@ -37,11 +37,11 @@
 
 <table>
 <tr><th>File</th><th>Holds</th><th>Lesson</th></tr>
-<tr><td><code>ragdocs/models.py</code></td><td>pydantic models for documents, chunks, requests, responses</td><td><a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">7</a>, 10, 11</td></tr>
+<tr><td><code>ragdocs/models.py</code></td><td>pydantic models for documents, chunks, requests, responses</td><td><a href="../lessons/0007-skeleton-fastapi-and-s3.html">7</a>, 10, 11</td></tr>
 <tr><td><code>ragdocs/ingest.py</code></td><td><code>data/raw</code> + manifest to <code>data/clean/*.json</code></td><td><a href="../lessons/0008-ingest-pdf-and-html.html">8</a></td></tr>
 <tr><td><code>ragdocs/chunker.py</code></td><td><code>chunk_text</code>, <code>chunk_document</code></td><td><a href="../lessons/0009-chunk-with-overlap.html">9</a></td></tr>
-<tr><td><code>ragdocs/embedder.py</code></td><td><code>embed(texts)</code></td><td><a href="../lessons/0010-embed-and-store-in-qdrant.html">10</a></td></tr>
-<tr><td><code>ragdocs/store.py</code></td><td>Qdrant collection, upsert, vector search, indexing command</td><td>10, 14</td></tr>
+<tr><td><code>ragdocs/embedder.py</code></td><td><code>embed(texts)</code></td><td><a href="../lessons/0010-embed-and-store-in-s3-vectors.html">10</a></td></tr>
+<tr><td><code>ragdocs/store.py</code></td><td>S3 Vectors index: <code>reset_index</code>, <code>upsert_chunks</code>, <code>search</code>, <code>all_chunks</code>, indexing command</td><td>10, 14</td></tr>
 <tr><td><code>ragdocs/llm.py</code></td><td><code>generate(system, user)</code> on Bedrock Converse</td><td><a href="../lessons/0011-ask-with-bedrock.html">11</a></td></tr>
 <tr><td><code>ragdocs/pipeline.py</code></td><td><code>Pipeline.search</code>, <code>.answer</code>, <code>.ask</code>; prompt; citation check; request log</td><td>10, 11, <a href="../lessons/0012-cite-or-say-i-dont-know.html">12</a>, 14, 15</td></tr>
 <tr><td><code>ragdocs/bm25.py</code>, <code>fusion.py</code></td><td><code>BM25Index</code>, <code>rrf</code></td><td><a href="../lessons/0014-bm25-and-rank-fusion.html">14</a></td></tr>
@@ -54,16 +54,16 @@
 <h2 id="commands">Commands</h2>
 <table>
 <tr><th>Command</th><th>Does</th></tr>
-<tr><td><code>docker compose up -d</code></td><td>Start Qdrant on port 6333</td></tr>
+<tr><td><code>aws login</code></td><td>Fresh short-lived credentials; nothing to start locally, the index is in your AWS account</td></tr>
 <tr><td><code>uv run python -m ragdocs.ingest</code></td><td>Raw files to <code>data/clean/</code></td></tr>
-<tr><td><code>uv run python -m ragdocs.store</code></td><td>Drop and rebuild the <code>chunks</code> collection from <code>data/clean/</code></td></tr>
+<tr><td><code>uv run python -m ragdocs.store</code></td><td>Delete and rebuild the <code>chunks</code> index from <code>data/clean/</code> (embeds every chunk, so it costs a little)</td></tr>
 <tr><td><code>uv run --env-file .env uvicorn ragdocs.api:app --reload --port 8000</code></td><td>Run the API (restart after re-indexing: the BM25 index is built in memory on first hybrid query)</td></tr>
-<tr><td><code>uv run pytest -q</code></td><td>All tests; no Docker, model download or AWS needed</td></tr>
+<tr><td><code>uv run pytest -q</code></td><td>All tests; no Docker and no AWS account needed</td></tr>
 <tr><td><code>uv run python -m eval.run_eval --mode hybrid --k 5</code></td><td>Retrieval metrics for one mode</td></tr>
 <tr><td><code>uv run --env-file .env python -m eval.run_eval --mode hybrid_rerank --judge</code></td><td>The same plus judged answers (calls Bedrock)</td></tr>
 </table>
 
-<p>Environment (<code>.env</code>): <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code>, <code>QDRANT_URL</code> (default <code>http://localhost:6333</code>), <code>ASK_MODE</code> (default <code>vector</code>).</p>
+<p>Environment (<code>.env</code>): <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code>, <code>VECTOR_BUCKET</code>, <code>ASK_MODE</code> (default <code>vector</code>); optional <code>EMBED_URL</code> and <code>RERANK_URL</code> (the Rust fast path, lesson 20), <code>GUARDRAIL_ID</code> and <code>GUARDRAIL_VERSION</code> (lesson 43). No keys: credentials come from <code>aws login</code>, or from the server's role (lesson 44).</p>
 
 <h2 id="data">Data shapes</h2>
 <pre><code>class Document(BaseModel):
@@ -95,7 +95,7 @@ class Chunk(BaseModel):
 <tr><td><code>POST /search</code></td><td><code>{"query": str, "k": 5, "mode": "vector" | "hybrid" | "hybrid_rerank"}</code></td><td><code>{"results": [{"chunk_id", "doc_id", "title", "source", "text", "score"}]}</code></td></tr>
 <tr><td><code>POST /ask</code></td><td><code>{"question": str, "k": 5}</code></td><td><code>{"answer", "citations": [{"chunk_id", "title", "source"}], "abstained", "latency_ms", "input_tokens", "output_tokens"}</code></td></tr>
 </table>
-<p>A body that does not fit the model gets a 422 before your code runs. <code>score</code> means cosine similarity in <code>vector</code> mode, the RRF sum in <code>hybrid</code>, and the raw cross-encoder output in <code>hybrid_rerank</code>; compare scores only within one mode.</p>
+<p>A body that does not fit the model gets a 422 before your code runs. <code>score</code> means cosine similarity in <code>vector</code> mode, the RRF sum in <code>hybrid</code>, and the rerank model's relevance score in <code>hybrid_rerank</code>; compare scores only within one mode.</p>
 
 <h2 id="chunking">Chunking</h2>
 <pre><code>chunk_text(text: str, max_chars: int = 2000, overlap: int = 200) -&gt; list[str]</code></pre>
@@ -107,16 +107,18 @@ class Chunk(BaseModel):
   <li>The behaviour is frozen: <a href="../lessons/0018-port-the-chunker-to-rust.html">lesson 18</a> ports it to Rust with identical output.</li>
 </ul>
 
-<h2 id="store">Embedding and Qdrant</h2>
+<h2 id="store">Embedding and S3 Vectors</h2>
 <table>
 <tr><th>Thing</th><th>Value</th></tr>
-<tr><td>Embedder</td><td><code>embed(texts: list[str]) -&gt; list[list[float]]</code>, fastembed, <code>BAAI/bge-small-en-v1.5</code>, 384 numbers per text</td></tr>
-<tr><td>Collection</td><td><code>chunks</code>, size 384, cosine distance</td></tr>
-<tr><td>Point id</td><td><code>str(uuid.uuid5(uuid.NAMESPACE_URL, chunk_id))</code>; ids must be unsigned integers or UUIDs</td></tr>
-<tr><td>Payload</td><td>the <code>Chunk</code> fields, via <code>chunk.model_dump()</code></td></tr>
-<tr><td>Search</td><td><code>client.query_points("chunks", query=vector, limit=k, with_payload=True).points</code></td></tr>
-<tr><td>Read all</td><td><code>client.scroll("chunks", limit=256, offset=offset, with_payload=True)</code> until the offset is <code>None</code></td></tr>
-<tr><td>In tests</td><td><code>QdrantClient(":memory:")</code>, same API, no server</td></tr>
+<tr><td>Embedder</td><td><code>embed(texts: list[str]) -&gt; list[list[float]]</code>, Titan Text Embeddings V2 (<code>amazon.titan-embed-text-v2:0</code>) through <code>bedrock-runtime.invoke_model</code>, 256 numbers per text, normalised, one text per request</td></tr>
+<tr><td>Client</td><td><code>boto3.client("s3vectors")</code>; every call takes <code>vectorBucketName</code> and <code>indexName</code></td></tr>
+<tr><td>Index</td><td><code>chunks</code>, <code>dataType="float32"</code>, <code>dimension=256</code>, <code>distanceMetric="cosine"</code>, <code>text</code> listed as non-filterable metadata</td></tr>
+<tr><td>Key</td><td>the <code>chunk_id</code>; writing the same key again replaces the vector</td></tr>
+<tr><td>Metadata</td><td>the <code>Chunk</code> fields, via <code>chunk.model_dump()</code></td></tr>
+<tr><td>Write</td><td><code>client.put_vectors(**target(), vectors=[{"key", "data": {"float32": vector}, "metadata"}])</code>, in batches</td></tr>
+<tr><td>Search</td><td><code>client.query_vectors(**target(), queryVector={"float32": vector}, topK=k, returnMetadata=True, returnDistance=True)["vectors"]</code>; <code>score = 1 - distance</code></td></tr>
+<tr><td>Read all</td><td><code>client.list_vectors(**target(), maxResults=500, returnMetadata=True)</code>, following <code>nextToken</code> until there is none</td></tr>
+<tr><td>In tests</td><td><code>FakeVectors</code> from <code>tests/fakes.py</code>: the same four methods over a dict, no network</td></tr>
 </table>
 
 <h2 id="llm">Bedrock Converse</h2>
@@ -174,9 +176,9 @@ def build_user_prompt(question: str, chunks: list[Chunk]) -&gt; str:
 <h2 id="hybrid">Search modes</h2>
 <table>
 <tr><th>Mode</th><th>Steps</th></tr>
-<tr><td><code>vector</code></td><td>embed the query; top <code>k</code> by cosine from Qdrant</td></tr>
+<tr><td><code>vector</code></td><td>embed the query; top <code>k</code> by cosine from S3 Vectors</td></tr>
 <tr><td><code>hybrid</code></td><td>top 20 by cosine and top 20 by BM25; fuse with RRF; top <code>k</code></td></tr>
-<tr><td><code>hybrid_rerank</code></td><td>as hybrid; cross-encoder scores the first 20 fused results; sort by that score; top <code>k</code></td></tr>
+<tr><td><code>hybrid_rerank</code></td><td>as hybrid; a rerank model on Bedrock (<code>amazon.rerank-v1:0</code>, called in us-west-2) scores the first 20 fused results; sort by that score; top <code>k</code></td></tr>
 </table>
 <pre><code>BM25:  score = sum over query terms t of
                idf(t) * tf * (k1 + 1) / (tf + k1 * (1 - b + b * len / avg_len))
@@ -224,15 +226,15 @@ def test_search_rejects_an_unknown_mode(api):
     assert response.status_code == 422</code></pre>
 <table>
 <tr><th>Real</th><th>Stand-in</th></tr>
-<tr><td><code>embedder.embed</code> (model download)</td><td><code>fake_embed</code>: words hashed into 384 buckets with <code>hashlib</code>, normalised</td></tr>
-<tr><td><code>rerank.rerank</code> (model download)</td><td><code>fake_rerank</code>: number of shared words</td></tr>
+<tr><td><code>embedder.embed</code> (Bedrock)</td><td><code>fake_embed</code>: words hashed into 256 buckets with <code>hashlib</code>, normalised</td></tr>
+<tr><td><code>rerank.rerank</code> (Bedrock)</td><td><code>fake_rerank</code>: number of shared words</td></tr>
 <tr><td><code>llm.generate</code> (Bedrock)</td><td><code>FakeLLM(reply)</code>: fixed reply, records prompts</td></tr>
-<tr><td>Qdrant server</td><td><code>QdrantClient(":memory:")</code></td></tr>
+<tr><td>S3 Vectors</td><td><code>FakeVectors()</code></td></tr>
 <tr><td>boto3 client</td><td><code>botocore.stub.Stubber</code></td></tr>
 </table>
 
 <footer class="lesson-foot">
-  <p>Sources: <a href="https://fastapi.tiangolo.com/tutorial/body/">FastAPI</a>, <a href="https://pydantic.dev/docs/validation/latest/concepts/models/">pydantic</a>, <a href="https://qdrant.tech/documentation/quickstart/">Qdrant</a>, <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html">Bedrock Converse</a>, <a href="https://lucene.apache.org/core/9_9_0/core/org/apache/lucene/search/similarities/BM25Similarity.html">Lucene BM25Similarity</a>, <a href="https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf">Cormack et al. 2009</a>, <a href="https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/">Ragas</a>. From lessons <a href="../lessons/0007-skeleton-fastapi-and-qdrant.html">7</a> to <a href="../lessons/0016-judge-faithfulness.html">16</a>. For Python syntax see <a href="python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
+  <p>Sources: <a href="https://fastapi.tiangolo.com/tutorial/body/">FastAPI</a>, <a href="https://pydantic.dev/docs/validation/latest/concepts/models/">pydantic</a>, <a href="https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-vectors.html">Amazon S3 Vectors</a>, <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference.html">Bedrock Converse</a>, <a href="https://lucene.apache.org/core/9_9_0/core/org/apache/lucene/search/similarities/BM25Similarity.html">Lucene BM25Similarity</a>, <a href="https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf">Cormack et al. 2009</a>, <a href="https://docs.ragas.io/en/stable/concepts/metrics/available_metrics/faithfulness/">Ragas</a>. From lessons <a href="../lessons/0007-skeleton-fastapi-and-s3.html">7</a> to <a href="../lessons/0016-judge-faithfulness.html">16</a>. For Python syntax see <a href="python-for-ts-developers.html">Python for TypeScript developers</a>.</p>
 </footer>
 
 </main>

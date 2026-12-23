@@ -27,7 +27,7 @@
   <span class="now">CLI</span>
 </div>
 
-<p>You can load records and compare two vectors. Search is the step that joins them: compare one query vector with <em>all</em> the records and return the <code>k</code> closest. This is exact, brute-force nearest-neighbour search. Qdrant, which you start using next week, exists to avoid scanning everything; knowing the exact version is how you will judge what it trades away.</p>
+<p>You can load records and compare two vectors. Search is the step that joins them: compare one query vector with <em>all</em> the records and return the <code>k</code> closest. This is exact, brute-force nearest-neighbour search. A vector index such as Amazon S3 Vectors, which you start using next week, exists to avoid scanning everything; knowing the exact version is how you will judge what it trades away.</p>
 
 <p><strong>Your win today:</strong> <code>cargo run -- --file tiny.json --like 0 -k 3</code> prints the three records closest to record 0, best first.</p>
 
@@ -72,7 +72,7 @@ let scaled: Vec&lt;f32&gt; = v.iter().map(|x| x * scale).collect();</code></pre>
 
 <h2>4. A lifetime says where a returned reference points</h2>
 
-<p><code>top_k</code> returns references to records. Copying a 384-float vector for each hit would be waste. But it takes two borrowed inputs, the query and the records, and a returned reference must not outlive the thing it points into. The compiler will not guess which input that is, so you name it once:</p>
+<p><code>top_k</code> returns references to records. Copying a 256-float vector for each hit would be waste. But it takes two borrowed inputs, the query and the records, and a returned reference must not outlive the thing it points into. The compiler will not guess which input that is, so you name it once:</p>
 
 <pre><code>fn top_k&lt;'a&gt;(query: &amp;[f32], records: &amp;'a [Record], k: usize) -&gt; Vec&lt;(f32, &amp;'a Record)&gt;</code></pre>
 

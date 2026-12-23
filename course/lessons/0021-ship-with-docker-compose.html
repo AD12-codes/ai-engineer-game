@@ -18,17 +18,17 @@
 
 <div class="flow">
   <span class="now">docker compose up</span><i>→</i>
-  <span>qdrant :6333</span><i>+</i>
   <span>fastpath :8001</span><i>+</i>
   <span>api :8000</span><i>→</i>
-  <span>Demo (day 29)</span>
+  <span>AWS</span><i>→</i>
+  <span>Your server (day 29)</span>
 </div>
 
-<p>Week 5 is about shipping project 1. Compose already runs Qdrant for you (<a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>). Today the Rust service and the Python API join it as containers. Tomorrow's cost-capped demo deploy and the README's "run it" section both depend on this working.</p>
+<p>Week 5 is about shipping project 1. Your data already lives on AWS: the documents in S3, the vectors in S3 Vectors, the models on Bedrock. What is left on your laptop is two small programs that hold no state at all. Today they become two containers. That is what makes tomorrow's deploy to your own server short: the server needs Docker, the two images and permission to call AWS, and nothing else.</p>
 
-<p><strong>Your win today:</strong> on a clean clone, <code>cp .env.example .env</code>, fill in credentials, <code>docker compose up --build</code>, and <code>/ask</code> answers on port 8000.</p>
+<p><strong>Your win today:</strong> on a clean clone, <code>cp .env.example .env</code>, hand it a short-lived AWS session, <code>docker compose up --build</code>, and <code>/ask</code> answers on port 8000. The same two images are in a private registry on AWS, ready to be pulled by your server.</p>
 
-<p class="note"><strong>What I could and could not check.</strong> The machine I prepared this on has the Docker CLI but no Docker daemon, so I have not built or started these images. I did lint both Dockerfiles with hadolint 2.15.1 (clean), validate the compose file with <code>docker compose config</code>, run the <code>uv sync</code> line outside Docker, and test the shutdown code in step 1. Expect to fix one or two things on your machine; the likely ones are listed at the end of "Build it".</p>
+<p class="note"><strong>What was and was not checked.</strong> Both images were built, started, stopped and pushed to ECR on an Apple Silicon Mac on 23 December 2026 (Docker 29.8, Compose v5.5), and the outputs below marked as real come from that run. It found one bug, which is fixed in the Python Dockerfile below: the API could not create its <code>logs</code> folder. With that fix a real <code>/ask</code> went through both containers and came back with a cited answer in two seconds.</p>
 
 <h2>1. Two stages: build big, ship small</h2>
 
@@ -58,10 +58,10 @@ COPY --from=build /…/fastpath /usr/local/bin/</code></pre></div>
 
 <h2>3. Containers find each other by name, and stop when asked</h2>
 
-<p>Inside a container, <code>localhost</code> is that container. Compose puts the services on one network where each service name is a hostname, so the API reaches Rust at <code>http://fastpath:8001</code> and Qdrant at <code>http://qdrant:6333</code>. This is why you read those addresses from the environment (<code>QDRANT_URL</code>, <code>EMBED_URL</code>) and never hard-coded them.</p>
+<p>Inside a container, <code>localhost</code> is that container. Compose puts the services on one network where each service name is a hostname, so the API reaches Rust at <code>http://fastpath:8001</code>. This is why you read that address from the environment (<code>EMBED_URL</code>, <code>RERANK_URL</code>) and never hard-coded it. AWS is reached the same way from inside a container as from your laptop, over HTTPS, so nothing changes there except where the credentials come from.</p>
 
 <p>Order matters too. By default Compose waits only until a dependency's container is running, not until it is ready; with a <code>healthcheck</code> and <code>condition: service_healthy</code> it waits for the check to pass
-(<a href="https://docs.docker.com/compose/how-tos/startup-order/">Compose docs: startup order</a>). fastpath downloads two models on its first start, so the API must wait for it.</p>
+(<a href="https://docs.docker.com/compose/how-tos/startup-order/">Compose docs: startup order</a>). The API calls fastpath on its first search, so it waits for it.</p>
 
 <p>Stopping is a message as well: <code>docker compose down</code> sends each container SIGTERM and, after a grace period, kills it. A well-behaved server finishes the requests in flight and exits. In Rust you wait for "Ctrl-C or SIGTERM, whichever comes first" with <code>tokio::select!</code>, which is <code>Promise.race</code> for futures
 (<a href="https://tokio.rs/tokio/topics/shutdown">tokio: graceful shutdown</a>).</p>
@@ -102,7 +102,7 @@ shutting down</code></pre>
 FROM rust:1-slim-trixie AS build
 # hadolint ignore=DL3008
 RUN apt-get update \
-    &amp;&amp; apt-get install -y --no-install-recommends pkg-config libssl-dev g++ \
+    &amp;&amp; apt-get install -y --no-install-recommends gcc g++ make cmake \
     &amp;&amp; rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
@@ -118,22 +118,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM debian:trixie-slim
 # hadolint ignore=DL3008
 RUN apt-get update \
-    &amp;&amp; apt-get install -y --no-install-recommends ca-certificates libssl3t64 curl \
+    &amp;&amp; apt-get install -y --no-install-recommends ca-certificates curl \
     &amp;&amp; rm -rf /var/lib/apt/lists/* \
-    &amp;&amp; useradd --create-home --uid 10001 app \
-    &amp;&amp; mkdir /models &amp;&amp; chown app /models
+    &amp;&amp; useradd --create-home --uid 10001 app
 COPY --from=build /usr/local/bin/fastpath /usr/local/bin/fastpath
 USER 10001
-# fastembed downloads models here on first start; compose mounts a volume on it.
-ENV FASTEMBED_CACHE_DIR=/models
 EXPOSE 8001
-HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --retries=3 \
+HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
     CMD ["curl", "-fsS", "http://localhost:8001/health"]
 CMD ["fastpath"]</code></pre>
 <p>And <code>rust/fastpath/.dockerignore</code>, so your local build directory is not sent to Docker:</p>
-<pre><code>target
-.fastembed_cache</code></pre>
-<p>The process runs as a normal user, not root. The model cache is a directory a volume can be mounted on, so the download happens once, not on every start.</p>
+<pre><code>target</code></pre>
+<p>The process runs as a normal user, not root. <code>ca-certificates</code> is the one runtime package that matters: without it the service cannot verify the TLS certificate of any AWS endpoint, and every call fails. The build stage has a C compiler because the SDK's cryptography library is compiled from C.</p>
 </li>
 
 <li>
@@ -142,7 +138,8 @@ CMD ["fastpath"]</code></pre>
   <li>Base image <code>python:3.13-slim-trixie</code>; get uv with <code>COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /uvx /bin/</code>.</li>
   <li>Copy <code>pyproject.toml</code>, <code>uv.lock</code> and <code>rust/chunker/pyproject.toml</code> first (the last one because the chunker is a workspace member and uv needs to see it), then <code>uv sync --frozen --no-dev --no-install-workspace</code>.</li>
   <li>Only then copy the <code>ragdocs/</code> package.</li>
-  <li>Run as a non-root user, put <code>/app/.venv/bin</code> on <code>PATH</code>, and start uvicorn on <code>0.0.0.0:8000</code> without <code>--reload</code>.</li>
+  <li>Create a non-root user, and a <code>logs</code> folder that this user owns: <code>setup_logging</code> from <a href="0012-cite-or-say-i-dont-know.html">lesson 12</a> creates <code>logs/</code> in the working directory, and <code>/app</code> belongs to root.</li>
+  <li>Run as that user, put <code>/app/.venv/bin</code> on <code>PATH</code>, and start uvicorn on <code>0.0.0.0:8000</code> without <code>--reload</code>.</li>
 </ul>
 <details><summary>Compare with my version</summary>
 <pre><code># syntax=docker/dockerfile:1
@@ -165,12 +162,15 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 COPY ragdocs ./ragdocs
 
-RUN useradd --create-home --uid 10001 app
+# The API writes logs/ask.jsonl; /app is root's, so give the app user that one folder.
+RUN useradd --create-home --uid 10001 app \
+    &amp;&amp; mkdir /app/logs &amp;&amp; chown 10001 /app/logs
 USER 10001
 ENV PATH="/app/.venv/bin:$PATH"
 EXPOSE 8000
 CMD ["uvicorn", "ragdocs.api:app", "--host", "0.0.0.0", "--port", "8000"]</code></pre>
 <p><code>--no-install-workspace</code> means the Rust chunker is not built into this image. That is fine: the <code>try / except ImportError</code> you added to <code>chunker.py</code> in lesson 18 falls back to Python, and the API container only serves queries. Ingestion still runs on your machine with the Rust chunker.</p>
+<p>The <code>logs</code> line is the bug the real run found. Without it <code>/health</code> answers and every <code>/search</code> and <code>/ask</code> returns 500 with <code>PermissionError: [Errno 13] Permission denied: 'logs'</code> in <code>docker compose logs api</code>. Note what this folder is: inside the container, and gone when the container is removed. On a server you would mount a volume there, or log to standard output and let Docker keep the lines.</p>
 </details>
 <p>Add a <code>.dockerignore</code> next to it:</p>
 <pre><code>.venv
@@ -182,68 +182,84 @@ rust/*/target
 </li>
 
 <li>
-<p>Extend <code>docker-compose.yml</code>. Keep your existing <code>qdrant</code> service with the image tag you pinned; add the other two and the second volume.</p>
+<p>Create <code>docker-compose.yml</code>. This is the first compose file of the project: two services, no volumes, because neither service stores anything.</p>
 <pre><code>services:
-  qdrant:
-    image: qdrant/qdrant # keep the tag you pinned in lesson 0007
-    ports:
-      - "6333:6333"
-    volumes:
-      - qdrant_data:/qdrant/storage
-
   fastpath:
     build: ./rust/fastpath
+    image: ragdocs-fastpath
     ports:
       - "8001:8001"
-    volumes:
-      - models:/models
+    env_file:
+      - .env      # AWS_REGION
+      - .aws.env  # a short-lived AWS session, see step 5
 
   api:
     build: .
+    image: ragdocs-api
     ports:
       - "8000:8000"
-    env_file: .env # AWS_REGION, BEDROCK_MODEL_ID and your AWS credentials
+    env_file:
+      - .env      # AWS_REGION, BEDROCK_MODEL_ID, VECTOR_BUCKET, ASK_MODE
+      - .aws.env
     environment:
-      QDRANT_URL: http://qdrant:6333
       EMBED_URL: http://fastpath:8001
       RERANK_URL: http://fastpath:8001
     depends_on:
-      qdrant:
-        condition: service_started
       fastpath:
-        condition: service_healthy
-
-volumes:
-  qdrant_data:
-  models:</code></pre>
-<p>Check the file before building anything:</p>
-<pre><code>docker compose config --quiet &amp;&amp; echo valid</code></pre>
+        condition: service_healthy</code></pre>
+<p>Check the file before building anything. Compose looks for every <code>env_file</code> when it reads the file, so give it an empty <code>.aws.env</code> for now; the next step fills it.</p>
+<pre><code>touch .aws.env
+docker compose config --quiet &amp;&amp; echo valid</code></pre>
 <span class="cap">Expected</span>
 <pre class="out"><code>valid</code></pre>
 </li>
 
 <li>
-<p>Credentials. The API container calls Bedrock, so it needs AWS credentials and has no access to your <code>~/.aws</code>. For a local demo, add <code>AWS_ACCESS_KEY_ID</code> and <code>AWS_SECRET_ACCESS_KEY</code> to <code>.env</code> (which is git-ignored and, through <code>.dockerignore</code>, never copied into an image), next to <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code> and <code>ASK_MODE</code>. List the names, with empty values, in <code>.env.example</code>.</p>
-<p class="note udemy"><strong>Udemy:</strong> use keys for an IAM user that may only invoke Bedrock models, not your admin user. For why, and for what replaces long-lived keys on real infrastructure (roles), watch the section on security, IAM and governance for AI workloads in your AI Practitioner course.</p>
+<p>Credentials. Both containers call AWS and neither can see your <code>~/.aws</code>. The tempting fix is to create an access key for an IAM user and paste it into <code>.env</code>. Do not: a long-lived key in a file is the most common way AWS accounts are lost, and it is what <a href="0001-set-up-the-toolbox.html">lesson 1</a>'s third rule forbids. Hand the containers the same short-lived session your terminal already has:</p>
+<pre><code>aws configure export-credentials --format env-no-export &gt; .aws.env
+echo ".aws.env" &gt;&gt; .gitignore
+echo ".aws.env" &gt;&gt; .dockerignore</code></pre>
+<p>That writes <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code> and <code>AWS_SESSION_TOKEN</code> for the session <code>aws login</code> made (<a href="https://docs.aws.amazon.com/cli/latest/reference/configure/export-credentials.html">CLI reference: export-credentials</a>). The session token is what makes them temporary: they stop working after some hours, and then you run the command again and restart the stack. In the real run the file had a fourth line, the time the session expires. If the file comes out empty, run <code>aws login</code> first. List <code>AWS_REGION</code>, <code>BEDROCK_MODEL_ID</code>, <code>VECTOR_BUCKET</code> and <code>ASK_MODE</code>, with empty values, in <code>.env.example</code>.</p>
+<p>This is fine for a laptop and wrong for a server, which has no browser to log in with. Tomorrow's lesson gives your server its own identity and its own narrow permissions.</p>
+<p class="note udemy"><strong>Udemy:</strong> for why temporary credentials and roles replace long-lived keys, watch the section on security, IAM and governance for AI workloads in your AI Practitioner course.</p>
 </li>
 
 <li>
 <p>Build and start.</p>
 <pre><code>docker compose up --build</code></pre>
-<p>I have no transcript for this step. What to expect: the first Rust build takes several minutes (it compiles fastembed and fetches ONNX Runtime); later builds reuse the cache mounts. Then <code>fastpath</code> shows as "starting" in <code>docker compose ps</code> while it downloads its two models, and the <code>api</code> container starts only after it turns "healthy". Check from the host:</p>
+<p>The first Rust build is the slow part, because it compiles the AWS crates: 96 seconds on an Apple Silicon Mac in the real run, and more on a small machine. The API image took 20 seconds. Later builds reuse the cache mounts. Then Compose reports the start order you asked for, <code>fastpath Started</code>, <code>Waiting</code>, <code>Healthy</code>, and only then <code>api Starting</code> and <code>Started</code>, about six seconds in all. The images came out at 193 MB for fastpath and 474 MB for the API. Check from the host:</p>
 <pre><code>curl -s localhost:8001/health
 curl -s localhost:8000/health
 curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": "one of your golden questions"}'</code></pre>
-<p>The Qdrant volume is the one you have been using, so your indexed chunks are already there.</p>
+<p>Both health checks returned <code>{"status":"ok"}</code> in the real run. The API has no healthcheck of its own, so for a second or two after <code>up</code> returns it may give an empty reply; try again. In the real run <code>/embed</code> on port 8001 answered with a 256-number vector in 1.2 seconds, so the Rust service inside its container reached Bedrock with the exported session, and <code>/ask</code> returned a cited answer in 2.0 seconds and "I don't know" for a question the documents cannot answer. There was nothing to copy or migrate: the containers find your index where it has been all along, in your AWS account.</p>
+<p>To see the shutdown code from step 1 work, run <code>docker compose stop</code> and then <code>docker compose logs</code>: fastpath prints <code>shutting down</code>, uvicorn prints its own <code>Shutting down</code>, and <code>docker compose ps -a</code> shows both as <code>Exited (0)</code>. With <code>docker compose down</code> the containers are removed and their logs go with them.</p>
+</li>
+
+<li>
+<p>Put the images where a server can get them. Amazon ECR is a private Docker registry inside your AWS account. Create one repository per image, log Docker in with a twelve-hour token, tag and push (<a href="https://docs.aws.amazon.com/AmazonECR/latest/userguide/docker-push-ecr-image.html">ECR: pushing a Docker image</a>):</p>
+<pre><code>ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
+REGISTRY=$ACCOUNT.dkr.ecr.us-east-1.amazonaws.com
+
+aws ecr create-repository --repository-name ragdocs-api --region us-east-1
+aws ecr create-repository --repository-name ragdocs-fastpath --region us-east-1
+
+aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin $REGISTRY
+
+docker tag ragdocs-api $REGISTRY/ragdocs-api:v1
+docker tag ragdocs-fastpath $REGISTRY/ragdocs-fastpath:v1
+docker push $REGISTRY/ragdocs-api:v1
+docker push $REGISTRY/ragdocs-fastpath:v1</code></pre>
+<p>In the real run both repositories were created, the login printed <code>Login Succeeded</code>, and each push took about ten seconds. Afterwards each repository holds the tag <code>v1</code>. Do not be surprised if the console shows three entries and not one: Docker pushes an image index tagged <code>v1</code>, which points at two untagged entries, the image for your processor and a small build attestation. Stored size was 115 MB for the API and 43 MB for fastpath, because registries store layers compressed. Two things to know. If your laptop is an Apple Silicon Mac and your server is an ordinary x86 machine, the images you just built will not start there; build for the server with <code>docker buildx build --platform linux/amd64</code>. And ECR charges for stored gigabytes after a small free allowance, so delete old tags you no longer use.</p>
+<p class="note udemy"><strong>Udemy:</strong> ECR, and the services that run containers from it (ECS and Fargate), are in the deployment sections of your Generative AI Developer course. Here your own server plays the part of Fargate.</p>
 </li>
 
 </ol>
 
-<p><strong>If the build fails,</strong> these are the places I would look first, because I could not test them:</p>
+<p><strong>If something fails,</strong> these are the places to look first:</p>
 <ul>
-  <li><em>Link errors mentioning glibc symbols in the Rust stage.</em> The prebuilt ONNX Runtime that the build downloads can require a recent C library. That is why both stages use Debian trixie; do not "simplify" the base to an older release.</li>
-  <li><em><code>libssl3t64</code> not found.</em> The package name differs between Debian releases. Run <code>apt-cache search libssl3</code> in the base image and use what it prints.</li>
-  <li><em>fastpath never becomes healthy.</em> Read <code>docker compose logs fastpath</code>. A slow first download can exceed the 120-second start period; raise it.</li>
+  <li><em>The Rust stage fails while compiling <code>aws-lc-sys</code>.</em> That crate is the SDK's cryptography, built from C. It built with this Dockerfile as written in the real run; if yours fails, the message names the missing tool; add it to the <code>apt-get install</code> line of the build stage.</li>
+  <li><em>fastpath starts but every call returns 500 with a certificate error.</em> <code>ca-certificates</code> is missing from the final stage.</li>
+  <li><em>Calls return 500 with "expired token" or "no credentials".</em> <code>.aws.env</code> is stale or empty. Export again and run <code>docker compose up -d --force-recreate</code>.</li>
 </ul>
 
 <h2>Predict, then run</h2>
@@ -283,16 +299,16 @@ curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": 
     <button>It builds the dependency image first</button>
     <button>It shares the dependency's network alias</button>
     <button>It waits for the health check</button>
-    <p class="explain">Plain <code>depends_on</code> waits only for the container to be running. The condition waits until its <code>healthcheck</code> passes, here until the models are loaded.</p>
+    <p class="explain">Plain <code>depends_on</code> waits only for the container to be running. The condition waits until its <code>healthcheck</code> passes, here until fastpath answers on <code>/health</code>.</p>
   </div>
 
   <div class="q" data-answer="1">
-    <p>From lesson 7: what does the named volume <code>qdrant_data</code> do?</p>
-    <button>Speeds up vector search queries</button>
-    <button>Keeps the index across restarts</button>
-    <button>Shares vectors with the API</button>
-    <button>Limits how much disk fills</button>
-    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-qdrant.html">lesson 7</a>: a container's own filesystem is discarded with the container. The volume keeps Qdrant's storage, which is why your chunks are still there today. The <code>models</code> volume does the same for downloaded models.</p>
+    <p>From lesson 7: why does this compose file need no volume for your vectors?</p>
+    <button>Containers keep all their files forever</button>
+    <button>The index lives in S3 Vectors</button>
+    <button>The API rebuilds it each start</button>
+    <button>Compose adds one volume by default</button>
+    <p class="explain">Retrieval from <a href="0007-skeleton-fastapi-and-s3.html">lesson 7</a>: the vectors are in a vector bucket in your AWS account, not on the machine that runs the code. A container's own filesystem is discarded with the container, which is harmless when the container stores nothing.</p>
   </div>
 
   <p class="score"></p>
@@ -304,9 +320,9 @@ curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": 
   <li>Get the stack up (step 6) and fix whatever your machine complains about. Tell me what you had to change so I can correct this lesson.</li>
   <li>Run <code>docker images</code> and note the sizes of the two images you built. Then look at the size of <code>rust:1-slim-trixie</code> and write one sentence in your notes on what the second stage saved.</li>
   <li>Add a <code>healthcheck</code> for the <code>api</code> service that calls <code>/health</code> (the slim Python image has no curl; <code>python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"</code> works).</li>
-  <li>Prove the clean-clone claim: clone your repo into a temporary folder, copy only <code>.env</code>, run <code>docker compose up --build</code>. The first run will be missing data: decide how a visitor gets some (a small sample corpus committed under <code>data/sample/</code> and a documented ingest command is the usual answer) and remember that the API must restart after indexing so its BM25 index is rebuilt.</li>
-  <li>Write the "Run it" section of the README: prerequisites, the three commands, and how to stop it (<code>docker compose down</code>; add <code>-v</code> only if you mean to delete the data).</li>
-  <li><strong>Done when:</strong> a fresh clone plus <code>.env</code> gives a working <code>/ask</code> with one command, and the README says so.</li>
+  <li>Prove the clean-clone claim: clone your repo into a temporary folder, copy only <code>.env</code>, run <code>docker compose up --build</code>. A visitor has no AWS account of yours, so decide what they get: the usual answer is a small sample corpus committed under <code>data/sample/</code>, a documented command that creates the buckets and indexes it in <em>their</em> account, and a line saying what that costs. Remember that the API must restart after indexing so its BM25 index is rebuilt.</li>
+  <li>Write the "Run it" section of the README: prerequisites, the three commands, and how to stop it (<code>docker compose down</code>), and a "what this costs" line: nothing while it is stopped, apart from cents of storage.</li>
+  <li><strong>Done when:</strong> a fresh clone plus <code>.env</code> and a fresh <code>.aws.env</code> gives a working <code>/ask</code> with one command, both images are in ECR, and the README says so.</li>
 </ul>
 
 <h2>Read next</h2>
@@ -316,7 +332,7 @@ curl -s localhost:8000/ask -H 'content-type: application/json' -d '{"question": 
 <p>Reference: <a href="../reference/rust-services-cheatsheet.html">Rust services cheat sheet</a> (Docker section).</p>
 
 <footer class="lesson-foot">
-  <p><strong>Ask me anything.</strong> I am your teacher for this course. Docker errors are long; paste the last thirty lines and the command that produced them. Next is <a href="0022-numbers-for-the-readme.html">lesson 22: numbers for the README</a>, on day 30, after tomorrow's demo deploy.</p>
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Docker errors are long; paste the last thirty lines and the command that produced them. Next is <a href="0022-numbers-for-the-readme.html">lesson 22: numbers for the README</a>, on day 30. Before it, tomorrow, is <a href="0044-a-server-with-no-keys.html">lesson 44: put the stack on your own server with no keys on it</a>.</p>
   <p><button class="mark-done" data-lesson="0021">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
 </footer>
 

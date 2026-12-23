@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::thread;
 
 const BAD_REQUEST: u16 = 400;
 const INTERNAL_SERVER_ERROR: u16 = 500;
@@ -10,7 +9,7 @@ pub trait Embedder: Send + Sync {
     fn embed(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, String>;
 }
 
-pub const DIM: usize = 384;
+pub const DIM: usize = 256;
 
 /// Not a real model: a repeatable vector made from the bytes of the text.
 pub struct FakeEmbedder;
@@ -36,7 +35,7 @@ fn fake_vector(text: &str) -> Vec<f32> {
 }
 
 /// Everything a handler may need. Cloned for every request, so it must be cheap
-/// to clone: an Arc clone only bumps a counter, the model itself is never copied.
+/// to clone: an Arc clone only bumps a counter, the client itself is never copied.
 #[derive(Clone)]
 struct AppState {
     embedder: Arc<dyn Embedder>,
@@ -57,12 +56,10 @@ fn embed(state: AppState, req: EmbedRequest) -> Result<EmbedResponse, (u16, Stri
     if req.texts.is_empty() {
         return Err((BAD_REQUEST, "texts must not be empty".to_string()));
     }
-    let embedder = state.embedder.clone();
-    // The model is CPU work. Run it on another thread, as spawn_blocking does,
-    // and wait for the result.
-    let vectors = thread::spawn(move || embedder.embed(req.texts))
-        .join()
-        .map_err(|_| (INTERNAL_SERVER_ERROR, "embedding task panicked".to_string()))?
-        .map_err(|e| (INTERNAL_SERVER_ERROR, e))?;
+    // In the lesson this line ends in `.await`: the call only builds a future.
+    let vectors = state
+        .embedder
+        .embed(req.texts)
+        .map_err(|message| (INTERNAL_SERVER_ERROR, message))?;
     Ok(EmbedResponse { vectors })
 }

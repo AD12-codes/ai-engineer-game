@@ -13,31 +13,31 @@ def raises_value_error(fn):
 
 def test_no_depends_on_means_no_dependencies():
     """A service without depends_on waits for nothing: an empty dict."""
-    got = dependencies({"image": "qdrant/qdrant"})
+    got = dependencies({"image": "nginx"})
     assert got == {}, f"expected {{}}, got {got!r}"
 
 
 def test_list_form_means_service_started():
     """The short form, a list of names, waits only for each container to start."""
-    got = dependencies({"depends_on": ["qdrant", "fastpath"]})
-    want = {"qdrant": "service_started", "fastpath": "service_started"}
+    got = dependencies({"depends_on": ["cache", "fastpath"]})
+    want = {"cache": "service_started", "fastpath": "service_started"}
     assert got == want, f"expected {want!r}, got {got!r}"
 
 
 def test_dict_form_keeps_the_condition():
     """The long form keeps each condition, and a missing condition means service_started."""
     got = dependencies(RAGDOCS["api"])
-    want = {"qdrant": "service_started", "fastpath": "service_healthy"}
+    want = {"fastpath": "service_healthy"}
     assert got == want, f"expected {want!r}, got {got!r}"
     got = dependencies({"depends_on": {"db": {}}})
     assert got == {"db": "service_started"}, f"an empty options dict should default to service_started, got {got!r}"
 
 
 def test_lesson_stack_starts_the_api_last():
-    """For the lesson's stack the order is fastpath, qdrant, api."""
+    """For the lesson's stack the order is fastpath, then api, although api sorts first."""
     got = start_order(RAGDOCS)
-    assert got == ["fastpath", "qdrant", "api"], (
-        f"api waits for both others; fastpath comes before qdrant alphabetically. Got {got!r}"
+    assert got == ["fastpath", "api"], (
+        f"api waits for fastpath, so the alphabet does not get a say here. Got {got!r}"
     )
 
 

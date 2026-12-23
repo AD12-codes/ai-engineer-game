@@ -1,7 +1,14 @@
 {
   "title": "Ship with docker compose",
-  "summary": "Two Dockerfiles and one compose file start qdrant, fastpath and the API with one command; the ideas underneath are layer order, start-up order and how containers find each other.",
-  "concepts": ["multi-stage builds", "layer caching", "depends_on and health checks", "service names as hostnames", "published ports", "graceful shutdown on SIGTERM"],
+  "summary": "Two Dockerfiles and one compose file start fastpath and the API with one command and hand them a short-lived AWS session; the ideas underneath are layer order, start-up order and how containers find each other.",
+  "concepts": [
+    "multi-stage builds",
+    "layer caching",
+    "depends_on and health checks",
+    "service names as hostnames",
+    "published ports",
+    "graceful shutdown on SIGTERM"
+  ],
   "challenges": [
     {
       "id": "c1",
@@ -37,7 +44,7 @@
       "explain": "Docker reuses a layer only while its inputs are unchanged, and every later layer is rebuilt once one changes. `COPY . .` takes in the source code, which changes many times a day, so the install step after it is rebuilt every time. Copying `pyproject.toml` and `uv.lock` first, then syncing, then copying the code keeps the dependency layer cached until the lock file changes. The simplified file still works; it is only slow."
     },
     {
-      "q": "With this compose file, the `api` container sometimes fails its first requests with `httpx.ConnectError` right after `docker compose up`, then works a minute later. Which change fixes the cause?\n\n```yaml\n  api:\n    build: .\n    environment:\n      EMBED_URL: http://fastpath:8001\n    depends_on:\n      - fastpath\n```",
+      "q": "With this compose file, the `api` container sometimes fails its first requests with `httpx.ConnectError` right after `docker compose up`, then works a moment later. Which change fixes the cause?\n\n```yaml\n  api:\n    build: .\n    environment:\n      EMBED_URL: http://fastpath:8001\n    depends_on:\n      - fastpath\n```",
       "options": [
         "Change `EMBED_URL` to `http://localhost:8001`, because the port is published",
         "Add `restart: always` to `fastpath`, so that it starts before the API does",
@@ -45,7 +52,7 @@
         "Use `fastpath: {condition: service_healthy}` under `depends_on`, with a health check on `fastpath`"
       ],
       "answer": 3,
-      "explain": "The list form of `depends_on` waits only until the dependency's container is **running**. `fastpath` is running long before it has downloaded its models and started to listen, so early requests are refused. `condition: service_healthy` waits until the health check passes. `localhost` inside the api container is the api container itself, so that change breaks the stack for good. Neither file order nor a restart policy makes Compose wait for readiness."
+      "explain": "The list form of `depends_on` waits only until the dependency's container is **running**. `fastpath` counts as running the moment its process exists, which is before it has loaded its AWS configuration and started to listen, so early requests are refused. `condition: service_healthy` waits until the health check passes. `localhost` inside the api container is the api container itself, so that change breaks the stack for good. Neither file order nor a restart policy makes Compose wait for readiness."
     },
     {
       "q": "In the Rust Dockerfile the build step ends by copying the binary:\n\n```dockerfile\nRUN --mount=type=cache,target=/usr/local/cargo/registry \\\n    --mount=type=cache,target=/app/target \\\n    cargo build --release --locked \\\n    && cp target/release/fastpath /usr/local/bin/fastpath\n```\n\nWhy not skip the `cp` and write `COPY --from=build /app/target/release/fastpath ...` in the second stage?",
@@ -81,15 +88,15 @@
       "explain": "Containers on the compose network reach each other by service name, on the port the process listens on inside its container: `fastpath:8001`. The `9001` is the host side of the mapping and exists only on your laptop, where `curl localhost:9001` would work. Both `localhost` options point the api container at itself, where nothing listens on either port."
     },
     {
-      "q": "`.env` holds `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. It is listed in `.dockerignore`, and the compose file gives it to the API with `env_file: .env`. What does that combination achieve?",
+      "q": "The lesson gives the containers AWS access like this, with `.aws.env` listed in `.gitignore` and `.dockerignore` and named under `env_file:` for both services:\n\n```bash\naws configure export-credentials --format env-no-export > .aws.env\n```\n\nWhat does that combination achieve?",
       "options": [
-        "The keys are encrypted inside the image and decrypted when the container starts",
-        "The keys reach the running container as environment variables but are never copied into an image layer",
-        "The keys are shared with every service in the stack, so fastpath and qdrant can call Bedrock too",
-        "The keys are baked into the image at build time, so a clean clone needs no `.env` file at all"
+        "The credentials are encrypted inside the image and decrypted when the container starts",
+        "A short-lived session reaches the running containers as environment variables and is never copied into an image layer",
+        "The credentials are baked into the image at build time, so a clean clone can call Bedrock with no setup",
+        "A permanent access key is created for the stack, so the containers keep working until the key is deleted"
       ],
       "answer": 1,
-      "explain": "`.dockerignore` keeps `.env` out of the build context, so no `COPY` can put the keys into an image that might be pushed or shared. `env_file` supplies them when the container starts, as environment variables for that one service. Nothing is encrypted, and only the service that names the file receives the variables. A clean clone does need its own `.env`: the lesson's first step is `cp .env.example .env` and filling it in."
+      "explain": "`.dockerignore` keeps `.aws.env` out of the build context, so no `COPY` can put it into an image that will be pushed to ECR. `env_file` supplies the variables when a container starts, to the services that name the file. What the command exports is the session `aws login` made, including `AWS_SESSION_TOKEN`, so it stops working after some hours and a leaked copy is soon worthless; you export again and recreate the containers. Nothing is encrypted and no new key is created, which is the point: lesson 1's rule is no long-lived keys on disk. A clean clone needs its own `.env` and a fresh `.aws.env`."
     }
   ]
 }

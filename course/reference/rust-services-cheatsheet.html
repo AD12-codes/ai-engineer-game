@@ -68,7 +68,8 @@ mod ragdocs_chunker {
 <tr><td>Wait for it</td><td><code>await f()</code></td><td><code>f().await</code></td></tr>
 <tr><td>When it starts</td><td>when called</td><td>when awaited or spawned (futures are lazy)</td></tr>
 <tr><td>Event loop</td><td>built into Node, one thread</td><td><code>#[tokio::main]</code>, a worker thread per core</td></tr>
-<tr><td>CPU-heavy work</td><td><code>worker_threads</code></td><td><code>tokio::task::spawn_blocking(move || …).await</code></td></tr>
+<tr><td>CPU-heavy work (Mirror's model)</td><td><code>worker_threads</code></td><td><code>tokio::task::spawn_blocking(move || …).await</code></td></tr>
+<tr><td>Waiting on a network call (Bedrock)</td><td><code>await fetch(…)</code> with an <code>AbortSignal</code></td><td><code>tokio::time::timeout(limit, client.send()).await</code>: plain <code>.await</code>, no extra thread</td></tr>
 <tr><td>First of several</td><td><code>Promise.race([a, b])</code></td><td><code>tokio::select! { _ = a => {}, _ = b => {} }</code></td></tr>
 <tr><td>All of several, in Python</td><td><code>Promise.all(tasks)</code></td><td>Python: <code>await asyncio.gather(*tasks)</code></td></tr>
 <tr><td>Async iterator</td><td><code>for await (const m of s)</code></td><td>a <code>Stream</code>: <code>while let Some(Ok(m)) = stream.next().await</code> (<code>futures_util::StreamExt</code>)</td></tr>
@@ -105,9 +106,12 @@ async fn embed(
     State(state): State&lt;AppState&gt;,          // a clone of the shared state
     Json(req): Json&lt;EmbedRequest&gt;,          // body parsed, or 422 / 415 / 413 sent for you
 ) -> Result&lt;Json&lt;EmbedResponse&gt;, ApiError&gt; {
-    let embedder = state.embedder.clone();
-    let vectors = tokio::task::spawn_blocking(move || embedder.embed(req.texts))
-        .await?                              // JoinError -> ApiError via From
+    if req.texts.is_empty() {
+        return Err(ApiError::BadRequest("texts must not be empty".to_string()));
+    }
+    // The embedder calls Bedrock: waiting on the network, so plain .await, with a limit.
+    let vectors = timeout(UPSTREAM_LIMIT, state.embedder.embed(req.texts))
+        .await?                              // Elapsed -> ApiError via From
         .map_err(ApiError::Model)?;          // String -> ApiError by hand
     Ok(Json(EmbedResponse { vectors }))
 }
@@ -142,21 +146,23 @@ async fn main() {
 <pre><code>#[derive(Debug)]
 pub enum ApiError {
     BadRequest(String),               // variants carry data
-    Task(tokio::task::JoinError),
+    Model(String),                    // Bedrock failed: 500, details in the log only
+    Timeout(tokio::time::error::Elapsed),
 }
 
 impl IntoResponse for ApiError {      // the one place errors become HTTP
     fn into_response(self) -> Response {
         let (status, message) = match self {
             ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
-            ApiError::Task(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".to_string()),
+            ApiError::Model(_) => (StatusCode::INTERNAL_SERVER_ERROR, "model failed".to_string()),
+            ApiError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, "model timed out".to_string()),
         };
         (status, Json(json!({ "error": message }))).into_response()
     }
 }
 
-impl From&lt;tokio::task::JoinError&gt; for ApiError {   // lets `?` convert it
-    fn from(err: tokio::task::JoinError) -> Self { ApiError::Task(err) }
+impl From&lt;tokio::time::error::Elapsed&gt; for ApiError {   // lets `?` convert it
+    fn from(err: tokio::time::error::Elapsed) -> Self { ApiError::Timeout(err) }
 }
 
 /// Check a loaded file once, so the hot path has nothing left to fail on.

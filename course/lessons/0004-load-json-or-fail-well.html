@@ -284,14 +284,14 @@ Error: Os { code: 2, kind: NotFound, message: "No such file or directory" }</cod
 <h2>Now build the rest of today</h2>
 
 <ul>
-  <li>Point <code>main</code> at your real file, <code>embed/embeddings.json</code>. It should report 100 records and 384 dimensions. Then print <code>norm(&amp;records[0].vector)</code> and tell me what you notice about the number, and what that implies about the difference between <code>dot</code> and <code>cosine</code> for these vectors.</li>
+  <li>Point <code>main</code> at your real file, <code>embed/embeddings.json</code>. It should report 100 records and 256 dimensions. Then print <code>norm(&amp;records[0].vector)</code> and tell me what you notice about the number, and what that implies about the difference between <code>dot</code> and <code>cosine</code> for these vectors.</li>
   <li>Predict, then run: remove the <code>-&gt; Result&lt;(), Box&lt;dyn Error&gt;&gt;</code> and the <code>Ok(())</code> from <code>main</code> but keep a <code>?</code> in its body. Which error code do you get, and what fix does the compiler print for you?</li>
   <li>Predict, then run: remove the first <code>?</code> in <code>load</code>. The error will be reported on the line <em>after</em> the one you changed. Work out why before reading the message to the end.</li>
   <li>Compute and print the cosine between a few pairs of your own sentences: two from the same topic block, two from different blocks. Do the numbers match your intuition?</li>
   <li>Then take a break and do <a href="0005-top-k-from-the-command-line.html">lesson 5</a>, today's second lesson, which turns this into a search tool.</li>
 </ul>
 
-<p><strong>Done when:</strong> your 100-record file loads with 384 dimensions, and each of the three broken files produces one readable error line instead of a panic.</p>
+<p><strong>Done when:</strong> your 100-record file loads with 256 dimensions, and each of the three broken files produces one readable error line instead of a panic.</p>
 
 <h2>Read next</h2>
 

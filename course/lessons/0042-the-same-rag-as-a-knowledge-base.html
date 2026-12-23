@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lesson 42 · The same RAG as a Knowledge Base</title>
+<link rel="stylesheet" href="../assets/course.css">
+</head>
+<body>
+<main>
+
+<header class="lesson-head">
+  <div class="kicker">Lesson 42 · Week 3, day 19 · about 40 minutes</div>
+  <h1>The same RAG as a Knowledge Base</h1>
+  <p class="lede">AWS sells the pipeline you spent two weeks building as a service you can set up in an afternoon. Today you set it up over the same documents and score it with the same golden set, so that your opinion about it is a number.</p>
+</header>
+
+<p class="note"><strong>Why this is lesson 42.</strong> It was added when the course moved onto AWS. It belongs here, after lesson 16, and keeps a number after 41 so that your saved progress stays where it is.</p>
+
+<h2>Where this fits</h2>
+
+<div class="flow">
+  <span>Files in S3</span><i>→</i>
+  <span class="now">Knowledge Base: parse, chunk, embed, store</span><i>→</i>
+  <span class="now">Retrieve API</span><i>→</i>
+  <span>Your golden set</span><i>→</i>
+  <span>One more row in the table</span>
+</div>
+
+<p>Over two weeks you wrote an ingester, a chunker, an embedder and a store, and in week 3 you learned to put numbers on the result. Amazon Bedrock sells those four pieces as one managed service. Today you set it up over the same documents and measure it with the same script. You are not replacing your pipeline. You are finding out, with numbers, what the managed service does for you and what it decides without telling you.</p>
+
+<p><strong>Your win today:</strong> your results table has a row called <code>kb</code>, produced by <code>uv run --env-file .env python -m eval.run_eval --mode kb</code>, next to your own modes.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> watch the sections on Amazon Bedrock Knowledge Bases and RAG in both courses, including chunking strategies and vector store choices. They are heavily examined. This lesson assumes you have seen the console screens there.</p>
+
+<h2>1. The same five steps, done for you</h2>
+
+<table>
+<tr><th>Step</th><th>What you wrote</th><th>What a Knowledge Base does</th></tr>
+<tr><td>Read the files</td><td><code>ingest.py</code>, lesson 8</td><td>a <em>data source</em> that points at an S3 prefix</td></tr>
+<tr><td>Cut into chunks</td><td><code>chunker.py</code>, lesson 9</td><td>a chunking strategy you pick from a list</td></tr>
+<tr><td>Embed</td><td><code>embedder.py</code>, lesson 10</td><td>an embeddings model you pick, here Titan Text Embeddings V2 again</td></tr>
+<tr><td>Store</td><td><code>store.py</code>, lesson 10</td><td>a vector store it creates, here S3 Vectors again</td></tr>
+<tr><td>Search</td><td><code>Pipeline.search</code></td><td>the <code>Retrieve</code> API</td></tr>
+</table>
+
+<p>Running the first four steps is called a <em>sync</em>. After you add or change files in S3, nothing is searchable until you sync again. That is the managed version of your <code>python -m ragdocs.store</code>.</p>
+
+<p>Because the embedding model and the vector store are the ones you already use, any difference in the scores comes from the two steps you cannot see: how it parses and how it chunks.</p>
+
+<h2>2. Retrieve, not RetrieveAndGenerate</h2>
+
+<p>The service has two ways in. <code>Retrieve</code> returns chunks with scores. <code>RetrieveAndGenerate</code> also writes an answer from them with a model of your choice. You will use only the first for the measurement, so that the comparison is between two retrievers and nothing else. The response is a list called <code>retrievalResults</code>; each entry has <code>content</code> (the chunk text), <code>location</code> (where the document is) and <code>score</code> (<a href="https://docs.aws.amazon.com/bedrock/latest/userguide/kb-test-retrieve.html">Bedrock: query a knowledge base and retrieve data</a>).</p>
+
+<h2>3. An adapter: make their result look like yours</h2>
+
+<p>Your <code>evaluate</code> function takes any function from a question to a list of chunks. So the only code you need is a small adapter that calls <code>Retrieve</code> and returns your own <code>SearchResult</code> type. The one field that needs thought is <code>doc_id</code>: your golden set identifies documents by it, and the Knowledge Base only knows an S3 address. If each file is named after its <code>doc_id</code>, the id is the file name without its ending.</p>
+
+<div class="pair">
+<div><span class="cap">TypeScript</span>
+<pre><code>import path from "node:path";
+
+const uri = "s3://bucket/kb/transfers.txt";
+path.posix.parse(uri).name;   // "transfers"</code></pre></div>
+<div><span class="cap">Python</span>
+<pre><code>from pathlib import PurePosixPath
+
+uri = "s3://bucket/kb/transfers.txt"
+PurePosixPath(uri).stem       # "transfers"</code></pre></div>
+</div>
+
+<p><code>PurePosixPath</code> does path arithmetic on a string with forward slashes and never touches the disk, which is what you want for an address that is not a file on your machine (<a href="https://docs.python.org/3/library/pathlib.html#pure-paths">Python: pure paths</a>).</p>
+
+<h2>4. What it costs, and what to delete</h2>
+
+<p>The Knowledge Base itself has no hourly charge when its vector store is S3 Vectors: you pay for the Titan tokens used during a sync, and for storing and querying the vectors, as you already do. The expensive mistake is in the same dialog. The console also offers to create an OpenSearch Serverless collection as the store, and that bills by the hour whether you search or not, which would use up your 20 dollars in days. Choose S3 Vectors. When I looked, the console also offered a fully managed kind of knowledge base with its own pricing; do not pick that one today, because then the comparison is no longer like for like. Read the <a href="https://aws.amazon.com/bedrock/pricing/">Bedrock pricing page</a> for the current figures.</p>
+
+<h2>Build it</h2>
+
+<ol class="steps">
+
+<li>
+<p>Give the Knowledge Base files it can read, one per document, named by <code>doc_id</code>. Create <code>scripts/export_kb_docs.py</code>:</p>
+<pre><code>"""Write every cleaned document as a plain text file that a Knowledge Base can read.
+
+    uv run python -m scripts.export_kb_docs     # data/clean/*.json -&gt; data/kb/*.txt
+"""
+
+from pathlib import Path
+
+from ragdocs.models import Document
+
+
+def export(clean: Path = Path("data/clean"), out: Path = Path("data/kb")) -&gt; int:
+    out.mkdir(parents=True, exist_ok=True)
+    count = 0
+    for path in sorted(clean.glob("*.json")):
+        doc = Document.model_validate_json(path.read_text(encoding="utf-8"))
+        (out / f"{doc.doc_id}.txt").write_text(f"{doc.title}\n\n{doc.text}\n", encoding="utf-8")
+        count += 1
+    return count
+
+
+if __name__ == "__main__":
+    print(f"wrote {export()} files to data/kb")</code></pre>
+<pre><code>uv run python -m scripts.export_kb_docs
+aws s3 sync data/kb s3://$DOCS_BUCKET/kb/</code></pre>
+<p>With the six toy documents from the tests, my run of the script printed <code>wrote 6 files to data/kb</code>, and <code>transfers.txt</code> began with the title, a blank line and then the text. The <code>-m</code> matters: the script imports <code>ragdocs</code>, and run as a plain file path Python cannot find it (<code>ModuleNotFoundError: No module named 'ragdocs'</code>, seen in a real run). Both lines ran against a real account on 23 December 2026 with three test documents.</p>
+</li>
+
+<li>
+<p>Create the Knowledge Base in the console. I have not clicked through this myself, so treat the labels as approximate and tell me where they differ. The <a href="https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base-create.html">documentation</a> gives this order:</p>
+<ul>
+  <li>Amazon Bedrock, <em>Knowledge bases</em>, <em>Create</em>, and choose the kind with a vector store. You must be signed in as an IAM identity; the page says the root user cannot create one.</li>
+  <li>Name it <code>ragdocs-kb</code> and let the console create the service role.</li>
+  <li>Data source: Amazon S3, with the address <code>s3://your-docs-bucket/kb/</code>.</li>
+  <li>Embeddings model: Titan Text Embeddings V2. If it offers a choice of dimensions, take 256, the size your own index uses.</li>
+  <li>Vector store: <em>Quick create</em>, then <strong>Amazon S3 Vectors</strong>. The page says Bedrock then "creates an S3 vector bucket and a vector index" for you.</li>
+  <li>Create it, then open the data source and choose <em>Sync</em>. Wait until the sync reports that it finished.</li>
+</ul>
+<p>Copy the knowledge base ID from its page into <code>.env</code> as <code>KNOWLEDGE_BASE_ID</code>.</p>
+<p class="note">What was run for real on 23 December 2026 is the same thing through the API, not the console: <code>create_knowledge_base</code> with a storage configuration of type <code>S3_VECTORS</code> and Titan V2 at 256 dimensions, <code>create_data_source</code> on the <code>kb/</code> prefix with default chunking, then <code>start_ingestion_job</code>. The Knowledge Base was active after about 4 seconds and the sync of three files finished after about 8. The service role the console creates for you needed, in that run, exactly this: <code>bedrock:InvokeModel</code> on the embedding model; <code>s3:ListBucket</code> on the bucket and <code>s3:GetObject</code> on <code>kb/*</code>; and on the vector index <code>s3vectors:PutVectors</code>, <code>GetVectors</code>, <code>DeleteVectors</code>, <code>QueryVectors</code> and <code>GetIndex</code>. It is trusted by <code>bedrock.amazonaws.com</code> only. Open the role the console made and compare: reading a role like this is exam material.</p>
+</li>
+
+<li>
+<p><strong>Your turn.</strong> Create <code>eval/kb_search.py</code>. Everything is below except one function:</p>
+<pre><code>def to_result(rank: int, item: dict) -&gt; SearchResult:
+    """One retrievalResults entry as a SearchResult. The doc_id is the file name without its suffix."""</code></pre>
+<ul>
+  <li>The address is at <code>item["location"]["s3Location"]["uri"]</code>. Any of those three keys may be missing; use an empty string then.</li>
+  <li><code>doc_id</code> is the stem of that address. <code>chunk_id</code> is <code>f"{doc_id}#kb{rank}"</code>. Use the <code>doc_id</code> as the title and the address as the source.</li>
+  <li><code>text</code> is <code>item["content"]["text"]</code>, or an empty string if the content has no text. <code>score</code> is <code>item["score"]</code>, or 0.0.</li>
+</ul>
+<details>
+<summary>Compare with my version</summary>
+<pre><code>def to_result(rank: int, item: dict) -&gt; SearchResult:
+    """One retrievalResults entry as a SearchResult. The doc_id is the file name without its suffix."""
+    uri = item.get("location", {}).get("s3Location", {}).get("uri", "")
+    doc_id = PurePosixPath(uri).stem
+    return SearchResult(
+        chunk_id=f"{doc_id}#kb{rank}",
+        doc_id=doc_id,
+        title=doc_id,
+        source=uri,
+        text=item["content"].get("text", ""),
+        score=item.get("score", 0.0),
+    )</code></pre>
+<p>Chained <code>.get(key, {})</code> is the Python spelling of <code>item.location?.s3Location?.uri ?? ""</code>.</p>
+</details>
+<p>The rest of the file:</p>
+<pre><code>"""Search a Bedrock Knowledge Base and return results in the shape our own search returns.
+
+    uv run --env-file .env python -m eval.kb_search "What is the mobile transfer limit?"
+"""
+
+import os
+import sys
+from functools import lru_cache
+from pathlib import PurePosixPath
+
+import boto3
+
+from ragdocs.models import SearchResult
+
+
+@lru_cache(maxsize=1)
+def _client():
+    return boto3.client("bedrock-agent-runtime", region_name=os.environ["AWS_REGION"])
+
+
+# to_result goes here
+
+
+def kb_search(query: str, k: int = 5, *, client=None) -&gt; list[SearchResult]:
+    client = client or _client()
+    response = client.retrieve(
+        knowledgeBaseId=os.environ["KNOWLEDGE_BASE_ID"],
+        retrievalQuery={"text": query},
+        retrievalConfiguration={"vectorSearchConfiguration": {"numberOfResults": k}},
+    )
+    return [to_result(rank, item) for rank, item in enumerate(response["retrievalResults"], start=1)]
+
+
+if __name__ == "__main__":
+    for result in kb_search(sys.argv[1]):
+        print(f"{result.score:.3f}  {result.doc_id:&lt;24}{result.text[:70]!r}")</code></pre>
+</li>
+
+<li>
+<p>Test the adapter without AWS, with the <code>Stubber</code> from lesson 11. It checks both the request you send and the response you claim to receive against the real description of the service. Create <code>tests/test_kb_search.py</code>:</p>
+<pre><code>import boto3
+from botocore.stub import Stubber
+
+from eval.kb_search import kb_search
+
+
+def test_kb_search_maps_results_to_our_shape(monkeypatch):
+    monkeypatch.setenv("KNOWLEDGE_BASE_ID", "KB12345678")
+    client = boto3.client(
+        "bedrock-agent-runtime", region_name="us-east-1",
+        aws_access_key_id="test", aws_secret_access_key="test",
+    )
+    expected_request = {
+        "knowledgeBaseId": "KB12345678",
+        "retrievalQuery": {"text": "mobile transfer limit"},
+        "retrievalConfiguration": {"vectorSearchConfiguration": {"numberOfResults": 2}},
+    }
+    canned_response = {
+        "retrievalResults": [
+            {
+                "content": {"type": "TEXT", "text": "The limit for a single mobile transfer is 100000 rupees."},
+                "location": {"type": "S3", "s3Location": {"uri": "s3://ragdocs-raw-1/kb/transfers.txt"}},
+                "score": 0.71,
+            },
+            {
+                "content": {"type": "TEXT", "text": "The ombudsman does not charge a fee."},
+                "location": {"type": "S3", "s3Location": {"uri": "s3://ragdocs-raw-1/kb/complaints.txt"}},
+                "score": 0.42,
+            },
+        ]
+    }
+    with Stubber(client) as stubber:
+        stubber.add_response("retrieve", canned_response, expected_request)
+        results = kb_search("mobile transfer limit", k=2, client=client)
+    assert [r.doc_id for r in results] == ["transfers", "complaints"]
+    assert results[0].chunk_id == "transfers#kb1" and results[0].score == 0.71
+    assert results[0].source == "s3://ragdocs-raw-1/kb/transfers.txt"</code></pre>
+<pre><code>uv run pytest -q tests/test_kb_search.py</code></pre>
+<span class="cap">Expected last line</span>
+<pre class="out"><code>1 passed in 0.08s</code></pre>
+</li>
+
+<li>
+<p>Let the eval script use it. In <code>eval/run_eval.py</code>, widen the choices and choose the search function by mode. Two edits in <code>main</code>:</p>
+<pre><code>    parser.add_argument("--mode", default="vector", choices=[*get_args(Mode), "kb"])</code></pre>
+<pre><code>    if args.mode == "kb":
+        from eval.kb_search import kb_search
+
+        report = evaluate(items, lambda q: kb_search(q, args.k), args.k)
+    else:
+        report = evaluate(items, lambda q: pipeline.search(q, args.k, args.mode), args.k)</code></pre>
+<p><code>[*get_args(Mode), "kb"]</code> spreads a tuple into a new list, like <code>[...modes, "kb"]</code>. <code>kb</code> is deliberately not added to the <code>Mode</code> type: it is something the evaluation can measure, not something your API serves.</p>
+</li>
+
+<li>
+<p>Look at a few results by hand, then run the measurement:</p>
+<pre><code>uv run --env-file .env python -m eval.kb_search "one of your golden questions"
+uv run --env-file .env python -m eval.run_eval --mode kb --k 5 &gt; eval/results/kb.json</code></pre>
+<p>The first prints one line per result: score, document, and the start of the chunk. On 23 December 2026, against a Knowledge Base over three test documents, <code>eval/kb_search.py</code> unchanged printed:</p>
+<span class="cap">Expected (three test documents; yours will differ)</span>
+<pre class="out"><code>0.791  transfers               'Transfer limits  Northbank sets limits on money sent from its mobile a'
+0.581  lockers                 'Locker rules  Northbank rents safe deposit lockers to customers who ho'
+0.546  complaints              'Complaints and the ombudsman  A customer of Northbank can file a compl'</code></pre>
+<p>Check that the document names are your <code>doc_id</code>s. If they are not, the golden set cannot match anything and recall will be zero for a boring reason. And do not compare these scores with your own search's: for the same question your index gave 0.569, 0.164 and 0.093. The Knowledge Base puts two unrelated documents above 0.5. The scales differ, so compare ranks, which is what recall@5 and MRR do. The second command was not run for real, because the test account had no golden set. Paste me its output.</p>
+</li>
+
+</ol>
+
+<h2>Predict, then run</h2>
+
+<p>Your relevance rule from <a href="0013-golden-set-recall-and-mrr.html">lesson 13</a> says a chunk is relevant when it comes from the right document <em>and contains the whole evidence quote</em>. Suppose the Knowledge Base cuts documents into smaller chunks than you do. <strong>Before you run this,</strong> predict what happens to recall@5 when a quote is cut in two by a chunk boundary, although both halves are returned. Save as <code>try_boundary.py</code>:</p>
+
+<pre><code>"""The same documents and the same search quality, scored with two different chunkings."""
+
+from eval.run_eval import GoldenItem, evaluate
+from ragdocs.models import SearchResult
+
+
+def result(doc_id: str, text: str) -&gt; SearchResult:
+    return SearchResult(chunk_id=f"{doc_id}#kb", doc_id=doc_id, title=doc_id, source="", text=text, score=1.0)
+
+
+LIMIT, FEE = "What is the mobile transfer limit?", "Does the ombudsman charge?"
+items = [
+    GoldenItem(id="g1", question=LIMIT, doc_id="transfers", evidence="single mobile transfer is 100000 rupees"),
+    GoldenItem(id="g2", question=FEE, doc_id="complaints", evidence="does not charge a fee"),
+]
+whole = {
+    LIMIT: [result("transfers", "The limit for a single mobile transfer is 100000 rupees.")],
+    FEE: [result("complaints", "The ombudsman does not charge a fee.")],
+}
+split = {
+    LIMIT: [result("transfers", "The limit for a single mobile"), result("transfers", "transfer is 100000 rupees.")],
+    FEE: [result("complaints", "The ombudsman does not charge a fee.")],
+}
+for name, table in (("evidence inside one chunk", whole), ("evidence cut by a boundary", split)):
+    report = evaluate(items, lambda q: table[q])
+    print(f"{name:&lt;28} recall@5 {report['recall@5']:.2f}  misses {report['misses']}")</code></pre>
+
+<details>
+<summary>Compare</summary>
+<pre class="out"><code>evidence inside one chunk    recall@5 1.00  misses []
+evidence cut by a boundary   recall@5 0.50  misses ['g1']</code></pre>
+<p>The search found the right text in both cases. The score halved because no single chunk held the whole quote. So when the <code>kb</code> row comes out lower than yours, do not conclude that the service retrieves worse until you have read its misses: print the chunks for each missed question and see whether the answer is there in pieces. A metric measures your rule as well as the system. Saying that in an interview, with this example, is worth more than the number.</p>
+</details>
+
+<h2>Check yourself</h2>
+
+<div class="quiz">
+
+  <div class="q" data-answer="1">
+    <p>You upload ten new files to the S3 prefix. When can <code>Retrieve</code> find them?</p>
+    <button>Immediately after the upload finishes</button>
+    <button>After the next sync completes</button>
+    <button>After the first query runs</button>
+    <button>After you recreate the store</button>
+    <p class="explain">A Knowledge Base only reads its data source during a sync, which parses, chunks, embeds and stores whatever is new or changed. Until then the files exist in S3 and nowhere in the index. It is the same reason your own search saw nothing new until you ran the indexing command again.</p>
+  </div>
+
+  <div class="q" data-answer="3">
+    <p>Both systems use Titan V2 and S3 Vectors. What can still make their recall differ?</p>
+    <button>The region of the bucket</button>
+    <button>The price of each query</button>
+    <button>The name of the index</button>
+    <button>The parsing and the chunking</button>
+    <p class="explain">With the same embedding model and the same kind of store, what is left is what text goes into each vector: how the file was parsed and where it was cut. Those are exactly the steps a managed service hides behind a setting.</p>
+  </div>
+
+  <div class="q" data-answer="0">
+    <p>Why does the comparison use <code>Retrieve</code> and not <code>RetrieveAndGenerate</code>?</p>
+    <button>To compare retrieval and nothing else</button>
+    <button>Because generating answers is not supported</button>
+    <button>Because Retrieve returns many more chunks</button>
+    <button>To avoid paying for the embeddings</button>
+    <p class="explain">Recall@5 and MRR are retrieval metrics. If the service also wrote the answer, a different model and prompt would be mixed into the comparison and you could not say which part caused a difference. Change one thing at a time.</p>
+  </div>
+
+  <div class="q" data-answer="2">
+    <p>From lesson 13: a golden item's evidence quote is in the third result. What is its reciprocal rank?</p>
+    <button>Three, the position it has</button>
+    <button>One, because it was found</button>
+    <button>One third, one over three</button>
+    <button>Zero, since it missed first</button>
+    <p class="explain">Retrieval from <a href="0013-golden-set-recall-and-mrr.html">lesson 13</a>: the reciprocal rank is 1 divided by the 1-based position of the first relevant result, so 1/3 here. MRR is the mean of that over all answerable questions, with 0 for a question that was never found.</p>
+  </div>
+
+  <p class="score"></p>
+</div>
+
+<h2>Now build the rest of today</h2>
+
+<ul>
+  <li>Add the <code>kb</code> row to your results table, with the date and the chunking strategy the console showed.</li>
+  <li>Read every miss of the <code>kb</code> run, as you did for your own baseline on day 15. Sort them into "not retrieved" and "retrieved in pieces". Report both counts under the table.</li>
+  <li>Run one experiment: in the data source, change the chunking strategy to fixed-size with a size close to your own chunks, sync again, and re-run the eval. One sentence on what moved.</li>
+  <li>Ask three of your questions through <em>Test knowledge base</em> in the console with a model selected, which uses <code>RetrieveAndGenerate</code>. Compare its citations with what your <code>/ask</code> returns for the same questions.</li>
+  <li>This closes the evaluation section of the README: the table, how the golden set was built, the managed row and what it taught you, and two sentences on what you would try next.</li>
+  <li><strong>Clean up</strong> if you do not want to keep it: delete the knowledge base, then look for the vector bucket it created with <code>aws s3vectors list-vector-buckets</code> and delete that too. Deleting a knowledge base does not remove its vector store. Your own <code>ragdocs-vectors</code> bucket stays.</li>
+  <li><strong>Done when:</strong> the README table has a <code>kb</code> row with a date, and you can say in two sentences when you would choose the managed service and when your own pipeline.</li>
+</ul>
+
+<h2>Read next</h2>
+
+<p><a href="https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base.html">Amazon Bedrock Knowledge Bases</a> in the user guide: read the overview and the page on how content is chunked. Then the request and response of <a href="https://docs.aws.amazon.com/bedrock/latest/APIReference/API_agent-runtime_Retrieve.html">Retrieve</a> in the API reference, which also shows the metadata filters you did not need today.</p>
+
+<footer class="lesson-foot">
+  <p><strong>Ask me anything.</strong> I am your teacher for this course. Send me the <code>kb</code> row and three of its misses, and we will work out whether the service or the relevance rule is responsible. Next, on day 20, is <a href="0043-guardrails-on-the-answer.html">lesson 43: put a guardrail on the answer</a>.</p>
+  <p><button class="mark-done" data-lesson="0042">Mark this lesson done</button> · <a href="../index.html">Course home</a></p>
+</footer>
+
+</main>
+<script src="../assets/quiz.js"></script><script src="../assets/progress.js"></script>
+</body>
+</html>

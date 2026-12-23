@@ -54,7 +54,7 @@ def test_unknown_names_and_closed_ports_answer_none():
     """A hostname that is not a service, or a port nobody listens on, gives None."""
     got = who_answers("http://redis:6379", "api", STACK)
     assert got is None, f"redis is not in the stack; expected None, got {got!r}"
-    got = who_answers("http://qdrant:8001", "api", STACK)
-    assert got is None, f"qdrant listens on 6333, not 8001; expected None, got {got!r}"
+    got = who_answers("http://fastpath:8000", "api", STACK)
+    assert got is None, f"fastpath listens on 8001, not 8000; expected None, got {got!r}"
     got = who_answers("http://localhost:9999", "host", STACK)
     assert got is None, f"no service publishes host port 9999; expected None, got {got!r}"

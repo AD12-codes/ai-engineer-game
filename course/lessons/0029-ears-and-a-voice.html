@@ -66,7 +66,7 @@ len(samples)  # 320, a tuple of ints</code></pre>
 
 <h2>3. One function to hear, one to speak</h2>
 
-<p>OpenAI's guide calls this design a chained voice pipeline: "Use the chained path when you want to inspect or transform text between speech recognition, your agent, and speech generation" (<a href="https://developers.openai.com/api/docs/guides/voice-agents">OpenAI: voice agents</a>). You want exactly that, because your loop, its step limit and its confirmation sit in the middle. Each end goes behind one function, so tests can pass a fake and the rest of the code never learns which provider is behind it.</p>
+<p>This design is called a chained voice pipeline: speech becomes text, your agent works on the text, and the answer becomes speech again. You want exactly that, because your loop, its step limit and its confirmation sit in the middle, and they work on text. Each end goes behind one function, so tests can pass a fake and the rest of the code never learns which service is behind it. Today the two services are <strong>Amazon Transcribe</strong> (speech to text) and <strong>Amazon Polly</strong> (text to speech), called with the same <code>boto3</code> and the same credentials as Bedrock.</p>
 
 <p><code>speak</code> does not return the audio. It <em>yields</em> it, one chunk at a time, so the first chunk can be on its way to your ears while the rest is still being made. A Python function with <code>yield</code> in it is a generator, the same idea as <code>function*</code>:</p>
 
@@ -90,36 +90,38 @@ for chunk in speak("Hi"):
 </div>
 </div>
 
-<p class="note"><strong>Model names, looked up on 18 December 2026.</strong> Speech to text: <code>gpt-transcribe</code> on <code>POST /v1/audio/transcriptions</code> (<a href="https://developers.openai.com/api/docs/guides/speech-to-text">file transcription guide</a>). Text to speech is where the ground moved. The speech guide says: "The tts-1, tts-1-hd, and gpt-4o-mini-tts models are deprecated and will shut down on January 6, 2027" (<a href="https://developers.openai.com/api/docs/guides/text-to-speech">text to speech guide</a>), which is before the day this lesson is planned for, and it names <code>gpt-realtime-2.1-mini</code> on the Realtime API as the replacement. So <code>speak</code> below opens a Realtime session, sends text and asks for audio. These ids will change again. They live in <code>.env</code>, and the <a href="https://developers.openai.com/api/docs/deprecations">deprecations page</a> is where you check them.</p>
+<p class="note"><strong>The two calls, looked up on 23 December 2026.</strong> Speech to text is <code>TranscribeAudio</code>, announced on 20 November 2026: "Send a complete audio file in a single request and get the full transcript back in the same response" (<a href="https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-transcribe-sync-api/">AWS: Amazon Transcribe synchronous API</a>). The audio must be between 0.5 seconds and 1 hour long, WAV is one of the accepted formats, and N. Virginia is one of its Regions. Before it existed you had two choices, a batch job that reads a file from S3 or a streaming session over HTTP/2; both are still there, and the streaming one is tonight's stretch. Text to speech is Polly's <code>SynthesizeSpeech</code>, which returns the audio as a stream you can read while it is still arriving. For raw PCM, Polly's valid sample rates are 8000 and 16000 (<a href="https://docs.aws.amazon.com/polly/latest/dg/API_SynthesizeSpeech.html">SynthesizeSpeech reference</a>), so Nod's voice is 16 kHz, the same as its ears.</p>
+
+<p class="note udemy"><strong>Udemy:</strong> Amazon Transcribe and Amazon Polly are both in scope for the AI Practitioner exam, along with Lex, Comprehend and Translate. Your course covers what each one is for; here you call two of them from code.</p>
 
 <h2>4. The latency budget</h2>
 
-<p>The same guide gives the rule for measuring: "Measure how long callers wait for a useful spoken answer." From the moment the endpointer says the turn is over, three things happen in a row before you hear anything:</p>
+<p>The rule for measuring is simple: measure how long the person waits for a useful spoken answer. From the moment the endpointer says the turn is over, three things happen in a row before you hear anything:</p>
 
 <table>
 <tr><th>Part</th><th>What it is</th><th>What moves it</th></tr>
 <tr><td><code>stt_ms</code></td><td>audio to transcript</td><td>length of the audio, the model</td></tr>
 <tr><td><code>agent_ms</code></td><td>transcript to final answer</td><td>number of model calls and tool calls</td></tr>
-<tr><td><code>tts_first_ms</code></td><td>answer to the first chunk of audio</td><td>opening the session, the length of the first piece of text</td></tr>
+<tr><td><code>tts_first_ms</code></td><td>answer to the first chunk of audio</td><td>one HTTPS request, the length of the first piece of text</td></tr>
 </table>
 
 <p><strong>Time to first audio</strong> is their sum, and the person also sat through the hangover before it. Two tricks cut the wait without a faster model. Split the answer into sentences and speak the first one at once, so the first audio does not wait for the whole answer to be turned into sound. And let the person interrupt: when the page hears speech while Nod is talking, it stops the playback and tells the server. That is called <em>barge-in</em>.</p>
 
 <h2>Build it</h2>
 
-<p>Versions used: Python 3.14, fastapi 0.168.3, uvicorn 0.58.0, openai 3.73.0 (with websockets 17.4), pydantic 2.14.4. Everything marked Expected is pasted from a real run. Nothing here could call OpenAI or hear a microphone where it was written, so each step says how far it was checked.</p>
+<p>Versions used: Python 3.14, fastapi 0.168.3, uvicorn 0.58.0, pydantic 2.14.4, and for the two speech files boto3 1.45.7 on Python 3.13. Everything marked Expected is pasted from a real run. The two speech files were run against Amazon Transcribe and Amazon Polly on 23 December 2026. The page was never tried with a human voice and a loudspeaker, so each step says how far it was checked.</p>
 
 <ol class="steps">
 
 <li>
-<p>In <code>nod/</code>, add the packages and the settings. Add <code>.env</code> to <code>.gitignore</code> before you put a key in it.</p>
-<pre><code>uv add fastapi "uvicorn[standard]" "openai[realtime]"
+<p>In <code>nod/</code>, add the packages and the settings. There is no new key: the speech services use the credentials from <code>aws login</code>, like Bedrock.</p>
+<pre><code>uv add fastapi "uvicorn[standard]"
 mkdir web</code></pre>
-<pre><code># .env  (never committed)
-OPENAI_API_KEY=sk-...
-STT_MODEL=gpt-transcribe
-TTS_MODEL=gpt-realtime-2.1-mini
-TTS_VOICE=marin</code></pre>
+<pre><code># .env  (never committed, even though it holds no secret)
+POLLY_VOICE=Joanna
+POLLY_ENGINE=neural
+STT_LANGUAGE=en</code></pre>
+<p>Your identity needs two more permissions, <code>polly:SynthesizeSpeech</code> and <code>transcribe:TranscribeAudio</code>. If a call is refused with <code>AccessDeniedException</code>, the message names the exact action that is missing: add that action to your user's policy in the IAM console, not a broader one. The exception is a message that ends with "with an explicit deny in a service control policy": that comes from the organization above your account, and no policy on your user can override it. Both refusals were seen for real on 23 December 2026, in an account whose organization does not allow these two services.</p>
 <p>Keep your <code>AWS_REGION</code> and <code>BEDROCK_MODEL_ID</code> lines in the same file. <code>uv run --env-file .env ...</code> loads it.</p>
 </li>
 
@@ -202,7 +204,7 @@ for n, frame in enumerate(frames):
 
 <li>
 <p>Create <code>nod/stt.py</code>. The API wants a file, so the raw samples get a WAV header from the standard library's <code>wave</code> module, in memory.</p>
-<pre><code>"""Speech to text. This is the only file that knows how the transcription API is called."""
+<pre><code>"""Speech to text. This is the only file that knows how speech is transcribed."""
 import io
 import os
 import wave
@@ -210,6 +212,7 @@ import wave
 from pydantic import BaseModel
 
 SAMPLE_RATE = 16_000  # mono, signed 16-bit: two bytes per sample
+MIN_SECONDS = 0.5     # Amazon Transcribe refuses anything shorter
 
 _client = None
 
@@ -232,65 +235,124 @@ def pcm_to_wav(pcm: bytes, sample_rate: int = SAMPLE_RATE) -&gt; bytes:
 
 def transcribe(pcm: bytes) -&gt; Transcript:
     global _client
+    seconds = len(pcm) / 2 / SAMPLE_RATE
+    if seconds &lt; MIN_SECONDS:  # too short to be a sentence, and the API would refuse it
+        return Transcript(text="", seconds=seconds)
     if _client is None:
-        from openai import OpenAI
-        _client = OpenAI()  # reads OPENAI_API_KEY
-    result = _client.audio.transcriptions.create(
-        model=os.environ["STT_MODEL"],
-        file=("turn.wav", pcm_to_wav(pcm), "audio/wav"),
+        import boto3
+        _client = boto3.client("transcribe", region_name=os.environ.get("AWS_REGION", "us-east-1"))
+    response = _client.transcribe_audio(
+        Media={"MediaBytes": pcm_to_wav(pcm)},
+        Language=os.environ.get("STT_LANGUAGE", "en"),
     )
-    return Transcript(text=result.text.strip(), seconds=len(pcm) / 2 / SAMPLE_RATE)</code></pre>
-<p>How far this was checked: I ran it against a small stand-in server on my own machine. The request reached <code>/v1/audio/transcriptions</code> with the model name and a valid 16 kHz mono WAV, and the reply was parsed. It has not called OpenAI.</p>
+    text = response["TranscriptResponse"]["Results"]["Transcript"]
+    return Transcript(text=text.strip(), seconds=seconds)</code></pre>
+<p>The early return matters twice. A quarter of a second is a click, not a sentence. And Transcribe rejects audio under half a second, so without the check a cough would become an error on the page.</p>
+<p>How far this was checked: with botocore's <code>Stubber</code>, which validates the request against the real service model, the call was accepted with these two parameters and the transcript was read from <code>TranscriptResponse.Results.Transcript</code>. I then sent one real request with invalid credentials, and Amazon Transcribe answered <code>UnrecognizedClientException</code> for the <code>TranscribeAudio</code> operation, so the request reaches the right service in the right Region. Then, on 23 December 2026, the file ran unchanged against the real service. Polly was asked to say "Three tasks are open, and one of them is due tomorrow.", and Transcribe heard "3 tasks are open and 1 of them is due tomorrow." in 2.0 seconds for 3.1 seconds of audio. Look at what changed: numbers come back as digits and the comma is gone. Never compare a transcript with an expected sentence character for character; compare what it means, or lower-case it and look for the words you need.</p>
 </li>
 
 <li>
 <p>Create <code>nod/tts.py</code>.</p>
 <pre><code>"""Text to speech. This is the only file that knows how speech is generated."""
-import base64
 import os
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 
-SAMPLE_RATE_OUT = 24_000  # what the API sends back: mono, signed 16-bit
-
-INSTRUCTIONS = (
-    "You are a text-to-speech engine. Read the user's message aloud exactly as written, "
-    "in a calm, clear voice. Do not answer it, do not add words and do not leave any out."
-)
+SAMPLE_RATE_OUT = 16_000  # the highest rate Amazon Polly offers for raw PCM: mono, signed 16-bit
+CHUNK_BYTES = 3_200       # 100 ms of audio
 
 _client = None
 
 
+def whole_samples(chunks: Iterable[bytes]) -&gt; Iterator[bytes]:
+    """Pass chunks on, but never split a two-byte sample across two of them."""
+    carry = b""
+    for chunk in chunks:
+        chunk = carry + chunk
+        cut = len(chunk) - len(chunk) % 2
+        carry = chunk[cut:]
+        if cut:
+            yield chunk[:cut]
+
+
 def speak(text: str) -&gt; Iterator[bytes]:
-    """Yield PCM audio for `text`, chunk by chunk, as the API produces it."""
+    """Yield PCM audio for `text`, chunk by chunk, as Amazon Polly sends it."""
     global _client
     if _client is None:
-        from openai import OpenAI
-        _client = OpenAI()
-    with _client.realtime.connect(model=os.environ["TTS_MODEL"]) as connection:
-        connection.session.update(session={
-            "type": "realtime",
-            "instructions": INSTRUCTIONS,
-            "output_modalities": ["audio"],
-            "audio": {"output": {"format": {"type": "audio/pcm", "rate": SAMPLE_RATE_OUT},
-                                 "voice": os.environ.get("TTS_VOICE", "marin")}},
-        })
-        connection.conversation.item.create(item={
-            "type": "message", "role": "user",
-            "content": [{"type": "input_text", "text": text}],
-        })
-        connection.response.create()
-        for event in connection:
-            if event.type == "response.output_audio.delta":
-                yield base64.b64decode(event.delta)
-            elif event.type == "response.output_audio_transcript.done":
-                if event.transcript.strip() != text.strip():
-                    print(f"tts said something else: {event.transcript!r} for {text!r}")
-            elif event.type == "error":
-                raise RuntimeError(f"Realtime API error: {event.error.message}")
-            elif event.type == "response.done":
-                return</code></pre>
-<p>Three things to notice. The audio that comes back is 24 kHz, not 16: input and output formats are separate, and the page will play 24 kHz. A Realtime model is a conversational model that you are telling to read, so it can paraphrase; the session also returns a transcript of what it actually said, and the function prints a line when that differs from what you sent. And every call opens a new connection, which costs time you will measure today.</p>
-<p>How far this was checked: against a stand-in WebSocket server, with the real SDK. The three events went out in this order (<code>session.update</code>, <code>conversation.item.create</code>, <code>response.create</code>), the audio chunks came back out of the generator, and the mismatch line printed when the stand-in said something else. It has not called OpenAI, so expect to adjust it on first contact. The event names are from the <a href="https://developers.openai.com/api/docs/guides/realtime-conversations">Realtime conversations guide</a>.</p>
+        import boto3
+        _client = boto3.client("polly", region_name=os.environ.get("AWS_REGION", "us-east-1"))
+    response = _client.synthesize_speech(
+        Text=text,
+        OutputFormat="pcm",
+        SampleRate=str(SAMPLE_RATE_OUT),
+        VoiceId=os.environ.get("POLLY_VOICE", "Joanna"),
+        Engine=os.environ.get("POLLY_ENGINE", "neural"),
+    )
+    yield from whole_samples(response["AudioStream"].iter_chunks(CHUNK_BYTES))</code></pre>
+<p>Three things to notice. <code>response["AudioStream"]</code> is not the audio, it is a stream: <code>iter_chunks</code> reads 3,200 bytes at a time from the open HTTPS response, so the first 100 ms can be on its way to the page while Polly is still sending the rest. <code>yield from</code> hands each item of another iterator on, one by one; it is a <code>for</code> loop with a <code>yield</code> in it, written in two words. And a sample is two bytes, so <code>whole_samples</code> never lets a chunk end between them: the page turns each chunk into an <code>Int16Array</code>, and that fails on an odd number of bytes.</p>
+<p>Polly reads exactly the text you send. That is a real difference from speech made by a conversational model, which can paraphrase. Every call is one HTTPS request, which costs time you will measure today.</p>
+<p>Test both files. Create <code>tests/test_speech.py</code>:</p>
+<pre><code>import io
+import wave
+
+import boto3
+from botocore.response import StreamingBody
+from botocore.stub import Stubber
+
+from nod import stt, tts
+
+
+def test_transcribe_sends_a_wav_and_reads_the_transcript():
+    client = boto3.client("transcribe", region_name="us-east-1",
+                          aws_access_key_id="x", aws_secret_access_key="x")
+    pcm = b"\x01\x00" * 16_000  # one second
+    wav = stt.pcm_to_wav(pcm)
+    with Stubber(client) as stub:
+        stub.add_response(
+            "transcribe_audio",
+            {"TranscriptResponse": {"Results": {"Transcript": " How many tasks are open? "}}},
+            {"Media": {"MediaBytes": wav}, "Language": "en"},
+        )
+        stt._client = client
+        heard = stt.transcribe(pcm)
+    assert heard.text == "How many tasks are open?"
+    assert heard.seconds == 1.0
+    with wave.open(io.BytesIO(wav)) as reader:
+        assert (reader.getnchannels(), reader.getsampwidth(), reader.getframerate()) == (1, 2, 16_000)
+
+
+def test_a_click_is_not_sent_at_all():
+    stt._client = None  # a call would have to build a client and reach AWS
+    heard = stt.transcribe(b"\x01\x00" * 4_000)  # a quarter of a second
+    assert heard.text == "" and heard.seconds == 0.25
+    assert stt._client is None
+
+
+def test_speak_asks_for_pcm_and_yields_whole_samples():
+    client = boto3.client("polly", region_name="us-east-1",
+                          aws_access_key_id="x", aws_secret_access_key="x")
+    audio = bytes(range(256)) * 40  # 10,240 bytes
+    with Stubber(client) as stub:
+        stub.add_response(
+            "synthesize_speech",
+            {"AudioStream": StreamingBody(io.BytesIO(audio), len(audio)), "ContentType": "audio/pcm"},
+            {"Text": "Three tasks are open.", "OutputFormat": "pcm", "SampleRate": "16000",
+             "VoiceId": "Joanna", "Engine": "neural"},
+        )
+        tts._client = client
+        chunks = list(tts.speak("Three tasks are open."))
+    assert [len(chunk) for chunk in chunks] == [3200, 3200, 3200, 640]
+    assert b"".join(chunks) == audio
+
+
+def test_whole_samples_never_splits_a_sample():
+    chunks = list(tts.whole_samples([b"\x01", b"\x02\x03\x04", b"", b"\x05\x06\x07"]))
+    assert chunks == [b"\x01\x02\x03\x04", b"\x05\x06"]  # the seventh byte has no partner
+    assert all(len(chunk) % 2 == 0 for chunk in chunks)</code></pre>
+<pre><code>uv run pytest tests/test_speech.py -q</code></pre>
+<p>Expected:</p>
+<pre><code>....                                                                     [100%]
+4 passed in 0.30s</code></pre>
+<p>How far this was checked: those four tests are a real run. <code>Stubber</code> accepted the <code>synthesize_speech</code> request with these five parameters, and one real request with invalid credentials was refused by Amazon Polly itself with <code>UnrecognizedClientException</code> for <code>SynthesizeSpeech</code>. On 23 December 2026 the file then ran unchanged against Polly with <code>Joanna</code> and <code>neural</code>: 3.1 seconds of speech arrived as 32 chunks, the first after about 1.2 seconds. I did not listen to it; Transcribe did, in the check described above.</p>
 </li>
 
 <li>
@@ -605,14 +667,14 @@ const say = (cls, text) =&gt; {
   logEl.prepend(p);
 };
 
-// ---- playback: 24 kHz PCM chunks, queued one after another --------------
-const out = new AudioContext({ sampleRate: 24000 });
+// ---- playback: 16 kHz PCM chunks, queued one after another --------------
+const out = new AudioContext({ sampleRate: 16000 });
 const playing = new Set();
 let playAt = 0;
 
 function play(arrayBuffer) {
   const pcm = new Int16Array(arrayBuffer);
-  const buffer = out.createBuffer(1, pcm.length, 24000);
+  const buffer = out.createBuffer(1, pcm.length, 16000);
   const channel = buffer.getChannelData(0);
   for (let i = 0; i &lt; pcm.length; i++) channel[i] = pcm[i] / 32768;
   const node = out.createBufferSource();
@@ -692,15 +754,15 @@ document.querySelector("#start").addEventListener("click", (event) =&gt; {
 });
 &lt;/script&gt;
 &lt;/html&gt;</code></pre>
-<p>Asking for an <code>AudioContext</code> at 16,000 Hz makes the browser resample the microphone for you (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/AudioContext">MDN: AudioContext options</a>). The line saying the voice is generated by AI is there because OpenAI's usage policies ask you to tell listeners so (see the note at the top of the text to speech guide).</p>
+<p>Asking for an <code>AudioContext</code> at 16,000 Hz makes the browser resample the microphone for you (<a href="https://developer.mozilla.org/en-US/docs/Web/API/AudioContext/AudioContext">MDN: AudioContext options</a>). The line saying the voice is generated by AI is there because a person should know when they are listening to a machine. It is also what responsible AI guidance asks of you, and it costs one line.</p>
 </li>
 
 <li>
 <p>First with the fakes. In WSL2:</p>
 <pre><code>NOD_FAKE=1 uv run uvicorn nod.server:app --port 8010</code></pre>
 <p>Open <code>http://localhost:8010</code> in Chrome or Edge on Windows, press the button, allow the microphone and say a sentence. You should see the state go from <code>listening</code> to <code>speech</code> to <code>thinking</code>, hear a beep for each of three fake sentences, and get three lines: what you said (the fake reports how many seconds it heard), the answer, and the timings.</p>
-<p>How far this was checked: I ran this page in a real headless Chromium with a recorded sound file standing in for the microphone. It sent 50 frames a second of exactly 640 bytes, the server found the turn, the audio came back and was queued, and a second burst of sound during playback made the page send <code>barge_in</code>. No human voice and no loudspeaker were involved, so the echo between your speaker and your microphone is untested. Wear headphones for the first try.</p>
-<p>Then the real thing. Start ragdocs if you want document questions, then:</p>
+<p>How far this was checked: I ran this page in a real headless Chromium with a recorded sound file standing in for the microphone. It sent 50 frames a second of exactly 640 bytes, the server found the turn, the audio came back and was queued, and a second burst of sound during playback made the page send <code>barge_in</code>. No human voice and no loudspeaker were involved, so the echo between your speaker and your microphone is untested. That run played audio at 24 kHz; the two playback lines now say 16000 to match Polly, and that change has not been run in a browser. Wear headphones for the first try.</p>
+<p>Then the real thing. Run <code>aws login</code> if your session has expired, start ragdocs if you want document questions, then:</p>
 <pre><code>uv run --env-file .env uvicorn nod.server:app --port 8010</code></pre>
 <p>Ask "How many tasks are open?". I could not run this step. You should hear a spoken answer drawn from <code>desk.db</code>, and both the page and the terminal should show a line of the shape <code>stt … ms + agent … ms + tts … ms = first audio after … ms</code>. Write your first three lines down.</p>
 </li>
@@ -742,7 +804,7 @@ document.querySelector("#start").addEventListener("click", (event) =&gt; {
   <div class="q" data-answer="0">
     <p>Why does <code>speak</code> yield chunks instead of returning all the audio at once?</p>
     <button>The first sound can play sooner</button>
-    <button>Generators use far less OpenAI credit</button>
+    <button>Generators cost far less on AWS</button>
     <button>WebSockets cannot carry any large messages</button>
     <button>Python functions cannot return raw bytes</button>
     <p class="explain">The wait a person feels ends at the first chunk. Yielding lets that chunk travel while the rest is still being generated. Cost and message size are not the reason.</p>
@@ -775,14 +837,15 @@ document.querySelector("#start").addEventListener("click", (event) =&gt; {
 <li>Write <code>tests/test_endpoint.py</code> (a click, a breath, <code>end_of_turn</code> exactly once, two turns in a row) and <code>tests/test_voice.py</code> (timings with a fake clock, an empty transcript skips the agent, <code>should_stop</code> ends the audio after one chunk). Add a server test with <code>fastapi.testclient.TestClient</code> and <code>create_app</code> with the fakes: send quiet, loud and quiet frames, expect audio and one <code>turn</code> message.</li>
 <li>Measure your own room. Print <code>rms</code> for three seconds of silence and three of speech, and choose a <code>threshold</code> between them. If the page hears itself, raise <code>BARGE_THRESHOLD</code> or keep the headphones.</li>
 <li>Tell the model it is being read aloud: add to <code>SYSTEM_PROMPT</code> that answers are one to three short sentences with no lists, links or symbols. Then ask ten real questions and put the three timings of each in a table.</li>
-<li>Attack the biggest number. If it is <code>tts</code>, keep one Realtime connection open for the whole turn instead of one per sentence and measure again. If it is <code>agent</code>, count the model calls in the steps.</li>
-<li>Keep spend visible: log <code>Transcript.seconds</code> and the seconds of audio you sent to the page (bytes ÷ 2 ÷ 24,000) per turn, and work out a cost per turn from the <a href="https://developers.openai.com/api/docs/pricing">pricing page</a>. Put the prices in <code>.env</code>, not in code.</li>
+<li>Attack the biggest number. If it is <code>tts</code>, try <code>POLLY_ENGINE=standard</code> and <code>generative</code> and measure the first chunk of each; the engine is a trade between speed, price and how human it sounds. If it is <code>agent</code>, count the model calls in the steps.</li>
+<li>Keep spend visible: log <code>Transcript.seconds</code> and the seconds of audio you sent to the page (bytes ÷ 2 ÷ 16,000) and the characters you sent to Polly per turn. Transcribe bills for the seconds of audio and Polly for the characters, so work out a cost per turn from the <a href="https://aws.amazon.com/transcribe/pricing/">Transcribe</a> and <a href="https://aws.amazon.com/polly/pricing/">Polly</a> pricing pages. When I looked on 23 December 2026 the announcement gave $0.0070 per minute for <code>TranscribeAudio</code> and the Polly page $16.00 per million characters for neural voices, with a free tier for each in the first 12 months. Check them yourself and put the prices in <code>.env</code>, not in code.</li>
+<li>Stretch: hear the words while you are still talking. Amazon Transcribe streaming sends partial results over HTTP/2. boto3 cannot open that stream; the <code>aws-sdk-transcribe-streaming</code> package can (it is a developer preview, and it needed <code>transport=AWSCRTHTTPClient()</code> when I tried it, where it got as far as AWS refusing my invalid credentials). Show the partial text on the page and keep <code>transcribe</code> as it is for the final one.</li>
 <li><strong>Done when:</strong> ten spoken questions are answered aloud, the tests pass, and your notes have a table of ten time-to-first-audio lines with the median circled.</li>
 </ul>
 
 <h2>Read next</h2>
 
-<p><a href="https://developers.openai.com/api/docs/guides/voice-agents">OpenAI: voice agents</a>, which compares the three ways to build one. Yours is the chained pipeline. The others, a Realtime speech-to-speech session and GPT-Live, take speech in and give speech out from one model session. The trade is plain: the wait drops, because there is no separate transcription and no separate speech step, and interruptions are handled for you. In exchange you lose the text in the middle. Your hand-written loop, its step limit, the confirmation and tomorrow's evals on typed transcripts all live in that middle, so know what you would be giving up before you switch. The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the voice pipeline on one screen; <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> covers generators.</p>
+<p><a href="https://docs.aws.amazon.com/nova/latest/nova2-userguide/sonic-getting-started.html">Amazon Nova: getting started with speech-to-speech</a>. It shows the other way to build a voice agent: one model session (Nova 2 Sonic, over a bidirectional stream) takes speech in and gives speech out. The trade is plain: the wait drops, because there is no separate transcription and no separate speech step, and interruptions are handled for you. In exchange you lose the text in the middle. Your hand-written loop, its step limit, the confirmation and tomorrow's evals on typed transcripts all live in that middle, so know what you would be giving up before you switch. The <a href="../reference/agents-and-mcp-cheatsheet.html">agents and MCP cheat sheet</a> has the voice pipeline on one screen; <a href="../reference/python-for-ts-developers.html">Python for TypeScript developers</a> covers generators.</p>
 
 <footer class="lesson-foot">
   <p><strong>Ask me anything.</strong> I am your teacher for this course. If the page stays silent, tell me the state it shows and the last line in the terminal, and we will find which of the three parts failed. When you finish, send me your ten timing lines and which part was the biggest. Next is <a href="0030-trace-and-evaluate-the-agent.html">lesson 30: trace and evaluate the agent</a>.</p>
