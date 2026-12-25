@@ -616,7 +616,7 @@ function viewHelp() {
   const r = S.rules;
   view.innerHTML = `<div class="grid2"><div class="panel help">
     <h2>How a mission works</h2>
-    <p>Each of the ${S.player.lessonCount} lessons is one mission, played in order. The lesson page opens from the mission (it lives in this repo under <code>course/lessons</code>), and you still do its predictions and build steps in your own editor, in a projects folder outside this repo.</p>
+    <p>Each of the ${S.player.lessonCount} lessons is one mission, played in order. The lesson page opens from the mission (it lives in this repo under <code>course/lessons</code>), and you still do its predictions and build steps in your own editor, in <code>~/learnings/ai-course-projects</code>, outside this repo.</p>
     <ol><li><b>Study.</b> Work through the lesson. Mark it read for ${r.study} XP.</li>
     <li><b>Code challenge.</b> A fresh, small problem on the lesson's core idea, in Rust or Python. Your code is a real file under <code>workspace/</code>; write it in the game or in VS Code, then run the tests.</li>
     <li><b>Exam.</b> Five or six questions, each explained the moment you answer.</li>

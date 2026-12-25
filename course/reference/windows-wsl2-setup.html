@@ -26,11 +26,11 @@
 
 <div class="pair">
 <div><p><strong>On your Mac</strong></p>
-<pre><code>Terminal → zsh → ~/learnings/ai-engineer
+<pre><code>Terminal → zsh → ~/learnings/ai-course-projects
 brew install …
 code .</code></pre></div>
 <div><p><strong>On the PC</strong></p>
-<pre><code>Windows Terminal → Ubuntu → ~/learnings/ai-engineer
+<pre><code>Windows Terminal → Ubuntu → ~/learnings/ai-course-projects
 sudo apt install …   (or brew, see section 4)
 code .   (VS Code on Windows, attached to WSL)</code></pre></div>
 </div>
@@ -146,14 +146,12 @@ ssh -T git@github.com                      # "Hi AD12-codes! You've successfully
 <p>A key per machine is normal: your Mac keeps its own key, this PC gets its own, and you can revoke either one alone (<a href="https://docs.github.com/authentication/connecting-to-github-with-ssh/generating-a-new-ssh-key-and-adding-it-to-the-ssh-agent">GitHub: Generating a new SSH key</a>). <code>gh auth login</code> uploads the public key for you.</p>
 
 <h3>Bring the course over</h3>
-<p>Lessons and your project repos should live at the same path as on the Mac, so every relative link and command in the lessons works:</p>
-<pre><code>mkdir -p ~/learnings &amp;&amp; cd ~/learnings
-# Copy the course: on the Mac run  tar czf ai-engineer.tgz -C ~/learnings ai-engineer
-# move the file to the PC (cloud drive, USB), e.g. into Windows Downloads, then:
-tar xzf /mnt/c/Users/&lt;windows-user&gt;/Downloads/ai-engineer.tgz -C ~/learnings
-cd ai-engineer &amp;&amp; explorer.exe .          # opens this Linux folder in Windows Explorer
-wslview index.html                         # the course home in your Windows browser</code></pre>
-<p>Reading a file <em>once</em> from <code>/mnt/c</code> is fine; working there is not. From then on, your project folders (<code>vecsearch</code>, <code>ragdocs</code>, …) sync between Mac and PC by <code>git push</code> and <code>git pull</code>. Lesson progress ticks are stored in the browser, so they do not move between machines.</p>
+<p>The game, which holds the lessons, and your project repos should live at the same paths as on the Mac, so every command in the lessons works:</p>
+<pre><code>mkdir -p ~/learnings/ai-course-projects &amp;&amp; cd ~/learnings
+git clone git@github.com:AD12-codes/ai-engineer-game.git    # the lessons and the game
+cd ~/learnings/ai-course-projects                           # your own project repos go here
+git clone git@github.com:AD12-codes/&lt;project&gt;.git   # one clone per project you have pushed, starting with vecsearch</code></pre>
+<p>Work in these Linux folders, never under <code>/mnt/c</code>. Your project folders (<code>vecsearch</code>, <code>ragdocs</code>, …) sync between Mac and PC by <code>git push</code> and <code>git pull</code>. Game progress is stored in the game's <code>save/</code> folder, which git ignores, so it does not move between machines unless you copy that folder.</p>
 
 <h2 id="aws">7. AWS CLI v2</h2>
 <p>Install the Linux build inside Ubuntu (<a href="https://docs.aws.amazon.com/cli/latest/userguide/install-cliv2-linux.html">AWS: Installing the AWS CLI on Linux</a>). Check <code>uname -m</code> first: <code>x86_64</code> is most PCs; on a Snapdragon (Arm) laptop it says <code>aarch64</code>, so use the <code>awscli-exe-linux-aarch64.zip</code> file instead.</p>
@@ -200,7 +198,7 @@ aws sts get-caller-identity</code></pre>
   "mcpServers": {
     "docs": {
       "command": "wsl.exe",
-      "args": ["--exec", "/home/&lt;linux-user&gt;/learnings/ai-engineer/nod/rust/docs-mcp/target/release/docs-mcp"]
+      "args": ["--exec", "/home/&lt;linux-user&gt;/learnings/ai-course-projects/nod/rust/docs-mcp/target/release/docs-mcp"]
     }
   }
 }</code></pre>
@@ -238,7 +236,7 @@ check sqlite3      sqlite3 --version
 check browser      bash -c 'echo ${BROWSER:?not set}'
 check code         bash -c 'command -v code'
 case "$PWD" in /mnt/*) echo "WARNING: you are under /mnt; work in ~ instead";; esac</code></pre>
-<p>Then the real proof, the same as on the Mac: work through <a href="../lessons/0001-set-up-the-toolbox.html">lesson 1</a>'s eight proof commands in an Ubuntu tab, and run <code>cargo build</code> and <code>uv run</code> in <code>vecsearch</code> after cloning it. Finally open <code>~/learnings/ai-engineer</code> with <code>code .</code> and check that rust-analyzer shows types on hover in a <code>.rs</code> file.</p>
+<p>Then the real proof, the same as on the Mac: work through <a href="../lessons/0001-set-up-the-toolbox.html">lesson 1</a>'s eight proof commands in an Ubuntu tab, and run <code>cargo build</code> and <code>uv run</code> in <code>vecsearch</code> after cloning it. Finally open <code>~/learnings/ai-course-projects/vecsearch</code> with <code>code .</code> and check that rust-analyzer shows types on hover in a <code>.rs</code> file.</p>
 
 <h2 id="trouble">11. When something goes wrong</h2>
 <table>
