@@ -106,8 +106,9 @@ list(zip(names, [1, 2, 3]))        [('a', 1), ('bb', 2), ('ccc', 3)]</code></pre
 <ol class="steps">
 
 <li>
-<p>Create the week's repository and the Python project inside it. <code>cargo new</code> comes first because it also creates the git repository; you fill in the Rust side in the next lesson.</p>
-<pre><code>cd ~/learnings/ai-engineer
+<p>Create the week's repository and the Python project inside it. Your projects live in their own folder, <code>~/learnings/ai-course-projects</code>, next to the game and not inside it: the game folder is a git repository, and each project needs one of its own. <code>cargo new</code> comes first because it also creates that git repository; you fill in the Rust side in the next lesson.</p>
+<pre><code>mkdir -p ~/learnings/ai-course-projects
+cd ~/learnings/ai-course-projects
 cargo new vecsearch
 cd vecsearch
 uv init embed

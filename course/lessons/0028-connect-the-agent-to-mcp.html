@@ -207,15 +207,15 @@ answer: High risk customers: KYC at least once every two years. ['kyc-2016#3']</
 <pre><code>{
   "mcpServers": {
     "docs": {
-      "command": "/Users/YOU/learnings/ai-engineer/nod/rust/docs-mcp/target/release/docs-mcp",
+      "command": "/Users/YOU/learnings/ai-course-projects/nod/rust/docs-mcp/target/release/docs-mcp",
       "env": {
         "RAGDOCS_URL": "http://localhost:8000",
-        "DOCS_ROOT": "/Users/YOU/learnings/ai-engineer/ragdocs/data"
+        "DOCS_ROOT": "/Users/YOU/learnings/ai-course-projects/ragdocs/data"
       }
     }
   }
 }</code></pre>
-<p>On Windows the file is <code>%APPDATA%\Claude\claude_desktop_config.json</code>, and there is one more thing to know. You built the binary inside WSL2, so it is a Linux program and Windows cannot start it directly. Either build a Windows binary with <code>cargo build --release</code> in a Windows terminal, or let Claude Desktop start the Linux one through WSL: set <code>"command": "wsl.exe"</code> and <code>"args": ["-e", "env", "RAGDOCS_URL=http://localhost:8000", "DOCS_ROOT=/home/YOU/learnings/ai-engineer/ragdocs/data", "/home/YOU/learnings/ai-engineer/nod/rust/docs-mcp/target/release/docs-mcp"]</code>. The variables go on the command line because the <code>env</code> block sets them for <code>wsl.exe</code> on the Windows side, not for the program inside Linux. I could not run either route, so treat this as a starting point and check it against the page linked above.</p>
+<p>On Windows the file is <code>%APPDATA%\Claude\claude_desktop_config.json</code>, and there is one more thing to know. You built the binary inside WSL2, so it is a Linux program and Windows cannot start it directly. Either build a Windows binary with <code>cargo build --release</code> in a Windows terminal, or let Claude Desktop start the Linux one through WSL: set <code>"command": "wsl.exe"</code> and <code>"args": ["-e", "env", "RAGDOCS_URL=http://localhost:8000", "DOCS_ROOT=/home/YOU/learnings/ai-course-projects/ragdocs/data", "/home/YOU/learnings/ai-course-projects/nod/rust/docs-mcp/target/release/docs-mcp"]</code>. The variables go on the command line because the <code>env</code> block sets them for <code>wsl.exe</code> on the Windows side, not for the program inside Linux. I could not run either route, so treat this as a starting point and check it against the page linked above.</p>
 <p>Quit Claude Desktop completely and reopen it. I could not run this step (no desktop app on the machine these lessons were written on), so there is no expected output. What the documentation says you should find: the server and its two tools listed under the connectors menu of the chat input, an approval prompt when Claude first calls a tool, and your server's stderr in <code>~/Library/Logs/Claude/mcp-server-docs.log</code>. That log is where yesterday's <code>eprintln!</code> line ends up.</p>
 </li>
 
